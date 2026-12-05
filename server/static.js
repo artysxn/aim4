@@ -9,6 +9,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { cs3dMapForPath } from '../shared/cs3d/maps.js';
+import { isGamemodePath } from '../shared/gamemodeIds.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // AIM4_DIST_DIR serves another build of the client, e.g. dist-account/, the
@@ -86,6 +87,9 @@ export const SITE_VIEW_PATHS = new Set([
   '/terms',
   '/privacy',
   '/refunds',
+  // The shell's own error pages. Linked to directly from inside the app.
+  '/404',
+  '/403',
   // A player page is shared as /player/<id>; without these two entries the
   // link works only as an in-app navigation and a cold load falls through to
   // the trainer.
@@ -114,10 +118,30 @@ function isSiteViewPath(rel) {
 }
 
 /**
+ * Which page a path with no file behind it gets.
+ *
+ *   "/" and the site view paths   index.html, the site shell
+ *   game-mode deep links          train.html (/gridshot, /gridshot/competitive)
+ *   anything else                 index.html, answered 404: the shell sees a
+ *                                 path it has no route for and shows its own
+ *                                 "Page not found"
+ *
+ * The last line used to be train.html, so every dead or mistyped link opened
+ * the old aim trainer UI instead of saying it was not found. /train and the
+ * 3D map routes are resolved before this, by PAGE_ALIASES and cs3dMapForPath.
+ *
+ * @returns {{ page: string, status: number }}
+ */
+export function fallbackFor(rel) {
+  if (rel === '/index.html' || isSiteViewPath(rel)) return { page: 'index.html', status: 200 };
+  if (isGamemodePath(rel)) return { page: 'train.html', status: 200 };
+  return { page: 'index.html', status: 404 };
+}
+
+/**
  * Try to serve a file from dist/. Returns true if handled.
- * SPA fallback: "/" and the site view paths → index.html (site shell), the
- * 3D map routes (/dust2, /de_nuke, ...) → cs3d.html, every other unknown
- * path (gamemode deep links, /train) → train.html (the trainer).
+ * SPA fallback: see fallbackFor(). The 3D map routes (/dust2, /de_nuke, ...)
+ * are cs3d.html.
  */
 export function tryServeStatic(req, res, url) {
   if (req.method !== 'GET' && req.method !== 'HEAD') return false;
@@ -135,9 +159,18 @@ export function tryServeStatic(req, res, url) {
   }
 
   let target = filePath;
+  let status = 200;
   if (!fs.existsSync(target) || fs.statSync(target).isDirectory()) {
-    const fallback = rel === '/index.html' || isSiteViewPath(rel) ? 'index.html' : 'train.html';
-    target = path.join(DIST_DIR, fallback);
+    // A missing asset (a path with an extension) is a plain 404, not a page:
+    // a script or image request answered with HTML only hides what is missing.
+    if (path.extname(rel) && path.extname(rel) !== '.html') {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-cache' });
+      res.end('Not found');
+      return true;
+    }
+    const fallback = fallbackFor(rel);
+    status = fallback.status;
+    target = path.join(DIST_DIR, fallback.page);
     if (!fs.existsSync(target)) target = path.join(DIST_DIR, 'index.html');
     if (!fs.existsSync(target)) return false;
   }
@@ -146,7 +179,7 @@ export function tryServeStatic(req, res, url) {
   const type = MIME[ext] || 'application/octet-stream';
   const stat = fs.statSync(target);
 
-  res.writeHead(200, {
+  res.writeHead(status, {
     'Content-Type': type,
     'Content-Length': stat.size,
     // A userscript's name never changes and its update check reads this same URL,

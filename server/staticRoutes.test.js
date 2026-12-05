@@ -24,7 +24,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { SITE_VIEW_PATHS, SITE_VIEW_PREFIXES } from './static.js';
+import { SITE_VIEW_PATHS, SITE_VIEW_PREFIXES, fallbackFor } from './static.js';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 
@@ -68,6 +68,32 @@ for (const prefix of SITE_VIEW_PREFIXES) {
       !alias.startsWith(prefix),
       `page alias ${alias} sits inside the shell-owned subtree ${prefix}`
     );
+  }
+}
+
+// Unclaimed paths. Only a game-mode link may reach the trainer; everything
+// else is the site shell answering 404, which renders its own "Page not found".
+// Before this, a dead link anywhere opened the old aim trainer UI.
+assert.deepEqual(fallbackFor('/demos'), { page: 'index.html', status: 200 });
+assert.deepEqual(fallbackFor('/team/roles'), { page: 'index.html', status: 200 });
+assert.deepEqual(fallbackFor('/404'), { page: 'index.html', status: 200 });
+assert.deepEqual(fallbackFor('/gridshot'), { page: 'train.html', status: 200 });
+assert.deepEqual(fallbackFor('/gridshot/competitive'), { page: 'train.html', status: 200 });
+for (const dead of ['/nope', '/demoss', '/gridshot/practice', '/settings', '/a/b/c']) {
+  assert.deepEqual(fallbackFor(dead), { page: 'index.html', status: 404 }, dead);
+}
+
+// Every route the site shell defines must be served by it, or a cold load of
+// that URL is handed to something else. Read from site.js's route table.
+{
+  const site = fs.readFileSync(path.join(root, 'src', 'site', 'site.js'), 'utf8');
+  const routePaths = [...new Set([...site.matchAll(/path:\s*'(\/[^'?]*)/g)].map((m) => m[1]))];
+  assert.ok(routePaths.length > 20, `read ${routePaths.length} route paths from site.js`);
+  for (const p of routePaths) {
+    if (p === '/') continue;
+    const served = fallbackFor(p);
+    assert.equal(served.page, 'index.html', `${p} is a site route but would be served ${served.page}`);
+    assert.equal(served.status, 200, `${p} is a site route but would be answered ${served.status}`);
   }
 }
 
