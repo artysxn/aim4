@@ -193,6 +193,41 @@ function gluedMeta() {
   assert(detectMissingPistol(meta, ticks) === false, 'pistols in hand, nothing to flag');
 }
 
+// ---- utility and knives in hand are not a missing pistol ----------------------
+// The regression that renumbered 76 of 173 library demos: in a real pistol
+// round somebody has a smoke out two seconds in. The tick buffer's dictionary
+// spells grenades with underscores and one knife as plain "bayonet", none of
+// which the old allow-list knew, so each of them read as "holding a primary".
+{
+  const held = [
+    'smoke_grenade',
+    'high_explosive_grenade',
+    'incendiary_grenade',
+    'decoy_grenade',
+    'flashbang',
+    'molotov',
+    'bayonet',
+    'knife_karambit',
+    'c4',
+    'taser'
+  ];
+  const rows = 40 * RATE;
+  const live = 15 * RATE;
+  const ticks = buildTicks({
+    firstTick: 0,
+    rows,
+    at: () => ({ alive: () => true, weapon: (slot) => slot })
+  });
+  const meta = gluedMeta();
+  meta.weapons = held;
+  meta.freezeEndTick = live;
+  assert(detectMissingPistol(meta, ticks) === false, 'grenades, knives and the bomb are not primaries');
+
+  // One rifle among them is still caught.
+  meta.weapons = [...held.slice(0, 9), 'ssg08'];
+  assert(detectMissingPistol(meta, ticks) === true, 'a scout in hand cannot be round 1');
+}
+
 // ---- the missing pistol round is flagged and reclassified --------------------
 {
   const rows = 40 * RATE;

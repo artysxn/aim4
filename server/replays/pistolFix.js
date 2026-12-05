@@ -35,7 +35,8 @@ import {
   readHeader,
   writeHeader
 } from '../../src/replays/shared/tickFormat.js';
-import { classifyEconomy, pistolsOnly } from '../demoparser/economy.js';
+import { classifyEconomy } from '../demoparser/economy.js';
+import { isPrimaryGun } from '../../src/replays/viewer/equipmentIcons.js';
 
 /** The refill must happen early: a knife round plus its choice screen is over
  *  inside a couple of minutes, and anything later is not one. */
@@ -240,13 +241,25 @@ export function heldLoadouts(meta, buffer, tick) {
  * True when stored round 1 cannot be a real pistol round: somebody is holding
  * something better than a pistol right after the buy. Sampled twice, because
  * a player can still be on their knife two seconds in.
+ *
+ * The test is "is this a primary", against the list of guns that are one. It
+ * used to be the reverse, "is this anything other than a pistol, a knife or
+ * utility", checked with economy.js's pistolsOnly, and that list spells
+ * grenades the way a loadout does (`smokegrenade`, `hegrenade`) while the tick
+ * buffer's dictionary spells them `smoke_grenade`, `high_explosive_grenade`,
+ * `incendiary_grenade`, `decoy_grenade`, and calls one knife plain `bayonet`.
+ * So a player with a smoke in hand two seconds into a real pistol round read
+ * as holding a primary. In a library of 173 demos that flagged 95, of which 76
+ * had their pistol round all along: it was renumbered to round 2 behind a
+ * "round 1 missing" chip. Asking the positive question cannot be tripped by a
+ * name nobody listed.
  */
 export function detectMissingPistol(meta, buffer) {
   const rate = meta.tickRate || 64;
   const freezeEnd = meta.freezeEndTick ?? meta.startTick ?? 0;
   for (const offset of [2, 6]) {
     const held = heldLoadouts(meta, buffer, freezeEnd + offset * rate);
-    if (held.length >= 6 && !pistolsOnly(held)) return true;
+    if (held.length >= 6 && held.some((items) => items.some(isPrimaryGun))) return true;
   }
   return false;
 }
