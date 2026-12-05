@@ -58,8 +58,23 @@ aptPkgs = [
 
 # The client build. esbuild is a devDependency, which nixpacks installs
 # (it sets NPM_CONFIG_PRODUCTION=false). Takes a few seconds.
+#
+# Before it, the demo parser. Awpy 3 is a Python package that
+# server/demoparser/adapters/awpy.js runs as a child process out of the
+# virtualenv at /opt/awpy. This image has no usable Python: the base is Ubuntu
+# with 3.10 (Awpy needs 3.11), and a Nix one cannot load numpy's wheel without
+# an LD_LIBRARY_PATH that would then leak into ffmpeg and Chromium. So the
+# setup script downloads uv, and uv brings a self-contained Python with it.
+#
+# It is allowed to fail. Without /opt/awpy the server parses with
+# @laihoe/demoparser2 from node_modules instead, exactly as before this was
+# added, and reports which parser it is using. A broken download must not roll
+# the whole deploy back.
 [phases.build]
-cmds = ["npm run build"]
+cmds = [
+  "node scripts/awpy-setup.mjs --venv /opt/awpy --fetch-uv || echo 'WARNING: Awpy did not install; demos will be parsed with demoparser2'",
+  "npm run build"
+]
 
 # The heap ceiling, set HERE and not only in the Dockerfile.
 #

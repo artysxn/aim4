@@ -1,0 +1,5 @@
+# Python side of the Awpy 3 demo parser (server/demoparser/adapters/awpy.js).
+# Python 3.11 or newer. Prebuilt wheels exist for Windows x64, Linux glibc
+# x64/arm64 and macOS, so nothing is compiled.
+awpy==3.3.1
+numpy>=2

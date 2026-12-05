@@ -5,7 +5,7 @@ REM   Double-click                     -> GUI
 REM   Drop .dem files onto this .bat   -> GUI with those demos queued
 REM   parse-demo.bat --cli match.dem   -> command-line only
 REM
-REM Requires Node.js 20+ and (from the repo root): npm install @laihoe/demoparser2
+REM Requires Node.js 22+ and (from the repo root): npm install, then npm run awpy:setup
 
 set "TOOLS=%~dp0"
 set "GUI=%TOOLS%parse-demo-gui.ps1"

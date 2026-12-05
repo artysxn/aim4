@@ -9,11 +9,12 @@
 #
 # Debian slim rather than Alpine, and 22 rather than 20. Both come from parsing:
 #
-#   glibc, not musl. The parser is a Rust/napi module doing millions of small
-#   allocations, a pattern musl's allocator handles noticeably worse. On a
-#   memory-tight host that is the difference between finishing and being killed.
-#   @laihoe/demoparser2 ships a linux-x64-gnu prebuild, so nothing is compiled
-#   here either way.
+#   glibc, not musl. Both parsers are Rust doing millions of small allocations,
+#   a pattern musl's allocator handles noticeably worse. On a memory-tight host
+#   that is the difference between finishing and being killed. Awpy 3 (the
+#   parser) publishes manylinux wheels and no musl ones; @laihoe/demoparser2
+#   (the fallback) ships a linux-x64-gnu prebuild. Nothing is compiled here
+#   either way.
 #
 #   Node 22.15+ has zstd in node:zlib, which server/replays/tickCodec.js needs to
 #   store tick buffers. Node 20 does not, and pulling in a native zstd module to
@@ -68,7 +69,22 @@ RUN apt-get update \
     fonts-ipafont-gothic \
     fonts-wqy-zenhei \
     fonts-tlwg-loma-otf \
+    python3 \
+    python3-venv \
   && rm -rf /var/lib/apt/lists/*
+
+# The demo parser. Awpy 3 is a Python package, run as a child process by
+# server/demoparser/adapters/awpy.js, which looks for this virtualenv. Debian
+# bookworm's python3 is 3.11, the oldest Awpy accepts.
+#
+# A failure here does not fail the image: without the virtualenv the server
+# parses with @laihoe/demoparser2 from node_modules, and says so in its log and
+# on the parser status endpoint.
+COPY server/demoparser/requirements-awpy.txt /tmp/requirements-awpy.txt
+RUN (python3 -m venv /opt/awpy \
+    && /opt/awpy/bin/pip install --no-cache-dir -r /tmp/requirements-awpy.txt \
+    && /opt/awpy/bin/python -c "import awpy, numpy, polars; print('awpy', awpy.__version__)") \
+  || (rm -rf /opt/awpy; echo "WARNING: Awpy did not install; demos will be parsed with demoparser2")
 
 # Install production dependencies first for better layer caching.
 COPY package.json package-lock.json ./

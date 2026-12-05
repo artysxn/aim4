@@ -8,14 +8,19 @@
 //   const demo = await parseDemo('/path/to/match.dem', { onProgress });
 //
 // Adapters are registered below. AIM4_DEMO_PARSER selects one by key; the
-// default is whichever registered adapter reports itself available, in order.
+// default is whichever registered adapter reports itself available, in order,
+// and a demo the first one cannot read is tried with the next.
 // See README.md before swapping or upgrading.
 // ---------------------------------------------------------------------------
 
+import * as awpy from './adapters/awpy.js';
 import * as laihoe from './adapters/laihoe.js';
 import { validateDemo, SCHEMA_VERSION } from './schema.js';
 
+// Order is preference. Awpy 3 is the parser; demoparser2 is what a host
+// without Python falls back to.
 const ADAPTERS = {
+  awpy,
   laihoe
 };
 
@@ -65,11 +70,46 @@ export function parserStatus() {
  * @returns {Promise<import('./schema.js').NormalizedDemo>}
  */
 export async function parseDemo(file, opts = {}) {
+  const forced = opts.adapter || process.env.AIM4_DEMO_PARSER;
   const adapter = selectAdapter(opts.adapter);
+  try {
+    return await runAdapter(adapter, file, opts);
+  } catch (err) {
+    // A second opinion, when nobody asked for one parser in particular.
+    //
+    // The parsers do not fail on the same files. Awpy refuses a recording
+    // that was cut off mid-write (it wants the file-info block at the end);
+    // demoparser2 reads the rounds that made it to disk. Going the other way,
+    // demoparser2 finds no rounds in some FACEIT demos that Awpy reads whole.
+    // So one parser's error is worth a try with the next before it becomes the
+    // user's error. A demo that is simply unusable fails twice and reports the
+    // first, more relevant, failure.
+    const next = forced ? null : fallbackAfter(adapter);
+    if (!next) throw err;
+    console.warn(
+      `[parse] ${adapter.name} failed (${err.message}); trying ${next.name}`
+    );
+    try {
+      return await runAdapter(next, file, opts);
+    } catch {
+      throw err;
+    }
+  }
+}
+
+async function runAdapter(adapter, file, opts) {
   const demo = await adapter.parseDemo(file, opts);
   const problems = validateDemo(demo);
   if (problems.length) {
     throw new Error(`Parser "${adapter.name}" produced an invalid demo: ${problems.join('; ')}`);
   }
   return demo;
+}
+
+/** The next available adapter after `adapter` in preference order, if any. */
+function fallbackAfter(adapter) {
+  const all = Object.values(ADAPTERS);
+  return (
+    all.slice(all.indexOf(adapter) + 1).find((a) => a.isAvailable?.() ?? true) || null
+  );
 }

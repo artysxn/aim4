@@ -55,8 +55,10 @@ async function main() {
   const status = parserStatus();
   if (!status.available) {
     fail(
-      `Demo parser "${status.name}" is not installed.\n` +
-        `From the repo root run:\n  npm install @laihoe/demoparser2`
+      'No demo parser is installed.\n' +
+        'From the repo root run one of:\n' +
+        '  npm run awpy:setup               (Awpy 3, needs Python 3.11+)\n' +
+        '  npm install @laihoe/demoparser2  (no Python needed, slower)'
     );
   }
 
@@ -151,7 +153,9 @@ Usage:
 
 Requires (once, from the repo root):
   npm install
-  npm install @laihoe/demoparser2
+  npm run awpy:setup        the parser (Awpy 3; needs Python 3.11+)
+
+Without Python, @laihoe/demoparser2 from npm install is used instead.
 
 Then upload the produced .aim4replay file on the website Replays page.
 Packages use the same compact round files as a server-side parse
