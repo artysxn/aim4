@@ -11,7 +11,7 @@
 // stays on mousemove, so this page does too.
 // ---------------------------------------------------------------------------
 
-import { SettingsManager } from '../core/SettingsManager.js';
+import { sharedSettings } from '../core/SettingsManager.js';
 import { SENSITIVITY_DEFAULT } from '../utils/MathUtils.js';
 
 export class Controls {
@@ -23,8 +23,8 @@ export class Controls {
     this.enabled = true;
     // Timeline 3D viewer owns F/G/V; Map Practice keeps the page keys.
     this.pageKeys = hooks.pageKeys !== false;
-    // Same store InputManager reads: sensitivity, rawInput, the v2 migration.
-    this.settings = new SettingsManager();
+    // The page's one store: sensitivity and rawInput are the trainer's own.
+    this.settings = sharedSettings();
     this.keys = new Set();
     this._onMouseMove = this._onMouseMove.bind(this);
     this._onKey = this._onKey.bind(this);

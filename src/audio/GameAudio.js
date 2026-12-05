@@ -3,6 +3,16 @@
 // ---------------------------------------------------------------------------
 
 import { RUN_SPEED, WALK_SPEED } from '../utils/SourceMovement.js';
+import { sharedSettings, volumeFor } from '../core/SettingsManager.js';
+
+/**
+ * The aim trainer's loudness, 0..1: master x game, from the settings being
+ * shown (the draft while the settings screen is open, so a slider is heard as
+ * it moves).
+ */
+export function trainerVolume() {
+  return volumeFor(sharedSettings().activeSettings(), 'game');
+}
 
 const STEP_DIST = 1.65; // metres between run footsteps at full speed
 const REMOTE_SILENT_SPEED = WALK_SPEED * 1.12; // shift-walk / crouch band
@@ -70,12 +80,23 @@ export class GameAudio {
     }
   }
 
+  /** One gain in front of the speakers, set to the trainer volume on every sound. */
+  _out() {
+    if (!this._master) {
+      this._master = this.ctx.createGain();
+      this._master.connect(this.ctx.destination);
+    }
+    this._master.gain.value = trainerVolume();
+    return this._master;
+  }
+
   _connectOutput(node, gainNode) {
+    const out = this._out();
     if (node) {
       gainNode.connect(node);
-      node.connect(this.ctx.destination);
+      node.connect(out);
     } else {
-      gainNode.connect(this.ctx.destination);
+      gainNode.connect(out);
     }
   }
 

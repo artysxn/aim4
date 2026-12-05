@@ -103,7 +103,8 @@ const MIME = {
   '.png': 'image/png',
   '.ktx2': 'image/ktx2',
   '.hdr': 'image/vnd.radiance',
-  '.bin': 'application/octet-stream'
+  '.bin': 'application/octet-stream',
+  '.m4a': 'audio/mp4'
 };
 
 const IMMUTABLE = 'public, max-age=31536000, immutable';

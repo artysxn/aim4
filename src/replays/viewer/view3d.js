@@ -47,7 +47,7 @@ import { Tracers } from '../../cs3d/tracers.js';
 import { SunTracker, loadShadowMask } from '../../cs3d/sunlight.js';
 import { BodyShadows } from '../../cs3d/bodyShadows.js';
 import { createShaderWarmup } from '../../cs3d/shaderWarmup.js';
-import { SettingsManager, VIEWMODEL_FOV_MIN, VIEWMODEL_FOV_MAX } from '../../core/SettingsManager.js';
+import { sharedSettings, volumeFor, VIEWMODEL_FOV_MIN, VIEWMODEL_FOV_MAX } from '../../core/SettingsManager.js';
 import { bulletDirection } from '../../../shared/sim3d/inaccuracy.js';
 import { cs3dMap } from '../../../shared/cs3d/maps.js';
 import { cameraYawFromSource, sourceYawFromCamera } from '../../../shared/sim3d/units.js';
@@ -59,7 +59,9 @@ import {
   EYE_DUCK,
   HULL_HALF_WIDE
 } from '../../../shared/sim3d/constants.js';
-import { FLAG_DUCKING, FLAG_AIRBORNE, FLAG_HAS_HELMET, PLAYER_SLOTS } from '../shared/tickFormat.js';
+import { FLAG_DUCKING, FLAG_AIRBORNE, FLAG_HAS_HELMET, FLAG_SCOPED, PLAYER_SLOTS } from '../shared/tickFormat.js';
+import { LENS_AT, scopeBlur, scopeSpec, scopedHFov, stepScope } from './scopeView.js';
+import { DemoAudio } from '../../cs3d/demoAudio.js';
 import { Player } from '../../cs3d/player.js';
 import { Controls } from '../../cs3d/controls.js';
 import { placeThirdPersonCamera, THIRD_PERSON_BACK } from '../../cs3d/thirdPerson.js';
@@ -112,6 +114,11 @@ const RAD = 180 / Math.PI;
 const TEAM_COLOR = { T: 0xd9a24a, CT: 0x5b87e0 };
 /** Stands in for a missing event list, so "the same list as last frame" stays true. */
 const NO_EVENTS = Object.freeze([]);
+
+/** Slower than this is a walk or a crouch, which makes no footstep sound. */
+const STEP_MIN_SPEED = 140;
+/** Ground covered between two footfalls at a run, in units. */
+const STEP_UNITS = 95;
 
 /** Scratch for the viewmodel's ambient sample; see updateViewModel. */
 const _vmCube = new Float32Array(18);
@@ -266,7 +273,8 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
   // and it kicks on the ticks that player actually pulled the trigger.
   const vmAssets = new ViewModelAssets();
   const viewModel = new ViewModel(vmAssets);
-  const vmSettings = new SettingsManager();
+  // The page's one settings store: viewmodel, crosshair, volume, 3D renderer.
+  const vmSettings = sharedSettings();
   const bulletAssets = new BulletAssets();
   const sunTracker = new SunTracker();
   let vmPass = null;
@@ -281,6 +289,28 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
   let hudOn = false;
   /** The POV player's state for the viewmodel, rebuilt by applyFrame(). */
   let povState = null;
+  /** The watched player's scope: 0 at the hip, 1 fully zoomed, eased per frame. */
+  let scopeAmount = 0;
+  /** How the scoped weapon zooms (scopeView.js). Kept while it zooms back out. */
+  let scopeNow = null;
+  /**
+   * Shots, grenades and footsteps (src/cs3d/demoAudio.js). Created on the first
+   * click or key press in the page, because a browser will not start audio
+   * before one.
+   */
+  let demoAudio = null;
+  /** Sound on (audio.replaySound) and how loud (master x replays), from settings. */
+  const soundOnNow = () => vmSettings.data.audio?.replaySound !== false;
+  const replayVolume = () => volumeFor(vmSettings.data, 'replays');
+  /** Tick the grenade and bomb scan last ran to, so each one sounds once. */
+  let lastBlastTick = null;
+  let lastBlastRound = '';
+  /** The weapon dictionary whose samples were last asked for. */
+  let soundWeapons = null;
+  /** Demo seconds the frame being drawn moved by; positive only while playing forward. */
+  let demoAnimDtForSound = 0;
+  /** Whether the watched player was scoped on the last frame, for the zoom sound. */
+  let wasScoped = false;
   /** Tick the shot scan last ran to, so each shot kicks the gun exactly once. */
   let lastShotTick = null;
   /** The round's shots, one tick-ordered list per player, for the spray punch. */
@@ -457,7 +487,7 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
     // the frame for edges nobody needs smoothed.
     let msaa = false;
     try {
-      msaa = localStorage.getItem('cs3d_aa') === '1';
+      msaa = vmSettings.data.graphics3d?.msaa === true;
     } catch {
       /* private mode */
     }
@@ -604,6 +634,7 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
     vmPass.scene.add(viewModel.group);
     applyVmSettings();
     vmSettings.onChange(applyVmSettings);
+    vmSettings.onChange(applySoundSettings);
     xray = createXrayPass({ renderer, scene, parent: canvas.parentElement || container });
     xray.enabled = xrayWanted;
     mapRenderer = createMapRenderer({
@@ -993,6 +1024,120 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
     return result;
   }
 
+  // ---- sound ----------------------------------------------------------------
+  //
+  // Sources are placed in the scene's own space, the one bodies are posed in:
+  // a demo point (x, y, z) is the scene point (x, z, -y).
+
+  /** A click or a key: the moment a browser lets audio start. */
+  function wakeSound() {
+    if (!soundOnNow() || disposed || !visible) return;
+    if (!demoAudio) demoAudio = new DemoAudio();
+    demoAudio.setVolume(replayVolume());
+    demoAudio.resume();
+  }
+
+  /** Settings changed, here or in another tab: follow the switch and the volume. */
+  function applySoundSettings() {
+    if (!demoAudio) return;
+    demoAudio.setVolume(replayVolume());
+    demoAudio.setEnabled(soundOnNow());
+    if (soundOnNow() && visible) demoAudio.resume();
+  }
+
+  /** True when a sound made now would be heard: on, started, and not a clip being rendered flat out. */
+  function soundLive() {
+    return Boolean(demoAudio?.running) && !capturing;
+  }
+
+  function soundShot(sh) {
+    if (!soundLive()) return;
+    const weapon = bareWeapon(sh.weapon) || String(sh.weapon || '').replace(/^weapon_/, '');
+    // weapon_fire also covers a knife swing and a grenade leaving the hand.
+    if (!isGun(weapon)) return;
+    const who = (frame.players || []).find((p) => p.id === sh.player);
+    const own = mode === 'pov' && who != null && who.slot === povSlot;
+    // The shooter's feet: the sound event carries the muzzle's height itself.
+    demoAudio.shot(weapon, own ? null : { x: sh.x, y: sh.z || 0, z: -sh.y });
+  }
+
+  /**
+   * Sound every grenade and bomb event the clock just crossed, forward and at
+   * a watchable step. Also where a new round's weapons are asked for, so their
+   * samples are decoded before the first shot.
+   */
+  function soundBlasts(tick, rate) {
+    const from = lastBlastTick;
+    lastBlastTick = tick;
+    if (demoAudio && frame.weapons && frame.weapons !== soundWeapons) {
+      soundWeapons = frame.weapons;
+      demoAudio.preload(frame.weapons.map((w) => bareWeapon(w)));
+    }
+    const roundKey = frame.roundKey || '';
+    if (roundKey !== lastBlastRound) {
+      lastBlastRound = roundKey;
+      return;
+    }
+    if (!soundLive() || from === null || !(tick > from) || tick - from > rate) return;
+    for (const g of frame.events?.grenades || NO_EVENTS) {
+      const det = g.detonateTick;
+      if (det == null || det <= from || det > tick || !g.at) continue;
+      demoAudio.blast(g.type, { x: g.at.x, y: g.at.z || 0, z: -g.at.y });
+    }
+    for (const b of frame.events?.bomb || NO_EVENTS) {
+      if (b.tick <= from || b.tick > tick) continue;
+      // planted, defused, exploded: the pack has nothing for a drop or a pickup.
+      demoAudio.bomb(b.type, { x: b.x || 0, y: b.z || 0, z: -(b.y || 0) });
+    }
+  }
+
+  /** Footfalls for one live player, paced by the ground they cover. */
+  function soundSteps(b, s, slot, speed, duck, dt) {
+    if (!soundLive() || !(dt > 0)) return;
+    const quiet = speed < STEP_MIN_SPEED || duck > 0.5 || (s.flags & FLAG_AIRBORNE) !== 0;
+    if (quiet) {
+      // Half a stride banked, so the first step after stopping is not late.
+      b.stepDist = STEP_UNITS * 0.5;
+      return;
+    }
+    b.stepDist = (b.stepDist || 0) + speed * dt;
+    if (b.stepDist < STEP_UNITS) return;
+    b.stepDist -= STEP_UNITS;
+    const own = mode === 'pov' && slot === povSlot;
+    demoAudio.step(sideOf(slot), own ? null : { x: s.x, y: s.z, z: -s.y });
+  }
+
+  // ---- scope ----------------------------------------------------------------
+
+  /**
+   * The watched player's scope, once per drawn frame: the field of view, the
+   * lens over the screen, and (through updateViewModel) the gun going away.
+   * Only the first-person camera scopes. Free and third-person views show the
+   * world as it is.
+   */
+  function updateScope(dt) {
+    if (!camera) return;
+    const pov = mode === 'pov' ? povState : null;
+    const spec = pov?.scoped ? scopeSpec(pov.weapon, vmAssets.stats?.(heldWeapon(pov.weapon))) : null;
+    if (spec) scopeNow = spec;
+    scopeAmount = mode === 'pov' ? stepScope(scopeAmount, spec ? 1 : 0, dt, scopeNow?.time) : 0;
+    if (scopeAmount === 0 && !spec) scopeNow = null;
+    const vFov = sourceVFovFromHFov(scopedHFov(fov, scopeNow, scopeAmount));
+    if (Math.abs(camera.fov - vFov) > 1e-4) {
+      camera.fov = vFov;
+      camera.updateProjectionMatrix();
+    }
+    const lens = Boolean(scopeNow?.lens) && scopeAmount >= LENS_AT;
+    crosshairXh?.setScope(lens ? 1 : 0, lens ? scopeBlur(pov?.speed) : 0);
+    // The scope's own click, on the frame it goes up or comes down. Only while
+    // the demo is moving forward: a seek that lands scoped did not just zoom.
+    const scoped = Boolean(spec);
+    if (scoped !== wasScoped) {
+      wasScoped = scoped;
+      if (pov && demoAnimDtForSound > 0 && soundLive()) demoAudio.zoom(bareWeapon(pov.weapon), scoped);
+    }
+  }
+
   function fireWorldShot(sh) {
     if (!worldShots?.world) return;
     const weaponName = bareWeapon(sh.weapon) || String(sh.weapon || '').replace(/^weapon_/, '');
@@ -1145,11 +1290,14 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
           yaw: s.yaw || 0,
           pitch: s.pitch || 0,
           eye: camera.position,
+          scoped: (s.flags & FLAG_SCOPED) !== 0,
           shots: 0
         };
       }
     }
-    viewModel.visible = !!pov;
+    // Behind a sniper's lens there is no gun on screen. An AUG or SG keeps its
+    // gun up (scopeNow.lens is false for those).
+    viewModel.visible = !!pov && !(scopeNow?.lens && scopeAmount >= LENS_AT);
     if (!pov) return;
     if (!vmDrew) {
       vmDrew = true;
@@ -1480,7 +1628,9 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
     povState = null;
     const crossed = consumeShots(tick, rate);
     const hitFx = new Map();
+    soundBlasts(tick, rate);
     for (const sh of crossed) {
+      soundShot(sh);
       const result = fireDemoShot(sh);
       const dir = bulletDirection(sh.pitch || 0, sh.yaw || 0);
       for (const h of result?.hits || []) hitFx.set(h.id, { point: h.point, dir, group: h.group });
@@ -1621,6 +1771,7 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
         }
       }
       b.prev = { tick, x: s.x, y: s.y };
+      soundSteps(b, s, slot, speed, duck, animDt);
 
       if (useModels && (side === 'T' || side === 'CT')) {
         let m = b.model;
@@ -1673,6 +1824,7 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
             yaw: s.yaw || 0,
             pitch: s.pitch || 0,
             eye: camera.position,
+            scoped: (s.flags & FLAG_SCOPED) !== 0,
             shots: shotsForSlot(crossed, slot)
           };
         } else {
@@ -1855,6 +2007,9 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
     // The gun's idle and bob only ever run forward; shots fire on forward steps.
     const vmDt = demoAnimDt;
     demoAnimDt = 0;
+    demoAnimDtForSound = vmDt;
+    updateScope(dt);
+    demoAudio?.syncListener(camera);
     updateViewModel(Math.abs(vmDt));
     nadeEffects?.update(dt, t / 1000, camera);
     interactives?.update(dt);
@@ -1926,6 +2081,24 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
       if (xray) xray.enabled = xrayWanted;
       if (!xrayWanted) xray?.updateLabels(camera, []);
       return xrayWanted;
+    },
+    /** Whether shots, grenades and footsteps are heard. */
+    get sound() {
+      return soundOnNow();
+    },
+    /**
+     * Switch the sound on or off. It is the account setting audio.replaySound,
+     * the same one the settings screen shows, so it is remembered everywhere.
+     * Called from a key press, which is also what lets audio start.
+     */
+    toggleSound() {
+      const next = !soundOnNow();
+      vmSettings.update((d) => {
+        d.audio = { ...(d.audio || {}), replaySound: next };
+      });
+      if (next) wakeSound();
+      applySoundSettings();
+      return next;
     },
     setImmerse(on) {
       hudOn = !!on;
@@ -2084,6 +2257,8 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
       window.addEventListener('keydown', onAlt);
       window.addEventListener('keyup', onAlt);
       window.addEventListener('blur', onAltBlur);
+      window.addEventListener('pointerdown', wakeSound, true);
+      window.addEventListener('keydown', wakeSound, true);
       try {
         await bootScene(container);
         if (disposed) return;
@@ -2120,6 +2295,7 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
       if (flashOverlay) flashOverlay.hidden = false;
       if (boot) boot.el.hidden = false;
       setCrosshairVisible(true);
+      if (soundOnNow()) demoAudio?.resume();
       if (matchHud) matchHud.el.hidden = !hudOn;
       if (isFree()) controls?.setEnabled(true);
       syncPointerCursor();
@@ -2136,6 +2312,8 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
       // made a demo that was only still downloading a map look like it would not
       // play at all.
       if (boot) boot.el.hidden = true;
+      // The radar has no sound; whatever was ringing stops with the 3D view.
+      demoAudio?.pause();
       setCrosshairVisible(false);
       if (matchHud) matchHud.el.hidden = true;
       xray?.updateLabels(camera, []);
@@ -2243,6 +2421,8 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
       window.removeEventListener('keydown', onAlt);
       window.removeEventListener('keyup', onAlt);
       window.removeEventListener('blur', onAltBlur);
+      window.removeEventListener('pointerdown', wakeSound, true);
+      window.removeEventListener('keydown', wakeSound, true);
       const device = renderer?.backend?.device;
       // One at a time: a subsystem that throws while it is being torn down must
       // not leave the GPU device alive, or the host's own teardown unfinished.
@@ -2251,6 +2431,10 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
         () => controls?.dispose(),
         () => crosshairXh?.dispose(),
         () => crosshair?.remove(),
+        () => {
+          demoAudio?.dispose();
+          demoAudio = null;
+        },
         () => flashOverlay?.remove(),
         () => bodies.forEach((b) => b.model?.dispose()),
         () => {

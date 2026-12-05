@@ -5,7 +5,7 @@
 // ---------------------------------------------------------------------------
 
 import { Crosshair } from '../components/Crosshair.js';
-import { SettingsManager } from '../core/SettingsManager.js';
+import { sharedSettings } from '../core/SettingsManager.js';
 
 /**
  * @param {HTMLElement} parent
@@ -17,7 +17,7 @@ export function mountCrosshair(parent, { settings, scaleToResolution = true } = 
   canvas.className = 'c3-crosshair-canvas';
   canvas.setAttribute('aria-hidden', 'true');
   parent.appendChild(canvas);
-  const xh = new Crosshair(settings || new SettingsManager(), canvas, {
+  const xh = new Crosshair(settings || sharedSettings(), canvas, {
     fillParent: true,
     scaleToResolution
   });

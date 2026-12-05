@@ -112,6 +112,20 @@ export class Crosshair {
     return { level: 0, blur: 0 };
   }
 
+  /**
+   * Show or clear the scope overlay directly. For a host that has no engine to
+   * read a weapon from: the timeline's 3D view, which knows from the demo tick
+   * whether the watched player is scoped.
+   */
+  setScope(level, blur = 0) {
+    const next = level > 0 ? level : 0;
+    const soft = next > 0 ? blur : 0;
+    if (next === this._scopeLevel && Math.abs(soft - this._scopeBlur) <= 0.25) return;
+    this._scopeLevel = next;
+    this._scopeBlur = soft;
+    if (this.visible) this.draw();
+  }
+
   frame(engine) {
     if (this.visible) {
       const scope = this._scopeState(engine);

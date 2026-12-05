@@ -6,7 +6,7 @@
 // ---------------------------------------------------------------------------
 
 import './style.css';
-import { SettingsManager } from './core/SettingsManager.js';
+import { sharedSettings } from './core/SettingsManager.js';
 import { AuthManager } from './core/AuthManager.js';
 import { Engine } from './core/Engine.js';
 import { InputManager } from './core/InputManager.js';
@@ -32,7 +32,7 @@ import { TRAINER_WEAPONS } from './agents/weaponAssets.js';
 // bootstrap; this is what loads the catalogue.
 void initI18n();
 
-const settings = new SettingsManager();
+const settings = sharedSettings();
 const auth = new AuthManager(settings);
 // The trainer is its own entry point, so it has to build the entitlement
 // manager itself. Without this, getEntitlements() inside UIOverlay returns null

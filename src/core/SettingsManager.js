@@ -1,8 +1,15 @@
 // ---------------------------------------------------------------------------
 // SettingsManager.js
 // Single source of truth for all user-configurable settings: sensitivity,
-// FOV, resolution, crosshair appearance, run duration and per-scenario
-// parameters. Persists to localStorage and notifies listeners.
+// FOV, resolution, crosshair appearance, run duration, audio, the 3D renderer
+// and per-scenario parameters. Persists to localStorage and notifies listeners.
+//
+// ONE store, everywhere. Every page and every part of a page gets the same
+// instance from sharedSettings(); constructing a second SettingsManager is how
+// Map Practice once had two sensitivities and copied one into the other. A
+// change made in one tab reaches every other open tab through the browser's
+// storage event, and the account copy (AuthManager) keeps whichever side was
+// changed last instead of always taking the cloud's.
 // ---------------------------------------------------------------------------
 
 import * as Storage from '../utils/Storage.js';
@@ -22,6 +29,32 @@ import {
 import { normalizeGraphicsConfig, replayBloomSettingsFrom } from '../utils/graphicsConfig.js';
 
 const SETTINGS_VERSION = 3;
+
+/** Storage.js key the settings blob lives under (localStorage "aimtrainer:settings"). */
+const STORE_KEY = 'settings';
+/** When this browser last saved the blob, ms since the epoch. Read by AuthManager. */
+const SAVED_AT_KEY = 'settingsSavedAt';
+
+/** Volume bounds, percent. */
+export const VOLUME_MIN = 0;
+export const VOLUME_MAX = 100;
+
+/**
+ * Loudness for one audio area, 0..1: the master volume times that area's own.
+ * Every place that makes sound asks this, so the two sliders mean the same
+ * thing in the trainer, the replay viewer and anywhere added later.
+ *
+ * @param {object} data   settings (data or activeSettings())
+ * @param {'game'|'replays'} area
+ */
+export function volumeFor(data, area) {
+  const a = data?.audio || {};
+  const pct = (v, d) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.min(VOLUME_MAX, Math.max(VOLUME_MIN, n)) / 100 : d;
+  };
+  return pct(a.master, 1) * pct(a[area], 1);
+}
 
 /**
  * Viewmodel FOV bounds, CS2's own for `viewmodel_fov`. Lower is a bigger gun
@@ -83,6 +116,20 @@ export const DEFAULTS = {
   resolutionWidth: 1920,
   resolutionHeight: 1080,
   rawInput: true, // request unadjusted (raw) mouse movement under Pointer Lock
+  // Volume, percent. `master` scales everything; the others scale one area.
+  audio: {
+    master: 80,
+    game: 100, // the aim trainer: shots, footsteps, hit and miss sounds
+    replays: 100, // the 3D replay viewer: CS2's own sounds
+    replaySound: true // the 3D replay viewer's sound on at all (N toggles it there)
+  },
+  // The 3D renderer shared by Map Practice and the replay viewer. These used
+  // to be loose localStorage keys (cs3d_aa, cs3d_shadows) that only the
+  // browser they were set in ever saw.
+  graphics3d: {
+    msaa: false, // a fifth of the frame on Dust 2 at 1080p; off unless asked for
+    shadows: true
+  },
   copyConfigOnReplay: false, // when ON, use the recorded player's resolution/colors/crosshair on their replays
   // Replay analysis overlays (viewer-side; gate on-screen visuals only — stats
   // are always measured & stored regardless of these toggles).
@@ -663,15 +710,54 @@ export class SettingsManager {
     this._exploreMode = false;
     this._replayViewPatch = null;
     this._modeOverride = null;
+    this._listenAcrossTabs();
   }
 
   _load() {
-    const saved = Storage.read('settings', {});
+    const saved = Storage.read(STORE_KEY, {});
+    this._adoptLegacyPrefs(saved);
     const merged = this._deepMerge(structuredClone(DEFAULTS), saved);
     this._normalizeSensitivity(merged);
     this._normalizeCrosshair(merged);
     this._normalizeViewmodel(merged);
+    this._normalizeAudio(merged);
     return merged;
+  }
+
+  /**
+   * Settings that used to live outside the blob, under keys of their own, are
+   * taken in the first time a blob without them is loaded. Afterwards the blob
+   * is the only place they are read from or written to.
+   */
+  _adoptLegacyPrefs(saved) {
+    const raw = (key) => {
+      try {
+        return globalThis.localStorage?.getItem(key) ?? null;
+      } catch {
+        return null;
+      }
+    };
+    if (!saved.audio) {
+      const sound = raw('aim4.replay3d.sound');
+      if (sound === '0') saved.audio = { replaySound: false };
+    }
+    if (!saved.graphics3d) {
+      const g = {};
+      if (raw('cs3d_aa') === '1') g.msaa = true;
+      if (raw('cs3d_shadows') === '0') g.shadows = false;
+      if (Object.keys(g).length) saved.graphics3d = g;
+    }
+  }
+
+  /** Volumes are whole percents inside their range. */
+  _normalizeAudio(data) {
+    const a = data.audio;
+    if (!a) return;
+    for (const k of ['master', 'game', 'replays']) {
+      const n = Math.round(Number(a[k]));
+      a[k] = Number.isFinite(n) ? Math.min(VOLUME_MAX, Math.max(VOLUME_MIN, n)) : DEFAULTS.audio[k];
+    }
+    a.replaySound = a.replaySound !== false;
   }
 
   /** Keep the viewmodel FOV inside CS2's range and the hand to the two it has. */
@@ -741,11 +827,53 @@ export class SettingsManager {
   }
 
   save() {
-    Storage.write('settings', this.data);
+    this._write();
     this._emit();
     if (!this._cloudSyncPaused && this._cloudSaveHandler) {
       this._cloudSaveHandler();
     }
+  }
+
+  /** Persist the blob and stamp when, so the account sync can tell which copy is newer. */
+  _write(savedAt = Date.now()) {
+    Storage.write(STORE_KEY, this.data);
+    Storage.write(SAVED_AT_KEY, savedAt);
+  }
+
+  /** When this browser last saved settings (ms), or 0 when it never has. */
+  get savedAt() {
+    return Number(Storage.read(SAVED_AT_KEY, 0)) || 0;
+  }
+
+  /**
+   * Change persisted settings directly and save: for the places that edit one
+   * value in place (a key in the 3D viewer, a console flag) rather than through
+   * the settings screen's draft.
+   */
+  update(fn) {
+    fn(this.data);
+    this._normalizeAudio(this.data);
+    this.save();
+  }
+
+  /**
+   * Follow saves made in other tabs and windows. The storage event fires in
+   * every OTHER document on the origin when one writes the blob; reloading it
+   * here and telling listeners is what makes a change in the trainer's
+   * settings show up in an open replay viewer without a reload. No cloud push:
+   * the tab that saved has already done that.
+   */
+  _listenAcrossTabs() {
+    if (typeof window === 'undefined' || !window.addEventListener) return;
+    window.addEventListener('storage', (e) => {
+      if (e.key !== `aimtrainer:${STORE_KEY}` || e.newValue == null) return;
+      // An open draft is left alone: it is what the settings screen is
+      // editing, and Save will write it over this anyway. A replay overlay
+      // sits on top of data and survives. A mode override only spans one
+      // synchronous scenario load, which an event cannot interrupt.
+      this.data = this._load();
+      this._emit();
+    });
   }
 
   /** Register debounced cloud push (AuthManager). Pass null to clear. */
@@ -1030,22 +1158,42 @@ export class SettingsManager {
     return resolveModeDuration(this.data?.[scenario], this.data?.runDuration);
   }
 
-  /** Replace local settings from an imported snapshot. */
-  applyPayload(payload) {
+  /**
+   * Replace local settings from an imported snapshot.
+   * @param {object} payload
+   * @param {{ savedAt?: number }} [opts]  when the snapshot was saved; an account
+   *   copy passes its own time so this browser does not then look newer than it
+   */
+  applyPayload(payload, { savedAt } = {}) {
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
       throw new Error('Invalid settings data');
     }
     this.endReplayView();
     this.data = this._deepMerge(structuredClone(DEFAULTS), payload);
     this._normalizeSensitivity(this.data);
+    this._normalizeCrosshair(this.data);
+    this._normalizeViewmodel(this.data);
+    this._normalizeAudio(this.data);
     if (this.draft) {
       this.draft = structuredClone(this.data);
       this._undoStack = [];
       this._emitDraft();
     }
     this._cloudSyncPaused = true;
-    Storage.write('settings', this.data);
+    this._write(Number.isFinite(savedAt) && savedAt > 0 ? savedAt : Date.now());
     this._cloudSyncPaused = false;
     this._emit();
   }
+}
+
+/**
+ * The page's one SettingsManager. Everything that reads or writes settings
+ * takes it from here, so there is never a second copy to drift out of step.
+ * Kept on globalThis rather than in this module: a page that ends up with two
+ * copies of this file (two bundles) still shares one store.
+ */
+export function sharedSettings() {
+  const key = '__aim4Settings';
+  if (!globalThis[key]) globalThis[key] = new SettingsManager();
+  return globalThis[key];
 }

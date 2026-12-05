@@ -520,6 +520,15 @@ export class UIOverlay {
           <label class="field-check"><input type="checkbox" id="set-copy-replay-config" /> Copy config when watching replays</label>`
       },
       {
+        id: 'audio',
+        label: 'Audio',
+        body: `
+          ${rf('set-vol-master', 'Master volume (%)', 0, 100, 1)}
+          ${rf('set-vol-game', 'Aim trainer (%)', 0, 100, 1)}
+          ${rf('set-vol-replays', '3D replays (%)', 0, 100, 1)}
+          <label class="field-check"><input type="checkbox" id="set-replay-sound" /> Sound in 3D replays</label>`
+      },
+      {
         id: 'graphics',
         label: 'Graphics',
         body: `
@@ -2781,6 +2790,17 @@ ${botDifficultyField('set-peekswitchbots-bot-difficulty')}
     numOnly('#set-sensitivity', (v, d) => { d.sensitivity = v; });
 
     this._bindRange('set-fov', (v, d) => { d.hFov = v; });
+    const intPct = (v) => Math.round(parseFloat(v));
+    for (const [id, key] of [['set-vol-master', 'master'], ['set-vol-game', 'game'], ['set-vol-replays', 'replays']]) {
+      this._bindRange(id, (v, d) => {
+        d.audio = { ...(d.audio || {}), [key]: Math.min(100, Math.max(0, v)) };
+      }, { parse: intPct });
+    }
+    $('#set-replay-sound')?.addEventListener('change', (e) => {
+      draft((d) => {
+        d.audio = { ...(d.audio || {}), replaySound: e.target.checked };
+      });
+    });
     numOnly('#set-dur', (v, d) => { d.runDuration = v; }, { parse: (v) => parseInt(v, 10) });
 
     $('#set-res').addEventListener('change', (e) => {
@@ -6347,6 +6367,12 @@ ${botDifficultyField('set-peekswitchbots-bot-difficulty')}
 
     $('#set-sensitivity').value = s.sensitivity;
     this._setRange('set-fov', s.hFov);
+    const audio = s.audio || {};
+    this._setRange('set-vol-master', audio.master ?? 80);
+    this._setRange('set-vol-game', audio.game ?? 100);
+    this._setRange('set-vol-replays', audio.replays ?? 100);
+    const replaySound = $('#set-replay-sound');
+    if (replaySound) replaySound.checked = audio.replaySound !== false;
     $('#set-res').value = s.resolution === 'custom' || !RESOLUTIONS[s.resolution]
       ? (s.resolution === 'custom' ? 'custom' : 'native')
       : s.resolution;

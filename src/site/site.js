@@ -49,7 +49,7 @@ import sideTeamCreator from '../icons/sideicons/sideicon_2d_creator.svg?raw';
 import sideInsights from '../icons/sideicons/sideicon_insights.svg?raw';
 import logoFullUrl from '../icons/aim4logos/logocolor.png';
 import logoMarkUrl from '../icons/aim4logos/logo1x1.png';
-import { SettingsManager } from '../core/SettingsManager.js';
+import { sharedSettings } from '../core/SettingsManager.js';
 import { initI18n, onLangChange, translate } from '../i18n/index.js';
 import { addFooterLanguagePicker } from '../i18n/picker.js';
 import { bindColumnPrefs } from '../replays/stats/columnPrefs.js';
@@ -307,7 +307,7 @@ onLangChange(() => {
   document.title = lastRouteName === 'home' ? 'AIM4.io' : `AIM4.io - ${titled}`;
 });
 
-const settings = new SettingsManager();
+const settings = sharedSettings();
 const auth = new AuthManager(settings);
 // Database column choices ride the same per-account settings blob AuthManager
 // already syncs, so a signed-in account keeps its columns across devices.

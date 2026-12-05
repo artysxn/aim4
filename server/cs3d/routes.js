@@ -56,7 +56,7 @@ const filling = new Map();
 const sharedIndexChecked = new Set();
 
 /** Flat packs filled from the public bucket, not per-map bake output. */
-export const SHARED_CS3D_PACKS = new Set(['weapons', 'players', 'fx', 'bullets']);
+export const SHARED_CS3D_PACKS = new Set(['weapons', 'players', 'fx', 'bullets', 'sounds']);
 
 export function sharedPackIndexRel(slug) {
   return slug === 'fx' ? 'fx.json' : 'manifest.json';
@@ -167,7 +167,9 @@ const MIME = {
   '.png': 'image/png',
   '.ktx2': 'image/ktx2',
   '.hdr': 'image/vnd.radiance',
-  '.bin': 'application/octet-stream'
+  '.bin': 'application/octet-stream',
+  // The sounds pack (scripts/cs3d-sounds.mjs).
+  '.m4a': 'audio/mp4'
 };
 
 const SLUG_RE = /^[a-z0-9_-]+$/;

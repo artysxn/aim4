@@ -681,8 +681,18 @@ export class AuthManager {
       return;
     }
     if (data?.settings && typeof data.settings === 'object') {
+      // Whichever copy was changed last wins. Always taking the account's
+      // threw away anything saved on a page with no AuthManager (Map Practice
+      // writes the same store but cannot sign in), and any change made while
+      // offline, the next time a signed-in page opened.
+      const cloudAt = Date.parse(data.updated_at || '') || 0;
+      const localAt = this.settings.savedAt || 0;
+      if (localAt > cloudAt) {
+        await this._pushSettings();
+        return;
+      }
       this._settingsSyncPaused = true;
-      this.settings.applyPayload(data.settings);
+      this.settings.applyPayload(data.settings, { savedAt: cloudAt });
       this._settingsSyncPaused = false;
     } else {
       await this._pushSettings();

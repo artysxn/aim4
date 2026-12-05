@@ -65,7 +65,7 @@ import {
   bulletDirection,
   resetAccuracy
 } from '../../shared/sim3d/inaccuracy.js';
-import { SettingsManager, VIEWMODEL_FOV_MIN, VIEWMODEL_FOV_MAX } from '../core/SettingsManager.js';
+import { sharedSettings, VIEWMODEL_FOV_MIN, VIEWMODEL_FOV_MAX } from '../core/SettingsManager.js';
 import { practiceBackbuffer } from './practiceDisplay.js';
 import { createPerfFlags, displayHzHint } from './perfToggles.js';
 import { cycleSpawnIndex, formatSpawnChat } from './practiceSpawn.js';
@@ -158,23 +158,18 @@ let spectateEyes = true;
 let skipNadeHurt = false;
 
 // ---- renderer / scene ------------------------------------------------------
-const MSAA_PREF = 'cs3d_aa';
-function readPref(key) {
-  try {
-    return localStorage.getItem(key);
-  } catch {
-    return null;
-  }
-}
+// The account's settings: viewmodel, crosshair, sensitivity, and the 3D
+// renderer's own (graphics3d), shared with the trainer and the replay viewer.
+const vmSettings = sharedSettings();
 // WebGPU, with three's built-in WebGL2 fallback when the browser has no
 // adapter (`forceWebGL` also forces it for A/B testing via ?webgl=1). The
 // whole island imports from 'three/webgpu'. GLTF addons are pointed at that
 // same build in build/build.mjs so loaders and mixers share one Mesh/Vector3.
 const forceWebGL = params.get('webgl') === '1';
-// No MSAA unless asked for (`?msaa=1`, or `r_msaa 1`, which is remembered).
-// It was a fifth of the frame on Dust 2 at 1080p, for edges nobody needs
-// smoothed. The old key is not read: every visit used to write it as 1.
-const msaaBoot = params.has('msaa') ? params.get('msaa') === '1' : readPref(MSAA_PREF) === '1';
+// No MSAA unless asked for (`?msaa=1`, or `r_msaa 1`, which is remembered in
+// settings.graphics3d). It was a fifth of the frame on Dust 2 at 1080p, for
+// edges nobody needs smoothed.
+const msaaBoot = params.has('msaa') ? params.get('msaa') === '1' : vmSettings.data.graphics3d?.msaa === true;
 const renderer = new THREE.WebGPURenderer({
   canvas,
   antialias: msaaBoot,
@@ -190,7 +185,7 @@ renderer.outputColorSpace = THREE.SRGBColorSpace;
 // applies, once the renderer's node library exists (after init()).
 renderer.toneMapping = THREE.NeutralToneMapping;
 renderer.toneMappingExposure = 1.0;
-const shadows = params.get('shadows') !== '0' && localStorage.getItem('cs3d_shadows') !== '0';
+const shadows = params.get('shadows') !== '0' && vmSettings.data.graphics3d?.shadows !== false;
 renderer.shadowMap.enabled = shadows;
 // The WebGPU build does not export the WebGL filter constants; its backend
 // picks its own soft filtering, so only set this when the constant exists.
@@ -546,8 +541,7 @@ vmPass.scene.add(viewModel.group);
 // and how much sky it reflects; see sunlight.js.
 const sunTracker = new SunTracker();
 // Hand, FOV and the hand offsets are account settings, shared with the trainer
-// and synced to the profile — the same store the sensitivity above comes from.
-const vmSettings = new SettingsManager();
+// and synced to the profile (vmSettings, above).
 const applyVmSettings = () => {
   const vm = vmSettings.data.viewmodel || {};
   viewModel.applySettings(vm);
@@ -590,10 +584,13 @@ function applyPerf() {
   if (!perf) return;
   const f = perf.flags;
   if (!f.profile) hud.setProfile(null);
-  try {
-    localStorage.setItem(MSAA_PREF, f.msaa ? '1' : '0');
-  } catch {
-    /* private mode */
+  // `r_msaa` is remembered as a setting, so the replay viewer and the next
+  // visit here pick it up. It takes effect on the next load: a renderer's
+  // antialiasing is fixed when it is created.
+  if ((vmSettings.data.graphics3d?.msaa === true) !== Boolean(f.msaa)) {
+    vmSettings.update((d) => {
+      d.graphics3d = { ...(d.graphics3d || {}), msaa: Boolean(f.msaa) };
+    });
   }
   applyPracticeDisplay();
   if (fpsView.enabled) return;
@@ -657,9 +654,9 @@ pauseMenu = createPauseMenu({
   },
   onResume: () => controls.requestLock(),
   onImportMount: mountImport,
+  // Controls read the same store, so there is nothing to copy across; only
+  // the sensitivity box in the corner has to be told.
   onLookSync: () => {
-    controls.settings.data.sensitivity = vmSettings.data.sensitivity;
-    controls.settings.data.rawInput = vmSettings.data.rawInput;
     const input = uiRoot.querySelector('.c3-sens input');
     if (input) input.value = vmSettings.data.sensitivity;
   }

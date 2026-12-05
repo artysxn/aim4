@@ -9,6 +9,7 @@
 // avoid per-shot allocation and GC churn.
 // ---------------------------------------------------------------------------
 
+import { trainerVolume } from '../audio/GameAudio.js';
 import * as THREE from 'three';
 import { spreadRng, applySpreadToDir } from '../utils/shotAccuracy.js';
 import { viewPunchImpulse } from '../weapons/ak47.js';
@@ -40,6 +41,9 @@ const TRACER_MISS_DEPTH = 120;
 // --- Tiny WebAudio blip used for hit feedback (lazily created) -------------
 let _audioCtx = null;
 export function beep(freq = 700, dur = 0.05, type = 'square', gain = 0.05) {
+  const volume = trainerVolume();
+  if (!(volume > 0)) return;
+  gain *= volume;
   try {
     if (!_audioCtx) {
       const AC = window.AudioContext || window.webkitAudioContext;

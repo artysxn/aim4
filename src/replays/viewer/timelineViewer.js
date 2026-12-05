@@ -498,6 +498,7 @@ export function createTimelineViewer({
       <span class="rv-keys-key">Hold Q</span><span class="rv-keys-action">3D radar overview</span>
       <span class="rv-keys-key">Hover + Q</span><span class="rv-keys-action">2D visual note</span>
       <span class="rv-keys-key">X</span><span class="rv-keys-action">3D X-ray</span>
+      <span class="rv-keys-key">N</span><span class="rv-keys-action">3D sound</span>
       <span class="rv-keys-key">Hold Tab</span><span class="rv-keys-action">Match stats</span>
       <span class="rv-keys-key">Hover + S</span><span class="rv-keys-action">Copy setpos</span>
       <span class="rv-keys-key">Scroll</span><span class="rv-keys-action">2D zoom. 3D camera</span>
@@ -4800,6 +4801,17 @@ export function createTimelineViewer({
     view3d.toggleXray();
   }
 
+  // N, not M: M already cycles the playback speed.
+  function onSoundKey(e) {
+    if (e.code !== 'KeyN') return;
+    if (e.target.matches?.('input, textarea, select')) return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (!mode3d || !view3d) return;
+    e.preventDefault();
+    if (e.repeat) return;
+    view3d.toggleSound();
+  }
+
   window.addEventListener('keydown', onTabDown, true);
   window.addEventListener('keyup', onTabUp, true);
   window.addEventListener('blur', onTabCancel);
@@ -4807,6 +4819,7 @@ export function createTimelineViewer({
   window.addEventListener('keyup', onQUp, true);
   window.addEventListener('blur', onQCancel);
   window.addEventListener('keydown', onXDown, true);
+  window.addEventListener('keydown', onSoundKey, true);
   window.addEventListener('keydown', onRDown, true);
   window.addEventListener('keyup', onRUp, true);
   window.addEventListener('blur', onRCancel);
@@ -6815,6 +6828,7 @@ export function createTimelineViewer({
       window.removeEventListener('keyup', onQUp, true);
       window.removeEventListener('blur', onQCancel);
       window.removeEventListener('keydown', onXDown, true);
+    window.removeEventListener('keydown', onSoundKey, true);
       window.removeEventListener('keydown', onRDown, true);
       window.removeEventListener('keyup', onRUp, true);
       window.removeEventListener('blur', onRCancel);
