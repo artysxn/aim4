@@ -5,6 +5,7 @@ import {
   CARD_METRICS,
   findPlayerByUsername,
   lastDemoIds,
+  matchCountsByMap,
   smoothSeries,
   curvePath,
   kprOf,
@@ -55,6 +56,23 @@ const payload = {
 };
 assert.deepEqual([...lastDemoIds(payload, 'p1', 2)], ['d3', 'd2']);
 assert.equal(lastDemoIds(payload, 'p1', 0).size, 3);
+
+// The map menu's counts: matches per map, a map's last-N being its own newest N.
+{
+  const seat = [{ id: 'p1', name: 'artysan', team: 1 }];
+  const onMaps = {
+    demos: [
+      { id: 'm1', uploadedAt: 100, map: 'DD2', players: seat, rounds: [] },
+      { id: 'm2', uploadedAt: 200, map: 'DD2', players: seat, rounds: [] },
+      { id: 'm3', uploadedAt: 300, players: seat, rounds: [{ m: 'MIR' }] },
+      { id: 'm4', uploadedAt: 400, map: 'NUK', players: [{ id: 'p2', team: 1 }], rounds: [] }
+    ]
+  };
+  const all = matchCountsByMap(onMaps, 'p1', { last: 0 }, null, null);
+  assert.deepEqual(Object.fromEntries(all), { '': 3, DD2: 2, MIR: 1 }, 'a map from the rounds when the demo has none');
+  const one = matchCountsByMap(onMaps, 'p1', { last: 1, map: 'DD2' }, null, null);
+  assert.deepEqual(Object.fromEntries(one), { '': 1, DD2: 1, MIR: 1 }, 'the picked map does not narrow its own menu');
+}
 
 assert.deepEqual(smoothSeries([1, 2, 3, 4], 2), [1, 1.5, 2.5, 3.5]);
 assert.equal(curvePath([{ x: 0, y: 0 }, { x: 10, y: 10 }]), 'M0.0 0.0 L10.0 10.0');

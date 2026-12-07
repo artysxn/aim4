@@ -26,7 +26,7 @@ import {
   rosterTeamPlayers,
   rosterTeams
 } from '../replays/shared/rosterQuery.js';
-import { ECONOMIES, MAPS, economyLabel } from '../replays/shared/roundId.js';
+import { ECONOMIES, MAPS, economyLabel, mapIcon } from '../replays/shared/roundId.js';
 import { demoTimestamp, indexMaps, rowPasses, teamNameKey } from '../replays/shared/statsMath.js';
 import { hasRoundLibrary, roundTypeRows } from '../replays/analytics/roundLibrary.js';
 import {
@@ -42,6 +42,7 @@ import {
   findPlayerByUsername,
   lastDemoIds,
   lastTeamDemoIds,
+  matchCountsByMap,
   matchSeries,
   pct,
   playerDemos,
@@ -87,8 +88,8 @@ import { activityPairHtml, attachActivityTips } from './activityCalendarView.js'
 import { upgradePrompt } from './upgradeGate.js';
 import { CAP } from '../../shared/entitlements/keys.js';
 import { PLAN_NAMES } from '../../shared/entitlements/catalogue.js';
-import calendarIcon from '../icons/icon_calendar.svg?url';
-import { mbWrap } from '../icons/menubuttons.js';
+import { mbIcon, mbSummary, mbWrap } from '../icons/menubuttons.js';
+import { buyMenuHtml, mapCountHtml, mapEmptyClass, placeFixedMenu } from '../ui/controls.js';
 import { placeRankMenu, rankFilterHtml, syncRankSummary } from '../replays/shared/vrsRanks.js';
 import { createZonesChapter } from './performanceZones.js';
 import './performance.css';
@@ -552,7 +553,7 @@ export function initPerformanceView({ auth, escapeHtml }) {
     }">
       <button type="button" class="st-date-toggle${active || calendarOpen ? ' active' : ''}" data-pf-calendar
         aria-expanded="${calendarOpen ? 'true' : 'false'}" aria-label="Date range">
-        <img src="${calendarIcon}" alt="" width="18" height="18" draggable="false" />
+        ${mbIcon('calendar', 20)}
       </button>
       <div class="st-date-popover" ${calendarOpen ? '' : 'hidden'}>
         <label class="st-date-field">
@@ -567,35 +568,81 @@ export function initPerformanceView({ auth, escapeHtml }) {
     </div>`;
   }
 
-  function econOptions(value) {
-    return Object.entries(ECONOMIES)
-      .map(
-        ([code, e]) =>
-          `<option value="${code}"${value != null && Number(value) === Number(code) ? ' selected' : ''}>${escapeHtml(
-            e.label || economyLabel(Number(code))
-          )}</option>`
-      )
-      .join('');
-  }
+  const SELECT_ICONS = { result: 'result', opening: 'opening', phase: 'phase', callOwn: 'category', callOpp: 'category' };
 
   function plainSelect(key, label, options, value) {
-    return `<div class="st-filter-group">
-      <select class="site-select" data-pf-filter="${key}" aria-label="${escapeHtml(label)}">
+    const select = `<select class="site-select" data-pf-filter="${key}" aria-label="${escapeHtml(label)}">
         <option value=""${!value ? ' selected' : ''}>${escapeHtml(label)}</option>${options
           .map(
             (o) =>
               `<option value="${escapeHtml(o.key)}"${String(value) === String(o.key) ? ' selected' : ''}>${escapeHtml(o.label)}</option>`
           )
           .join('')}
-      </select>
-    </div>`;
+      </select>`;
+    return `<div class="st-filter-group">${SELECT_ICONS[key] ? mbWrap(SELECT_ICONS[key], select) : select}</div>`;
   }
 
-  function awpToggle(key, on) {
-    return `<label class="rp-awp-toggle pf-awp${on ? ' active' : ''}" title="AWP">
-      <input type="checkbox" data-pf-awp="${key}" ${on ? 'checked' : ''} aria-label="AWP" />
-      <span>AWP</span>
-    </label>`;
+  const BUY_OPTIONS = Object.entries(ECONOMIES).map(([code, e]) => [code, e.label || economyLabel(Number(code))]);
+
+  /** The buy filters: one menu each, "Has AWP" at the foot (as the Database). */
+  function buyHtml(field, awpField, placeholder, iconKind) {
+    return buyMenuHtml({
+      field,
+      value: ui[field],
+      placeholder,
+      iconKind,
+      options: BUY_OPTIONS,
+      awpOn: Boolean(ui[awpField]),
+      pickAttr: 'data-pf-buy',
+      awpInputAttrs: `data-pf-awp="${awpField}"`
+    });
+  }
+
+  /** A two-option switch; clicking the lit option again clears it. */
+  function switchHtml(attr, current, options, label) {
+    return `<div class="rp-seg st-switch" role="group" aria-label="${escapeHtml(label)}">${options
+      .map(
+        (o) =>
+          `<button type="button" class="rp-seg-btn${current === o ? ' active' : ''}" ${attr}="${o}">${escapeHtml(
+            o === 'won' ? 'Won' : o === 'lost' ? 'Lost' : o
+          )}</button>`
+      )
+      .join('')}</div>`;
+  }
+
+  /** Matches on each map under the other filters, for the map menu; null with no one picked. */
+  function mapCounts() {
+    if ((!playerId && !teamKey) || !payload?.demos?.length) return null;
+    const { players, demos } = maps();
+    return playerId
+      ? matchCountsByMap(payload, playerId, ui, players, demos)
+      : matchCountsByMap(payload, teamKey, ui, players, demos, { team: true });
+  }
+
+  /** The map menu: each map's logo and name, as the Database and Demo Manager. */
+  function mapMenuHtml(mapValue, allowAny) {
+    const label = mapValue ? MAPS[mapValue]?.name || mapValue : 'Any map';
+    const counts = mapCounts();
+    const rows = [
+      ...(allowAny ? [['', 'Any map']] : []),
+      ...PERF_MAPS.map((m) => [m.code, m.name])
+    ]
+      .map(([code, name]) => {
+        const src = code ? mapIcon(code) : null;
+        return `<button type="button" class="st-buy-opt st-map-opt${code === (mapValue || '') ? ' active' : ''}${mapEmptyClass(
+          counts,
+          code
+        )}" data-pf-map="${escapeHtml(code)}">${
+          src
+            ? `<img class="rp-check-map" src="${escapeHtml(src)}" alt="" width="20" height="20" loading="lazy" draggable="false" />`
+            : '<span class="rp-check-map"></span>'
+        }<span>${escapeHtml(name)}</span>${mapCountHtml(counts, code)}</button>`;
+      })
+      .join('');
+    return `<details class="st-round-multi st-map-dd" data-map-menu>
+      <summary class="site-select st-round-select" aria-label="Map">${mbSummary('map', escapeHtml(label))}</summary>
+      <div class="st-round-menu st-map-menu" role="group" aria-label="Map">${rows}</div>
+    </details>`;
   }
 
   /**
@@ -607,13 +654,9 @@ export function initPerformanceView({ auth, escapeHtml }) {
    */
   function filtersHtml({ withSide = true, zones: zoneBar = false } = {}) {
     const mapValue = zoneBar ? zoneMapCode() : ui.map;
-    const mapOpts = PERF_MAPS.map(
-      (m) =>
-        `<option value="${escapeHtml(m.code)}"${mapValue === m.code ? ' selected' : ''}>${escapeHtml(m.name)}</option>`
-    ).join('');
     const lastOpts = LAST_MATCH_OPTS.map(
       (o) =>
-        `<option value="${o.value}"${Number(ui.last) === o.value ? ' selected' : ''}>${escapeHtml(o.label)}</option>`
+        `<option value="${o.value}"${o.value === 0 ? ' data-default' : ''}${Number(ui.last) === o.value ? ' selected' : ''}>${escapeHtml(o.label)}</option>`
     ).join('');
     let calls = '';
     if (zoneBar && ui.side && hasRoundLibrary(mapValue)) {
@@ -627,19 +670,19 @@ export function initPerformanceView({ auth, escapeHtml }) {
       )}`;
     }
     return `<div class="st-filters pf-filters">
-      ${dateRangeHtml()}
-      <div class="st-filter-group">
-        <select class="site-select" data-pf-filter="last" aria-label="Last matches">${lastOpts}</select>
-      </div>
-      <div class="st-filter-group">${mbWrap(
-        'map',
-        `<select class="site-select" data-pf-filter="map" aria-label="Map">
-          ${zoneBar ? '' : `<option value=""${!ui.map ? ' selected' : ''}>Map</option>`}${mapOpts}</select>`
-      )}</div>
-      <div class="st-filter-group">${rankFilterHtml({
+      <div class="st-filter-group st-filter-solo">${mapMenuHtml(mapValue, !zoneBar)}</div>
+      <div class="st-filter-group st-filter-solo">${rankFilterHtml({
         own: ui.rankOwn,
         opp: ui.rankOpp
       })}</div>
+      <div class="st-fbox">
+      ${dateRangeHtml()}
+      <div class="st-filter-group">${mbWrap(
+        'history',
+        `<select class="site-select" data-pf-filter="last" aria-label="Last matches">${lastOpts}</select>`
+      )}</div>
+      </div>
+      <div class="st-fbox">
       ${
         withSide
           ? `<div class="rp-seg rp-seg-side" role="group" aria-label="Side">
@@ -652,38 +695,18 @@ export function initPerformanceView({ auth, escapeHtml }) {
       </div>`
           : ''
       }
-      <div class="st-filter-group pf-buy">
-        <select class="site-select" data-pf-filter="econ" aria-label="Buy">
-          <option value=""${ui.econ == null ? ' selected' : ''}>Buy</option>${econOptions(ui.econ)}
-        </select>
-        ${awpToggle('hasAwp', ui.hasAwp)}
       </div>
-      <div class="st-filter-group pf-buy">
-        <select class="site-select" data-pf-filter="oppEcon" aria-label="Enemy buy">
-          <option value=""${ui.oppEcon == null ? ' selected' : ''}>Enemy buy</option>${econOptions(ui.oppEcon)}
-        </select>
-        ${awpToggle('oppHasAwp', ui.oppHasAwp)}
+      <div class="st-fbox st-buy-pair">
+        ${buyHtml('econ', 'hasAwp', 'Buy', 'buy')}
+        <button type="button" class="st-econ-swap" data-pf-econ-swap title="Swap" aria-label="Swap">${mbIcon('swap', 18)}</button>
+        ${buyHtml('oppEcon', 'oppHasAwp', 'Enemy buy', 'enemy-buy')}
       </div>
-      ${plainSelect(
-        'result',
-        'Result',
-        [
-          { key: 'won', label: 'Won' },
-          { key: 'lost', label: 'Lost' }
-        ],
-        ui.result
-      )}
-      ${plainSelect(
-        'opening',
-        'Opening',
-        [
-          { key: '5v4', label: '5v4' },
-          { key: '4v5', label: '4v5' }
-        ],
-        ui.opening
-      )}
+      <div class="st-fbox">${switchHtml('data-pf-result', ui.result, ['won', 'lost'], 'Result')}</div>
+      <div class="st-fbox">${switchHtml('data-pf-opening', ui.opening, ['5v4', '4v5'], 'Opening')}</div>
+      <div class="st-fbox">
       ${zoneBar ? plainSelect('phase', 'Phase', PHASES, ui.phase) : ''}
       ${calls}
+      </div>
     </div>`;
   }
 
@@ -1575,6 +1598,42 @@ export function initPerformanceView({ auth, escapeHtml }) {
       else if (kind === 'team') pickTeam(key);
       return;
     }
+    const buyPick = e.target.closest('[data-pf-buy]');
+    if (buyPick) {
+      const key = buyPick.dataset.pfBuy === 'oppEcon' ? 'oppEcon' : 'econ';
+      ui[key] = buyPick.dataset.value === '' ? null : Number(buyPick.dataset.value);
+      renderAfterFilterChange();
+      return;
+    }
+    if (e.target.closest('[data-pf-econ-swap]')) {
+      [ui.econ, ui.oppEcon] = [ui.oppEcon, ui.econ];
+      [ui.hasAwp, ui.oppHasAwp] = [ui.oppHasAwp, ui.hasAwp];
+      renderAfterFilterChange();
+      return;
+    }
+    const mapPick = e.target.closest('[data-pf-map]');
+    if (mapPick) {
+      const code = mapPick.dataset.pfMap || '';
+      // Zones always shows a map, so it offers no "Any map" row.
+      ui.map = code;
+      // A call belongs to a map.
+      ui.callOwn = '';
+      ui.callOpp = '';
+      renderAfterFilterChange();
+      return;
+    }
+    const resultBtn = e.target.closest('[data-pf-result]');
+    if (resultBtn) {
+      ui.result = ui.result === resultBtn.dataset.pfResult ? '' : resultBtn.dataset.pfResult;
+      renderAfterFilterChange();
+      return;
+    }
+    const openingBtn = e.target.closest('[data-pf-opening]');
+    if (openingBtn) {
+      ui.opening = ui.opening === openingBtn.dataset.pfOpening ? '' : openingBtn.dataset.pfOpening;
+      renderAfterFilterChange();
+      return;
+    }
     const side = e.target.closest('[data-pf-side]');
     if (side) {
       ui.side = ui.side === side.dataset.pfSide ? '' : side.dataset.pfSide;
@@ -1624,6 +1683,16 @@ export function initPerformanceView({ auth, escapeHtml }) {
         if (details.open) bindStatsHScroll(details);
         return;
       }
+      if (details instanceof HTMLDetailsElement && details.classList.contains('st-round-multi')) {
+        if (details.open) {
+          for (const d of host.querySelectorAll('details.st-round-multi[open], details.st-rank-dd[open]')) {
+            if (d !== details) d.removeAttribute('open');
+          }
+          placeFixedMenu(details);
+          requestAnimationFrame(() => placeFixedMenu(details));
+        }
+        return;
+      }
       if (!(details instanceof HTMLDetailsElement) || !details.classList.contains('st-rank-dd')) {
         return;
       }
@@ -1650,7 +1719,15 @@ export function initPerformanceView({ auth, escapeHtml }) {
     if (awp) {
       const key = awp.dataset.pfAwp === 'oppHasAwp' ? 'oppHasAwp' : 'hasAwp';
       ui[key] = Boolean(awp.checked);
+      const keep = awp.closest('details')?.dataset.buyMenu;
       renderAfterFilterChange();
+      if (keep) {
+        const reopen = host.querySelector(`details[data-buy-menu="${keep}"]`);
+        if (reopen) {
+          reopen.setAttribute('open', '');
+          placeFixedMenu(reopen);
+        }
+      }
       return;
     }
     const field = e.target.closest('[data-pf-filter]');
@@ -1708,8 +1785,10 @@ export function initPerformanceView({ auth, escapeHtml }) {
       if (pop) pop.hidden = true;
       wrap?.classList.remove('open');
     }
-    if (!e.target.closest('details.st-rank-dd')) {
-      for (const d of host.querySelectorAll('details.st-rank-dd[open]')) d.removeAttribute('open');
+    if (!e.target.closest('details.st-rank-dd, details.st-round-multi')) {
+      for (const d of host.querySelectorAll('details.st-rank-dd[open], details.st-round-multi[open]')) {
+        d.removeAttribute('open');
+      }
     }
   });
 

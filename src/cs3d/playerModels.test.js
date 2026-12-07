@@ -25,8 +25,8 @@
 globalThis.self ??= globalThis;
 globalThis.window ??= globalThis;
 
-const { Bone, Object3D, AnimationClip, QuaternionKeyframeTrack, VectorKeyframeTrack, Quaternion } = await import('three');
-const { PlayerBody } = await import('./playerModels.js');
+const { Bone, Object3D, AnimationClip, QuaternionKeyframeTrack, VectorKeyframeTrack, Quaternion, Matrix4, Vector3 } = await import('three');
+const { PlayerBody, weaponMerge } = await import('./playerModels.js');
 
 function assert(cond, msg) {
   if (!cond) throw new Error(msg || 'assert failed');
@@ -55,7 +55,55 @@ function makeRig() {
     parent.add(b);
     parent = b;
   }
+  // The right hand, off the chest, and the weapon bone beside the pelvis:
+  // where the agents keep them (the arm is under the aim tilt, `wpn` is not).
+  const hand = new Bone();
+  hand.name = 'hand_R';
+  hand.position.set(3, 2, -6);
+  hand.quaternion.setFromAxisAngle(new Vector3(0.2, 0.9, 0.1).normalize(), 0.7);
+  scene.getObjectByName('spine_3').add(hand);
+  const pivot = new Bone();
+  pivot.name = 'wpnPivot';
+  pivot.position.set(-3, 0, 58);
+  const wpn = new Bone();
+  wpn.name = 'wpn';
+  wpn.position.set(13, 12, 5);
+  wpn.quaternion.setFromAxisAngle(new Vector3(0.5, 0.1, 0.8).normalize(), 0.4);
+  pivot.add(wpn);
+  root.add(pivot);
   return scene;
+}
+
+/** A weapon model as cs3d-weapons packs one: a rotated root, the `weapon` bone off its origin. */
+function makeWeapon(tx, ty, tz) {
+  const model = new Object3D();
+  const root = new Object3D();
+  root.rotation.x = -Math.PI / 2;
+  const bone = new Bone();
+  bone.name = 'weapon';
+  bone.position.set(tx, ty, tz);
+  const grip = new Bone();
+  grip.name = 'ag1_hand_r';
+  grip.position.set(-3.4, 0.2, -4.5);
+  bone.add(grip);
+  root.add(bone);
+  model.add(root);
+  return model;
+}
+
+/** The weapons pack as PlayerBody uses it (viewModel.js ViewModelAssets). */
+function makeWeapons() {
+  const files = { ak47: makeWeapon(3, -0.2, 3), awp: makeWeapon(5.3, 0.2, 9), knife: makeWeapon(0, 0, 0.5) };
+  const pack = {
+    manifest: { frame: { rootRotationX: -90 } },
+    models: new Map([['ak47', files.ak47]]),
+    pending: [],
+    stats: (name) => (files[name] ? { file: `w_${name}.glb`, vmOffset: [0, 0, 0] } : null),
+    model(name) {
+      return new Promise((resolve) => pack.pending.push(() => (pack.models.set(name, files[name]), resolve(files[name]))));
+    }
+  };
+  return pack;
 }
 
 /** A clip that animates the whole chain, so every aim bone has a binding. */
@@ -85,8 +133,10 @@ function makeModels() {
     clips: { rifle: clips, shared: new Map([['death_front', makeClip('death_front', 0.4)]]) },
     gait: { rifle: { run: 224.4, walk: 115, crouch: 93.4 } },
     getProbeGrid: () => null,
-    // No meshes in the rig, so this is never reached; present for shape.
-    buildMaterial: () => null
+    weapons: makeWeapons(),
+    // No meshes in the rig, so these are never reached; present for shape.
+    buildMaterial: () => null,
+    propMaterial: () => null
   };
 }
 
@@ -298,3 +348,119 @@ const STATE = {
 }
 
 console.log('playerModels: aim tilt OK');
+
+// ---- the gun is on the weapon bone, and follows the hands when they tilt ----
+{
+  const worldOf = (body, name) => {
+    body.group.updateMatrixWorld(true);
+    return body.group.getObjectByName(name).matrixWorld.clone();
+  };
+  const same = (a, b, tol, label) => {
+    for (let i = 0; i < 16; i++) close(a.elements[i], b.elements[i], tol, `${label} [${i}]`);
+  };
+  // The weapon's own `weapon` bone, not the body's `wpn`.
+  const gunBone = (body) => {
+    body.group.updateMatrixWorld(true);
+    return body.held.object.getObjectByName('weapon').matrixWorld.clone();
+  };
+
+  // Level view: bone merge. The model's `weapon` bone IS the body's `wpn`.
+  const level = new PlayerBody(makeModels(), 'T');
+  level.set({ ...STATE, pitch: 0 });
+  for (let i = 0; i < 30; i++) level.update(1 / 64);
+  assert(level.held.object, 'a loaded weapon is in the hands on the first frame');
+  assert(level.held.want === 'ak47', `the pack's bare name is what is held (${level.held.want})`);
+  same(gunBone(level), worldOf(level, 'wpn'), 1e-9, 'level view: weapon bone on wpn');
+
+  // Looking up: `wpn` is not under the spine, the hands are. The gun must go
+  // with the hands, by exactly the transform the tilt gave the right hand.
+  const up = new PlayerBody(makeModels(), 'T');
+  up.set({ ...STATE, pitch: 40 });
+  for (let i = 0; i < 30; i++) up.update(1 / 64);
+  const handLevel = worldOf(level, 'hand_R');
+  const handUp = worldOf(up, 'hand_R');
+  const carried = new Matrix4().copy(handUp).multiply(new Matrix4().copy(handLevel).invert()).multiply(gunBone(level));
+  same(gunBone(up), carried, 1e-6, 'tilted view: the gun moves with the right hand');
+  const moved = new Vector3().setFromMatrixPosition(gunBone(up)).distanceTo(new Vector3().setFromMatrixPosition(worldOf(up, 'wpn')));
+  assert(moved > 1, `the tilt actually moved the gun off the untilted bone (${moved.toFixed(2)} units)`);
+  // ...and redrawing a still frame must not walk it (the tilt is idempotent, so must this be).
+  const before = gunBone(up);
+  for (let i = 0; i < 8; i++) up.update(0);
+  same(gunBone(up), before, 1e-9, 'eight redraws leave the gun where it was');
+}
+
+// ---- weaponMerge: the fit is only for a model with no root bone -------------
+{
+  const merged = weaponMerge(makeWeapon(3, -0.2, 3), { vmOffset: [9, 9, 9] });
+  const at = new Vector3(3, -0.2, 3).applyMatrix4(new Matrix4().makeRotationX(-Math.PI / 2)).applyMatrix4(merged);
+  close(at.length(), 0, 1e-9, 'the weapon bone lands on the origin whatever vmOffset says');
+  const bare = new Object3D();
+  const fit = weaponMerge(bare, { vmOffset: [1, 2, 3] });
+  const p = new Vector3(0, 0, 0).applyMatrix4(fit);
+  // RotX(+90°) of (1, 2, 3): the pack's y-up offset in the bone's z-up frame.
+  close(p.x, 1, 1e-9, 'fallback x');
+  close(p.y, -3, 1e-9, 'fallback y');
+  close(p.z, 2, 1e-9, 'fallback z');
+}
+
+// ---- what is in the hands follows the state ---------------------------------
+{
+  const models = makeModels();
+  const body = new PlayerBody(models, 'CT');
+  body.set(STATE);
+  body.update(1 / 64);
+  const ak = body.held.object;
+  assert(ak && ak.parent === body.gripMount, 'the AK hangs off the right hand');
+
+  // A weapon the pack has not loaded yet: empty hands until it arrives.
+  body.set({ ...STATE, weapon: 'weapon_awp' });
+  body.update(1 / 64);
+  assert(!body.held.object && !ak.parent, 'the AK is put away while the AWP loads');
+  assert(models.weapons.pending.length === 1, 'one request went out');
+  // The player switches back before it lands: the late model must not appear.
+  body.set(STATE);
+  body.update(1 / 64);
+  assert(body.held.object === ak, 'switching back re-uses the body\'s own copy');
+  models.weapons.pending.shift()();
+  await null;
+  await null;
+  assert(body.held.object === ak, 'a model that arrives for a weapon no longer held is dropped');
+
+  // Now it is loaded, the switch is immediate, and placed before any frame.
+  body.set({ ...STATE, weapon: 'weapon_awp' });
+  body.update(1 / 64);
+  assert(body.held.want === 'awp' && body.held.object && body.held.object !== ak, 'the AWP is out');
+  body.group.updateMatrixWorld(true);
+  const gun = new Vector3().setFromMatrixPosition(body.held.object.getObjectByName('weapon').matrixWorld);
+  const wpn = new Vector3().setFromMatrixPosition(body.group.getObjectByName('wpn').matrixWorld);
+  assert(gun.distanceTo(wpn) < 20, 'the AWP is near the weapon bone, not at the origin');
+
+  // A knife skin the pack does not carry is still a knife; nonsense is nothing.
+  body.set({ ...STATE, weapon: 'weapon_knife_made_up' });
+  body.update(1 / 64);
+  assert(body.held.want === 'knife', `an unknown knife falls back to the knife (${body.held.want})`);
+  body.set({ ...STATE, weapon: 'weapon_nonexistent' });
+  body.update(1 / 64);
+  assert(body.held.want === '' && !body.held.object, 'a weapon the pack lacks leaves the hands empty');
+
+  // Dead hands hold nothing; the respawn gets the gun back.
+  body.set(STATE);
+  body.update(1 / 64);
+  body.set({ ...STATE, alive: false });
+  body.update(1 / 64);
+  assert(!body.held.object && !ak.parent, 'a corpse does not hold its gun');
+  body.set(STATE);
+  body.update(1 / 64);
+  assert(body.held.object === ak, 'alive again, armed again');
+
+  // Half time: the model is swapped, the gun moves to the new hands.
+  body.setSide('T');
+  assert(body.held.object === ak && ak.parent === body.gripMount, 'a side change keeps what was held');
+  assert(body.gripMount.parent === body.model.getObjectByName('hand_R'), 'on the new model\'s hand');
+  body.update(1 / 64);
+
+  body.dispose();
+  assert(!ak.parent, 'dispose takes the gun out of the scene');
+}
+
+console.log('playerModels: held weapon OK');

@@ -35,6 +35,7 @@ import {
   discardSourceFile,
   ensureLibraryDirs,
   hasSourceFile,
+  invalidateDemoList,
   listDemos,
   listLibraryUsers,
   newDemoId,
@@ -735,6 +736,11 @@ function startJob(job) {
     if (stallTimer) clearTimeout(stallTimer);
     Object.assign(job, patch, { finishedAt: Date.now() });
     running.delete(jobKey(job.user, job.demoId));
+    // The final record was written by the worker, a separate process, so this
+    // process's listing cache still holds the 'parsing' placeholder. Without
+    // this the library reported the finished demo as parsing until the cache
+    // expired, up to 30 s, and only a reload after that showed it ready.
+    invalidateDemoList(job.user);
     if (!worker.killed) worker.kill('SIGKILL');
     if (patch.state === 'error') {
       const batch = batches.get(job.batchId);

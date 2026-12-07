@@ -130,7 +130,8 @@ function sanitizeBoard(map, payload, id, name) {
       type,
       x: clampNum(n.x, -10000, 10000, 0),
       y: clampNum(n.y, -10000, 10000, 0),
-      playerColor: String(n.playerColor || '').slice(0, 32)
+      playerColor: String(n.playerColor || '').slice(0, 32),
+      label: String(n.label || '').slice(0, 40)
     });
   }
   const players = [];
@@ -141,7 +142,8 @@ function sanitizeBoard(map, payload, id, name) {
       y: clampNum(p.y, -10000, 10000, 0),
       yaw: clampNum(p.yaw, -180, 180, 0),
       color: String(p.color || '#e8b84a').slice(0, 32),
-      side: p.side === 'CT' ? 'CT' : p.side === 'T' ? 'T' : ''
+      side: p.side === 'CT' ? 'CT' : p.side === 'T' ? 'T' : '',
+      label: String(p.label || '').slice(0, 40)
     });
   }
   const cleanName = String(name || src.name || 'Untitled').trim().slice(0, 80) || 'Untitled';

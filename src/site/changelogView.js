@@ -14,6 +14,7 @@ export function initChangelogView(host, { escapeHtml }) {
     if (rendered) return;
     rendered = true;
     const esc = escapeHtml;
+    const pointsHtml = (points) => (points?.length ? `<ul>${points.map((p) => `<li>${esc(p)}</li>`).join('')}</ul>` : '');
     host.innerHTML = `
       <div class="view-pad page-narrow">
         <header class="page-head-block">
@@ -30,9 +31,8 @@ export function initChangelogView(host, { escapeHtml }) {
               </div>
               <div class="changelog-body">
                 <h2>${esc(entry.title)}</h2>
-                <ul>
-                  ${entry.points.map((p) => `<li>${esc(p)}</li>`).join('')}
-                </ul>
+                ${pointsHtml(entry.points)}
+                ${(entry.sections || []).map((s) => `<h3>${esc(s.title)}</h3>${pointsHtml(s.points)}`).join('')}
               </div>
             </article>`
           ).join('')}

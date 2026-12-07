@@ -18,6 +18,7 @@
 
 import { fetchDemos } from '../replays/api.js';
 import { MAPS } from '../replays/shared/roundId.js';
+import { viewerHref } from '../replays/shared/viewerLink.js';
 import { ago, date } from '../i18n/format.js';
 
 /** Where the viewer records the round you were last in. */
@@ -104,7 +105,7 @@ export function initHomeView({ auth, escapeHtml }) {
     const cards = [];
     if (round?.file) {
       cards.push(`
-        <a class="hm-continue" href="/demos?round=${encodeURIComponent(round.file)}">
+        <a class="hm-continue" href="${escapeHtml(viewerHref({ file: round.file }))}">
           <span class="hm-continue-kind">Replay</span>
           <span class="hm-continue-title">${escapeHtml(round.title || 'Last round')}</span>
           <span class="hm-continue-meta">${escapeHtml(

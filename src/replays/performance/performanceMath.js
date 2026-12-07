@@ -225,6 +225,27 @@ export function lastTeamDemoIds(payload, teamKey, n, filter = {}, players = null
   return new Set(slice.map((d) => d.id));
 }
 
+/**
+ * Matches per map for the map menu: every filter but the map, as the match
+ * list counts them (a map's own last-N is its newest N there). '' is any map.
+ * @param {{ team?: boolean }} [o]  `who` is a team key rather than a player id
+ * @returns {Map<string, number>}
+ */
+export function matchCountsByMap(payload, who, ui, players, demos, { team = false } = {}) {
+  const n = Number(ui.last) || 0;
+  const active = statsFilterFrom({ ...ui, map: '' });
+  const pick = team ? lastTeamDemoIds : lastDemoIds;
+  const every = pick(payload, who, 0, active, players, demos);
+  const counts = new Map([['', n > 0 ? Math.min(n, every.size) : every.size]]);
+  for (const demo of payload?.demos || []) {
+    if (!every.has(demo.id)) continue;
+    const map = demo.map || demo.rounds?.[0]?.m || '';
+    if (map) counts.set(map, (counts.get(map) || 0) + 1);
+  }
+  if (n > 0) for (const [map, c] of counts) if (map) counts.set(map, Math.min(n, c));
+  return counts;
+}
+
 /** Rows for this team after map / side / buy / date / last-N. */
 export function teamRows(payload, teamKey, ui, players, demos) {
   const key = teamNameKey(teamKey);

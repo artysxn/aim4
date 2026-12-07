@@ -30,9 +30,10 @@
 //           EDGE ramp (`*_groundfire_outline`) runs through violet for a
 //           molotov and cyan for an incendiary and belongs on the rim, which is
 //           the only thing that tells the two apart. Self-illum 1, diffuse 0,
-//           drawn twice — once normally and once additive — and the additive
-//           pass is written far above white so the effects bloom in look.js
-//           picks it up. Fire that does not glow does not read as fire.
+//           drawn twice — once normally and once additive. The system writes
+//           that additive pass far above white for CS2's bloom-only pass; we
+//           have no such pass, so here it is kept low (LOOK.fireGlow): at the
+//           system's numbers the fire was a white wall you could not see past.
 //
 //   HE      `explosion_hegrenade_*.vpcf`, and the TIMING is the point. The fire
 //           is not a fireball that swells and drifts: it is there on the frame
@@ -57,6 +58,7 @@ import {
 } from '../../shared/sim3d/flash.js';
 import { SpriteCardBatch, loadFxPack } from './spriteCard.js';
 import { SmokeCards, warmSmokeCards } from './smokeCards.js';
+import { smokeNoiseTexture } from './smokeVolumes.js';
 import {
   buildSmokeVolume,
   stepSmokeVolume,
@@ -170,10 +172,18 @@ export const SMOKE_TINT = Object.freeze({
  * and a compositor we do not have.
  */
 const LOOK = Object.freeze({
-  // molotov_groundfire_main_fancy.vpcf, first renderer
-  fire: { color: [255, 255, 255], alphaScale: 2, selfIllum: 1, diffuse: 0, feather: 12, overbright: 2.4 },
+  // molotov_groundfire_main_fancy.vpcf, first renderer.
+  //
+  // NOT the system's own 2 / 2.4, and neither is the glow below its 1.1 / 4.5.
+  // `bloomOnly` is only a draw order here: there is no effects-bloom-only
+  // target, so the glow pass lands in the frame itself. With the system's
+  // numbers the two passes stacked into a white wall that nothing behind it
+  // showed through. Dialled by eye on dust2 against a burning incendiary: at
+  // these the flames stay orange with the sheet's dark detail in them, and the
+  // floor, the wall and anyone standing behind read through the gaps.
+  fire: { color: [255, 255, 255], alphaScale: 1.2, selfIllum: 1, diffuse: 0, feather: 12, overbright: 1.4 },
   // molotov_groundfire_outline.vpcf, the additive second pass — the glow
-  fireGlow: { color: [255, 255, 255], alphaScale: 1.1, selfIllum: 1, diffuse: 0, feather: 3, overbright: 4.5, additive: true, bloomOnly: true },
+  fireGlow: { color: [255, 255, 255], alphaScale: 0.45, selfIllum: 1, diffuse: 0, feather: 3, overbright: 1.2, additive: true, bloomOnly: true },
   // explosion_hegrenade_b.vpcf: `_g` carries colour scale 0,0,0, so the blast
   // smoke is nearly black and lit rather than emissive.
   heSmoke: { color: [54, 54, 57], alphaScale: 0.7, selfIllum: 0.12, diffuse: 0.9, feather: 20, overbright: 1, alphaOnly: true },
@@ -216,6 +226,8 @@ function smokeCurves(age, life) {
     grow: 1 - Math.pow(1 - g, 2.8),
     dissolve: ramp(3, age),
     alphaFade: Math.min(ramp(0, age), fadeOut),
+    // 0 for the whole life, then up to 1 over the closing fade: how far the cloud has come apart.
+    thin: 1 - fadeOut,
     birthDeath: Math.min(1, Math.max(0, ramp(3, age) * ramp(0, age) * 8)),
     tintMix: 0.5 * (1 - ramp(2, age))
   };
@@ -260,6 +272,18 @@ const _viewProj = new THREE.Matrix4();
 const _viewBox = new THREE.Box3();
 
 /** Deterministic jitter, so a replayed throw looks identical. */
+/**
+ * What each effect lights its surroundings with (`pushLights`). Linear colour;
+ * `intensity` is the irradiance `falloff` units away, in the sun's units;
+ * `lift` raises the light off the floor it sits on, which would otherwise be
+ * lit edge-on and stay dark.
+ */
+const FIRE_LIGHT = { color: [1, 0.42, 0.1], intensity: 7, radius: 520, falloff: 90, lift: 44, seats: 6 };
+const HE_LIGHT = { color: [1, 0.7, 0.38], intensity: 13, radius: 760, falloff: 110, lift: 18, seconds: 0.3 };
+const FLASH_LIGHT = { color: [1, 0.97, 0.9], intensity: 20, radius: 1000, falloff: 120, lift: 10, seconds: 0.14 };
+/** For tuning from the console (`?c3debug=1`, `__cs3d`): the three objects above, live. */
+export const NADE_LIGHTS = { fire: FIRE_LIGHT, he: HE_LIGHT, flash: FLASH_LIGHT };
+
 function hash(n) {
   const x = Math.sin(n * 127.1) * 43758.5453;
   return x - Math.floor(x);
@@ -304,6 +328,8 @@ export class NadeEffects {
     /** The sheets. Null until `loadFx` resolves; effects still simulate. */
     this.fx = null;
     this._light = null;
+    this._sunShade = null;
+    this._sunLight = null;
     /** Live blasts, scene frame, for the smoke march's displacement. */
     this._hes = [];
     /** @type {() => object|null} */
@@ -317,6 +343,24 @@ export class NadeEffects {
      */
     this.depthFeather = false;
     this._geo = { blip: new THREE.SphereGeometry(3, 8, 6) };
+    /** The volumetric smoke pass (smokeVolumes.js), when the renderer can run it. */
+    this.volumePass = null;
+  }
+
+  /**
+   * Draw smokes as raymarched volumes through this pass. Without one, or when
+   * it is disabled (MSAA on, no scene target), they stay flat cards.
+   * `?smoke=cards` forces the cards, for comparison.
+   */
+  setVolumePass(pass) {
+    const forced = new URLSearchParams(globalThis.location?.search || '').get('smoke') === 'cards';
+    this.volumePass = pass?.enabled && !forced ? pass : null;
+    if (this.volumePass) {
+      this.volumePass.setLight(this._light);
+      this.volumePass.setProbeGrid(() => this.getProbeGrid());
+      this.volumePass.setSunShade(this._sunShade || null);
+      this.volumePass.setSunLight(this._sunLight || null);
+    }
   }
 
   /**
@@ -331,6 +375,7 @@ export class NadeEffects {
     // baking that is a couple of hundred milliseconds. Do it here so the cost
     // lands on the map load instead of on the first grenade someone throws.
     warmSmokeCards();
+    smokeNoiseTexture();
     this.fx = await loadFxPack(base, { version });
     return this.fx;
   }
@@ -349,9 +394,22 @@ export class NadeEffects {
     this.getProbeGrid = typeof get === 'function' ? get : () => get || null;
   }
 
+  /** Whether the sun reaches a floor, `(x, y, z) => 0..1 | null` in scene units: a smoke in a building's shadow is not sunlit. */
+  setSunShade(fn) {
+    this._sunShade = typeof fn === 'function' ? fn : null;
+    this.volumePass?.setSunShade(this._sunShade);
+  }
+
+  /** The map's sun light, a getter (sky.js `lighting.sun`): the volumes read its shadow map. */
+  setSunLight(get) {
+    this._sunLight = typeof get === 'function' ? get : null;
+    this.volumePass?.setSunLight(this._sunLight);
+  }
+
   /** The map's sun, so smoke and fire shade like part of the scene. */
   setLight(light) {
     this._light = light || null;
+    this.volumePass?.setLight(this._light);
     for (const fx of this.live) {
       for (const l of fx.layers || []) l.setLight(light);
     }
@@ -596,19 +654,22 @@ export class NadeEffects {
         if (p[i] > hi[i]) hi[i] = p[i];
       }
     }
-    const smoke = new SmokeCards();
+    // A raymarched volume in the smoke pass when there is one, otherwise flat
+    // cards in the scene. Both take the same calls from here on.
+    const smoke = this.volumePass ? this.volumePass.createVolume() : new SmokeCards();
     smoke.setCells(vol);
-    // On the world root, not a scene of its own: these are ordinary
-    // transparent meshes now, and being in the scene pass is exactly what
-    // gets them depth-tested against the map and run through its grade.
-    this.smokeRoot.add(smoke.mesh);
-    // The fill's own bounds, for smokeInView.
-    smoke.box = {
-      cx: (lo[0] + hi[0]) / 2,
-      cy: (lo[1] + hi[1]) / 2,
-      cz: (lo[2] + hi[2]) / 2,
-      s: Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) + SMOKE_CELL * 2
-    };
+    if (!this.volumePass) {
+      // On the world root, not a scene of its own: ordinary transparent
+      // meshes, depth-tested against the map and run through its grade.
+      this.smokeRoot.add(smoke.mesh);
+      // The fill's own bounds, for smokeInView. A volume sets its own.
+      smoke.box = {
+        cx: (lo[0] + hi[0]) / 2,
+        cy: (lo[1] + hi[1]) / 2,
+        cz: (lo[2] + hi[2]) / 2,
+        s: Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) + SMOKE_CELL * 2
+      };
+    }
 
     const fx = {
       kind: 'smoke',
@@ -661,6 +722,7 @@ export class NadeEffects {
       grow: c.grow,
       // One curve now, not four: birth × death × the long greying.
       alpha: c.birthDeath * c.alphaFade,
+      thin: c.thin,
       tint: _tint
     });
   }
@@ -794,8 +856,8 @@ export class NadeEffects {
    *
    *   IT IS NOT DARKER WHILE IT BURNS.  An additive ember pass sits on top of
    *   the scorch and flickers with the flames, so the ground under a live
-   *   molotov is LIT. It is written past white on purpose, so look.js's effects
-   *   bloom catches the floor as well as the flames.
+   *   molotov is LIT. Not past white: it used to be, and with the flames over
+   *   it the patch came out as one glare you could not see the floor through.
    *
    * `[guessed]` in one respect: the shape is procedural rather than the game's
    * decal texture, which is in the VPK and not in the pack. Two lobes of
@@ -829,7 +891,7 @@ export class NadeEffects {
     scorchMat.polygonOffsetFactor = -4;
 
     const emberMat = new THREE.NodeMaterial();
-    emberMat.colorNode = vec4(vec3(1.6, 0.55, 0.14).mul(heat).mul(mask), 1);
+    emberMat.colorNode = vec4(vec3(1, 0.34, 0.09).mul(heat).mul(mask), 1);
     emberMat.transparent = true;
     emberMat.blending = THREE.AdditiveBlending;
     emberMat.depthWrite = false;
@@ -1164,6 +1226,85 @@ export class NadeEffects {
    * @param {number} now  seconds, monotonic
    * @param {THREE.Camera} [camera]  overrides the one given at construction
    */
+  /**
+   * The light the live effects throw on the map and the players around them
+   * (dynamicLights.js `addSource`): a fire for as long as it burns, an HE and
+   * a flashbang for the instant they go off.
+   *
+   * From each effect's own age, so a replay that is paused on the frame an HE
+   * goes off holds the light with the fireball, and a seek back relights it.
+   *
+   * `[guessed]`, all of it: colours and strengths are set by eye against the
+   * game. The game's own values are in its particle files (`C_OP_RenderOmni2Light`
+   * on the molotov and explosion systems), which the fx pack does not carry.
+   */
+  pushLights(push, lights = null) {
+    const t = this._time;
+    for (const fx of this.live) {
+      if (fx.kind === 'fire') {
+        // One light where the burning seats are, weighted by how alight each is.
+        let n = 0;
+        let x = 0;
+        let y = 0;
+        let z = 0;
+        for (const flame of fx.flames) {
+          const lit = Math.min(1, (fx.age - flame.at) / 0.35);
+          const dying = Math.min(1, Math.max(0, (flame.out - fx.age) / 0.8));
+          if (!(lit > 0 && dying > 0)) continue;
+          const w = lit * dying;
+          x += flame.x * w;
+          y += flame.y * w;
+          z += flame.z * w;
+          n += w;
+        }
+        if (!(n > 0.05)) continue;
+        const [sx, sy, sz] = sourceToScene(x / n, y / n, z / n + FIRE_LIGHT.lift);
+        // Measured again only once the fire has run somewhere else: the rays
+        // are cheap, and still not a thing to do sixty times a second.
+        const at = (fx.light ||= { x: Infinity, y: 0, z: 0, reach: null });
+        if (Math.abs(at.x - sx) + Math.abs(at.y - sy) + Math.abs(at.z - sz) > 20) {
+          at.x = sx;
+          at.y = sy;
+          at.z = sz;
+          at.reach = lights?.measureReach(sx, sy, sz, FIRE_LIGHT.radius) || null;
+        }
+        // Two sines out of step, a different pair for each fire.
+        const p = fx.seed.phase;
+        const flicker = 0.9 + 0.08 * Math.sin(t * 17.3 + p[0]) + 0.06 * Math.sin(t * 29.1 + p[1 % p.length]);
+        push({
+          x: sx,
+          y: sy,
+          z: sz,
+          r: FIRE_LIGHT.color[0],
+          g: FIRE_LIGHT.color[1],
+          b: FIRE_LIGHT.color[2],
+          intensity: FIRE_LIGHT.intensity * Math.min(1, n / FIRE_LIGHT.seats) * flicker,
+          radius: FIRE_LIGHT.radius,
+          falloff: FIRE_LIGHT.falloff,
+          reach: at.reach
+        });
+      } else if (fx.kind === 'he' || fx.kind === 'flash') {
+        const L = fx.kind === 'he' ? HE_LIGHT : FLASH_LIGHT;
+        if (!(fx.age < L.seconds)) continue;
+        const k = 1 - fx.age / L.seconds;
+        const [sx, sy, sz] = sourceToScene(fx.pos.x, fx.pos.y, fx.pos.z + L.lift);
+        if (!fx.light) fx.light = { reach: lights?.measureReach(sx, sy, sz, L.radius) || null };
+        push({
+          x: sx,
+          y: sy,
+          z: sz,
+          r: L.color[0],
+          g: L.color[1],
+          b: L.color[2],
+          intensity: L.intensity * k * k,
+          radius: L.radius,
+          falloff: L.falloff,
+          reach: fx.light.reach
+        });
+      }
+    }
+  }
+
   update(dt, now = performance.now() / 1000, camera = null) {
     if (camera) this.camera = camera;
     this._time += dt;

@@ -7,30 +7,40 @@
 
 import * as THREE from 'three/webgpu';
 import { packFetch } from './packFetch.js';
-import { bloom, renderOutput, screenUV, texture } from 'three/webgpu';
-import { installGrade, makeLut } from './grade.js';
-import { mapBloomParams } from './lookBloom.js';
+import { bloom, float, mix, output, renderOutput, screenUV, smoothstep, texture, vec4 } from 'three/webgpu';
+import { CS2_LOOK, installGrade, makeLut } from './grade.js';
+import { mapBloomParams, mapBloomSky } from './lookBloom.js';
 import { markStaticUniformsDirty, patchBloomClears } from './threePatches.js';
-import { createFastBloom } from './fastBloom.js';
+import { createFastBloom, SKY_ALPHA_FULL, SKY_ALPHA_NONE } from './fastBloom.js';
+import { BODY_SUN_SPECULAR } from './playerModels.js';
+import { captureWaterProbes } from './water.js';
 
 export { mapBloomParams };
 
-export const LOOK_DEFAULTS = {
-  sun: 5,
-  /** The sun's highlight on world surfaces, × the physical amount (materials.js SunLobeLightingModel). */
-  spec: 1,
-  bake: 0.9,
-  sky: 0.1,
-  brightness: 1,
-  contrast: 1.12,
-  saturation: 1.14,
-  vibrance: 0.1,
-  lift: 0.004
-};
+/**
+ * The knobs' starting values. In the game's own pipeline (grade.js CS2_LOOK)
+ * every one of them is "as the map authored it": the sun and the bounce are
+ * multipliers over light_environment and the bake, and the grade does nothing
+ * on top of the map's tone curve. The other set is the hand-tuned look that
+ * stood in for that pipeline (`?cs2look=0`).
+ */
+export const LOOK_DEFAULTS = CS2_LOOK
+  ? { sun: 1, spec: 1, bake: 1, sky: 0.1, brightness: 1, contrast: 1, saturation: 1, vibrance: 0, lift: 0 }
+  : {
+      sun: 5,
+      /** The sun's highlight on world surfaces, × the physical amount (materials.js SunLobeLightingModel). */
+      spec: 1,
+      bake: 0.9,
+      sky: 0.1,
+      brightness: 1,
+      contrast: 1.12,
+      saturation: 1.14,
+      vibrance: 0.1,
+      lift: 0.004
+    };
 
-export const MAP_LOOK = {
-  anubis: { bake: 2 }
-};
+/** Per-map overrides of the hand-tuned look; the game's pipeline needs none. */
+export const MAP_LOOK = CS2_LOOK ? {} : { anubis: { bake: 2 } };
 
 export async function loadPostLut(pack, manifest) {
   // The map LUTs are deliberately not applied.
@@ -98,10 +108,16 @@ export function createLook({ scene, getPack, getLighting, slug, knobs = null }) 
     const lighting = getLighting?.();
     const mats = pack?.materials;
     if (key === 'sun') {
-      if (mats?.sun) mats.sun.intensity.value = v;
-      if (lighting?.sun) lighting.sun.intensity = v;
+      // The game's pipeline: a multiplier over the map's own sun (MapLighting
+      // sunIntensity, light_environment brightness × π). Hand-tuned: absolute.
+      const s = CS2_LOOK ? (lighting?.sunIntensity ?? 0) * v : v;
+      if (CS2_LOOK && !lighting) return;
+      if (mats?.sun) mats.sun.intensity.value = s;
+      if (lighting?.sun) lighting.sun.intensity = s;
     } else if (key === 'spec') {
       if (mats?.sun?.specular) mats.sun.specular.value = v;
+      // Bodies and what they hold take the same scale (playerModels.js).
+      BODY_SUN_SPECULAR.value = v;
     } else if (key === 'bake') {
       if (!mats?.lightmapIntensity) return;
       // A new library (re-pack, re-mount) starts from its own value again.
@@ -151,7 +167,36 @@ export function createLook({ scene, getPack, getLighting, slug, knobs = null }) 
  *
  * `?fxbloom=` scales it, `?fxbloom=0` turns it off.
  */
-const FX_BLOOM = { strength: 0.85, radius: 0.8, threshold: 3 };
+const FX_BLOOM = { strength: 0.85, radius: 0.8, threshold: 3, sky: 0 };
+
+/**
+ * What the sky writes into the scene target's alpha while a bloom pass owns
+ * that target, so the blooms can tell it from the world. Cache authors its
+ * sky at 4× and the bright clouds sit far over FX_BLOOM's threshold: the
+ * effects bloom spread them into a white glare over half the screen, which
+ * CS2 does not have. World materials write 0..1 there (the ambient share,
+ * ambientOcclusion.js) and three clamps a material's normal output at zero,
+ * so a negative value is the sky's alone; the sky's material gets it through
+ * `outputNode`, which is applied after that clamp. look.js's composite puts
+ * alpha back to 1 before anything reaches the canvas.
+ */
+export const SKY_ALPHA = -2;
+
+/**
+ * Give three's background mesh the sky mark. The mesh exists only after a
+ * frame with a background has been drawn, so this runs before every sky
+ * pass and does its work once per mesh. Only on renderers whose bloom pass
+ * resets alpha afterwards (setupBloom marks them): drawn straight to the
+ * canvas, a negative alpha would make the sky see-through.
+ */
+function markSkyAlpha(renderer, scene) {
+  const want = !!renderer._cs3dSkyAlpha;
+  const mat = renderer._background?.get?.(scene)?.backgroundMesh?.material;
+  if (!mat || !!mat._cs3dSkyAlpha === want) return;
+  mat.outputNode = want ? vec4(output.rgb, SKY_ALPHA) : null;
+  mat._cs3dSkyAlpha = want;
+  mat.needsUpdate = true;
+}
 
 /**
  * three's PostProcessing with a material and a quad of its own. three keeps one of each at module level, shared
@@ -195,14 +240,20 @@ class OwnPostProcessing {
 export function setupBloom(renderer, manifest, params = new URLSearchParams()) {
   const b = manifest.post?.bloom;
   const { strength, radius, threshold } = mapBloomParams(b);
+  const mapSky = mapBloomSky(b);
+  // Set again below once there is a composite to put alpha back.
+  renderer._cs3dSkyAlpha = false;
   const fxRaw = params.get?.('fxbloom');
   const fxScale = fxRaw === null || fxRaw === undefined || fxRaw === '' ? 1 : Math.max(0, Number(fxRaw) || 0);
   const bloomOff = params.get?.('bloom') === '0';
   const mapStrength = strength;
   const fxStrength = FX_BLOOM.strength * fxScale;
-  // Nothing to composite with every term at zero. The smoke no longer needs
-  // this pass — it is ordinary scene geometry now (src/cs3d/smokeCards.js).
+  // Nothing to composite with every term at zero. Without this pass there is
+  // no scene target, so the volumetric smoke (smokeVolumes.js) falls back to
+  // its cards: `target` and `depthTexture` are what it asks for.
   const noop = {
+    target: null,
+    depthTexture: null,
     render: (draw) => draw(),
     renderScene: (draw) => draw(),
     resize() {},
@@ -228,24 +279,42 @@ export function setupBloom(renderer, manifest, params = new URLSearchParams()) {
       depthBuffer: true,
       samples: renderer.samples
     });
+    // A depth the volumetric smoke can READ, so its march stops at the wall
+    // in front of it without drawing the map a second time. Only without
+    // MSAA: a multisampled depth cannot be sampled here (three r169), and
+    // the smoke falls back to cards when this is null.
+    if (!renderer.samples) {
+      sceneRT.depthTexture = new THREE.DepthTexture(Math.max(1, size.x), Math.max(1, size.y));
+    }
     const src = texture(sceneRT.texture, screenUV);
-    copyOut = src;
+    // Alpha 1 to the canvas whatever the scene target holds: its alpha carries
+    // the materials' ambient share for the occlusion pass (ambientOcclusion.js),
+    // and the canvas is a premultiplied surface the page shows through.
+    const opaque = (n) => vec4(n.rgb, 1);
+    copyOut = opaque(src);
     bloomOut = src;
     if (params.get?.('fastbloom') !== '0') {
       fast = createFastBloom(renderer, THREE, {
-        a: { strength: mapStrength > 0 ? mapStrength : 0, radius, threshold },
-        b: { strength: fxStrength > 0 ? fxStrength : 0, radius: FX_BLOOM.radius, threshold: FX_BLOOM.threshold }
+        a: { strength: mapStrength > 0 ? mapStrength : 0, radius, threshold, sky: mapSky },
+        b: { strength: fxStrength > 0 ? fxStrength : 0, radius: FX_BLOOM.radius, threshold: FX_BLOOM.threshold, sky: FX_BLOOM.sky }
       });
     }
     if (fast) {
       bloomOut = bloomOut.add(texture(fast.texture, screenUV));
     } else {
-      if (mapStrength > 0) bloomOut = bloomOut.add(bloom(src, mapStrength, radius, threshold));
-      if (fxStrength > 0) bloomOut = bloomOut.add(bloom(src, fxStrength, FX_BLOOM.radius, FX_BLOOM.threshold));
+      // three's bloom nodes, fed the scene with the sky weighted down the
+      // same way fastBloom's high pass does it.
+      const sky = float(1).sub(smoothstep(SKY_ALPHA_FULL, SKY_ALPHA_NONE, src.a));
+      const fed = (k) => vec4(src.rgb.mul(mix(float(1), float(k), sky)), 1);
+      if (mapStrength > 0) bloomOut = bloomOut.add(bloom(fed(mapSky), mapStrength, radius, threshold));
+      if (fxStrength > 0) bloomOut = bloomOut.add(bloom(fed(FX_BLOOM.sky), fxStrength, FX_BLOOM.radius, FX_BLOOM.threshold));
     }
+    bloomOut = opaque(bloomOut);
     composite = new OwnPostProcessing(renderer, bloomOff ? copyOut : bloomOut);
     composite.update();
     renderer.toneMapping = THREE.NoToneMapping;
+    // The composite sets alpha back to 1, so the sky may mark itself.
+    renderer._cs3dSkyAlpha = true;
   } catch (e) {
     console.warn('cs3d: bloom unavailable, rendering direct', e);
     sceneRT?.dispose?.();
@@ -255,6 +324,9 @@ export function setupBloom(renderer, manifest, params = new URLSearchParams()) {
   let active = !bloomOff;
   const pass = {
     enabled: true,
+    /** The HDR scene target, and its readable depth when there is one. */
+    target: sceneRT,
+    depthTexture: sceneRT.depthTexture || null,
     get active() {
       return active;
     },
@@ -289,7 +361,15 @@ export function setupBloom(renderer, manifest, params = new URLSearchParams()) {
     },
     resize() {
       const s = renderer.getDrawingBufferSize(new THREE.Vector2());
-      sceneRT.setSize(Math.max(1, s.x), Math.max(1, s.y));
+      const w = Math.max(1, s.x);
+      const h = Math.max(1, s.y);
+      // RenderTarget.setSize resizes its colour textures and not the depth
+      // texture (r169), so that one is sized by hand before the reallocation.
+      if (sceneRT.depthTexture) {
+        sceneRT.depthTexture.image.width = w;
+        sceneRT.depthTexture.image.height = h;
+      }
+      sceneRT.setSize(w, h);
     }
   };
   return pass;
@@ -308,6 +388,7 @@ export function drawSkyWorld(renderer, scene, camera, pack, lighting, opts = {})
   const world = pack?.world;
   const twoPass = opts.twoPass !== false;
   const stamp = opts.stamp;
+  markSkyAlpha(renderer, scene);
   const mark = (name, fn) => {
     if (!stamp) return fn();
     const t = performance.now();
@@ -391,7 +472,9 @@ export function createMapRenderer({
   overlayAfter = false,
   afterComposite,
   getTwoPass,
-  stamp
+  stamp,
+  smoke = null,
+  ao = null
 }) {
   const fallback = { render: (draw) => draw(), resize() {} };
   let told = false;
@@ -408,11 +491,34 @@ export function createMapRenderer({
   return {
     render(camera) {
       const pass = (typeof bloom === 'function' ? bloom() : bloom) || fallback;
+      const occlusion = typeof ao === 'function' ? ao() : ao;
+      // The water's reflection probes, once, when the map is all there.
+      const pack = getPack();
+      if (pack?.materials?.waterProbes && !pack.materials.waterProbesDone) {
+        const lighting = getLighting();
+        captureWaterProbes(renderer, camera, pack, lighting, (cam) => drawSkyWorld(renderer, scene, cam, pack, lighting));
+      }
       pass.render(() => {
+        // Ambient occlusion: over the world, under everything drawn after it
+        // (ambientOcclusion.js). It is told before the world is drawn, because
+        // the world's materials leave it what it needs in the target's alpha.
+        occlusion?.begin();
         drawSkyWorld(renderer, scene, camera, getPack(), getLighting(), {
           twoPass: getTwoPass ? getTwoPass() : true,
           stamp
         });
+        if (occlusion?.enabled) {
+          const t = stamp ? performance.now() : 0;
+          occlusion.render(camera);
+          if (stamp) stamp.ao = performance.now() - t;
+        } else if (stamp) stamp.ao = 0;
+        // The volumetric smoke: after the world (it reads the world's depth),
+        // before the overlay (the gun is in front of it).
+        if (smoke) {
+          const t = stamp ? performance.now() : 0;
+          smoke.render(camera);
+          if (stamp) stamp.smoke = performance.now() - t;
+        }
         if (!overlayAfter) drawOverlay();
       }, stamp);
       // `?vm=after` puts it back where it was before the bloom fix: on the
@@ -441,6 +547,8 @@ export function createMapRenderer({
     resize() {
       const pass = (typeof bloom === 'function' ? bloom() : bloom) || fallback;
       pass.resize();
+      smoke?.resize();
+      (typeof ao === 'function' ? ao() : ao)?.resize();
     }
   };
 }

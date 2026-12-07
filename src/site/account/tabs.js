@@ -755,6 +755,7 @@ function featureMatrix(currentTier) {
 
     for (const [key, def] of Object.entries(CAPABILITIES)) {
       if (!group.prefix.some((p) => key.startsWith(p))) continue;
+      if (def.archived) continue;
       // A row every plan has in full says nothing; a row no plan has is noise.
       const values = PLAN_IDS.map((id) => def.values[id]);
       const allSame = values.every((v) => v === values[0]);

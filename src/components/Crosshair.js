@@ -48,6 +48,7 @@ export class Crosshair {
     this._dynGapPx = 0;
     this._scopeLevel = 0; // sniper: >0 replaces the crosshair with the scope overlay
     this._scopeBlur = 0; // px of hairline blur (inaccurate: just-scoped / moving)
+    this._view = null; // a zoomed window onto the view (setView), or null for all of it
     this._fillParent = !!opts.fillParent;
     this._scaleToResolution = opts.scaleToResolution !== false;
 
@@ -123,6 +124,24 @@ export class Crosshair {
     if (next === this._scopeLevel && Math.abs(soft - this._scopeBlur) <= 0.25) return;
     this._scopeLevel = next;
     this._scopeBlur = soft;
+    if (this.visible) this.draw();
+  }
+
+  /**
+   * Draw for a zoomed window onto the view: z the magnification, (u, v) the
+   * window's top left as a share of the whole view. The crosshair keeps its
+   * size and moves to where the aim point now is; a scope's lens is part of
+   * the picture and is drawn magnified with it, so it stays sharp and still
+   * covers the screen. Null (or z of 1) is the whole view.
+   *
+   * @param {{z:number,u:number,v:number}|null} view
+   */
+  setView(view) {
+    const next = view && view.z > 1.0001 ? { z: view.z, u: view.u || 0, v: view.v || 0 } : null;
+    const was = this._view;
+    if (!next && !was) return;
+    if (next && was && next.z === was.z && next.u === was.u && next.v === was.v) return;
+    this._view = next;
     if (this.visible) this.draw();
   }
 
@@ -238,16 +257,24 @@ export class Crosshair {
       lh = res.size[1];
     }
 
+    const view = this._view;
     // Scoped: the crosshair is hidden — draw the scope overlay instead.
     if (this._scopeLevel > 0) {
       ctx.save();
+      if (view) {
+        ctx.translate(-view.u * w * view.z, -view.v * h * view.z);
+        ctx.scale(view.z, view.z);
+      }
       ctx.scale(scaleX, scaleY);
       this._paintScope(ctx, lw, lh, Math.min(scaleX, scaleY));
       ctx.restore();
       return;
     }
 
-    this._paint(ctx, Math.round(w / 2), Math.round(h / 2), {
+    // Zoomed, the aim point is where the middle of the whole view has gone.
+    const cx = view ? (0.5 - view.u) * view.z * w : w / 2;
+    const cy = view ? (0.5 - view.v) * view.z * h : h / 2;
+    this._paint(ctx, Math.round(cx), Math.round(cy), {
       scaleX,
       scaleY,
       dynGap: this._dynGapPx,

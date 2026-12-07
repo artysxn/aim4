@@ -70,6 +70,7 @@ import { Quaternion, Vector3, Matrix4 } from 'three';
 
 import { ROOT, fail as failWith, assertLocalOutput, findVrf, findGameDir, runVrf } from './lib/vrf.mjs';
 import { dropAlpha, normalIsBlank, roughnessIsEmpty, ROUGHNESS_DEFAULT } from './lib/texAlpha.mjs';
+import { bakeEyes } from './lib/eyeBake.mjs';
 
 const TAG = 'cs3d-models';
 const fail = (msg) => failWith(TAG, msg);
@@ -331,8 +332,117 @@ function readVmat(mat) {
       : [0, 1],
     constMetal: Array.isArray(V.TextureMetalness) ? num(V.TextureMetalness[0], null) : null,
     constAo: Array.isArray(V.TextureAmbientOcclusion) ? num(V.TextureAmbientOcclusion[0], null) : null,
-    tint: Array.isArray(V.g_vColorTint) ? V.g_vColorTint.slice(0, 3) : [1, 1, 1]
+    tint: Array.isArray(V.g_vColorTint) ? V.g_vColorTint.slice(0, 3) : [1, 1, 1],
+    // `F_EYEBALLS`: the face's eyes are drawn by the shader, from these (lib/eyeBake.mjs).
+    eyes:
+      I.F_EYEBALLS && v.TextureParams?.g_tEyeAlbedo1 && v.TextureParams?.g_tEyeMask1
+        ? {
+            albedo: v.TextureParams.g_tEyeAlbedo1,
+            mask: v.TextureParams.g_tEyeMask1,
+            radius: num(F.g_flEyeBallRadius1, 0.6),
+            irisSize: num(F.g_flEyeIrisSize1, 1),
+            pupil: num(F.g_flEyePupilSize1, 0.15),
+            walleye: [num(F.g_flEyeBallWalleyeL1, 0), num(F.g_flEyeBallWalleyeR1, 0)]
+          }
+        : null
   };
+}
+
+/** A VRF texture name from a vmat (`x.vtex`) as raw pixels, read from beside the exported glb. */
+async function rawTexture(dir, vtex) {
+  const file = path.join(dir, String(vtex).replace(/\.vtex$/i, '.png'));
+  if (!fs.existsSync(file)) return null;
+  const { data, info } = await sharp(file, { limitInputPixels: false }).raw().toBuffer({ resolveWithObject: true });
+  return { data, width: info.width, height: info.height, channels: info.channels };
+}
+
+/** The cardinal axis of mesh space a standing body's spine runs along: its up. */
+function meshUp(bind) {
+  const low = bind.get('pelvis') || bind.get('root_motion');
+  const high = bind.get('head_0');
+  if (!low || !high) return new Vector3(0, 0, 1);
+  const d = new Vector3().setFromMatrixPosition(high).sub(new Vector3().setFromMatrixPosition(low));
+  const a = [Math.abs(d.x), Math.abs(d.y), Math.abs(d.z)];
+  const k = a.indexOf(Math.max(...a));
+  return new Vector3(k === 0 ? Math.sign(d.x) : 0, k === 1 ? Math.sign(d.y) : 0, k === 2 ? Math.sign(d.z) : 0);
+}
+
+/**
+ * Paint a face's eyes into its colour map (lib/eyeBake.mjs says why and how).
+ * Returns the painted pixels, or null when the model lacks any part of it:
+ * a face with blank eyes is what shipped before, so nothing here is fatal.
+ *
+ * Everything is taken in the mesh's own bind space through the skin's inverse
+ * bind matrices, so it does not matter what the exporter or this script did to
+ * the node transforms above.
+ */
+async function paintEyes(doc, mat, base, eyes, texDir, label) {
+  const [mask, eye] = await Promise.all([rawTexture(texDir, eyes.mask), rawTexture(texDir, eyes.albedo)]);
+  if (!mask || !eye) {
+    console.warn(`cs3d-models: ${label}/${mat.getName()} — eye textures not exported (${eyes.mask}, ${eyes.albedo}); the eyes stay blank`);
+    return null;
+  }
+  const prims = [];
+  let skin = null;
+  for (const node of doc.getRoot().listNodes()) {
+    const mesh = node.getMesh();
+    if (!mesh) continue;
+    for (const prim of mesh.listPrimitives()) {
+      if (prim.getMaterial() !== mat) continue;
+      const position = prim.getAttribute('POSITION')?.getArray();
+      const uv = prim.getAttribute('TEXCOORD_0')?.getArray();
+      if (!position || !uv) continue;
+      prims.push({ position, uv, index: prim.getIndices()?.getArray() || null });
+      skin = skin || node.getSkin();
+    }
+  }
+  const ibm = skin?.getInverseBindMatrices();
+  if (!prims.length || !ibm) {
+    console.warn(`cs3d-models: ${label}/${mat.getName()} — no skinned mesh wears the eye material; the eyes stay blank`);
+    return null;
+  }
+  const inverse = new Map(); // joint name → mesh space to joint space
+  skin.listJoints().forEach((j, i) => inverse.set(j.getName(), new Matrix4().fromArray(ibm.getElement(i, []))));
+  const bind = new Map([...inverse].map(([name, m]) => [name, m.clone().invert()]));
+  const target = bind.get('eye_target');
+  const balls = ['eyeball_l', 'eyeball_r'].filter((n) => inverse.has(n));
+  if (!target || balls.length !== 2) {
+    console.warn(`cs3d-models: ${label}/${mat.getName()} — no eyeball_l / eyeball_r / eye_target bones; the eyes stay blank`);
+    return null;
+  }
+  const up = meshUp(bind);
+  const at = new Vector3().setFromMatrixPosition(target);
+  const raw = await sharpOf(base).raw().toBuffer({ resolveWithObject: true });
+  const img = { data: raw.data, width: raw.info.width, height: raw.info.height, channels: raw.info.channels };
+  const done = bakeEyes({
+    base: img,
+    mask,
+    eye,
+    prims,
+    eyes: balls.map((n) => ({
+      toEye: inverse.get(n),
+      target: at.clone().applyMatrix4(inverse.get(n)),
+      up: up.clone().transformDirection(inverse.get(n))
+    })),
+    radius: eyes.radius,
+    irisSize: eyes.irisSize,
+    pupil: eyes.pupil,
+    walleye: eyes.walleye
+  });
+  // The eyeball's own surface sits one radius from its bone. Texels painted far
+  // off that are a sign the bones and the mesh are not in the frames assumed.
+  const off = done.eyes.some((e) => !e.texels || e.near > eyes.radius * 1.5 || e.far < eyes.radius * 0.5);
+  if (off) {
+    console.warn(
+      `cs3d-models: ${label}/${mat.getName()} — the eye surface is not where the eyeball bones are ` +
+        `(${done.eyes.map((e) => `${e.texels} texels at ${e.near.toFixed(2)}-${e.far.toFixed(2)}`).join(', ')} for radius ${eyes.radius}); the eyes stay blank`
+    );
+    return null;
+  }
+  console.log(
+    `  ${label}/${mat.getName()}: eyes painted, ${done.eyes.map((e) => `${e.texels} texels at ${e.near.toFixed(2)}-${e.far.toFixed(2)} units`).join(' and ')} (radius ${eyes.radius})`
+  );
+  return img;
 }
 
 /**
@@ -347,7 +457,7 @@ function readVmat(mat) {
  * 1:2 as often as square, and an ORM squashed to a square samples roughness
  * and AO from the wrong texels — the "wet plastic" of the first pass.
  */
-async function packMaterials(doc, label) {
+async function packMaterials(doc, label, texDir) {
   doc.createExtension(EXTTextureWebP).setRequired(true);
   let bytes = 0;
   const seen = new Map(); // source texture → packed texture, so shared arms/gloves pack once
@@ -362,7 +472,10 @@ async function packMaterials(doc, label) {
     if (!packed) {
       packed = {};
       if (base) {
-        const buf = await sharpOf(base)
+        const eyed = vmat.eyes ? await paintEyes(doc, mat, base, vmat.eyes, texDir, label) : null;
+        const src = eyed ? sharp(eyed.data, { raw: { width: eyed.width, height: eyed.height, channels: eyed.channels } }) : sharpOf(base);
+        packed.eyes = !!eyed;
+        const buf = await src
           .resize(1024, 1024, { fit: 'inside', withoutEnlargement: true })
           .webp({ quality: 88, alphaQuality: 90, smartSubsample: true, effort: 4 })
           .toBuffer();
@@ -447,7 +560,8 @@ async function packMaterials(doc, label) {
     }
     // The vmat's whole dump is 5 kB a material; what the renderer needs of it
     // is the shading model (see readVmat).
-    mat.setExtras({ cs3d: vmat });
+    // (`eyes` is by now only whether they were painted into the colour map.)
+    mat.setExtras({ cs3d: { ...vmat, eyes: !!packed.eyes } });
   }
   return bytes;
 }
@@ -492,7 +606,7 @@ async function packModel(m) {
   modelRoot.setName(m.name).setTranslation([0, 0, 0]).setScale([1, 1, 1]);
   modelRoot.setRotation(new Quaternion().setFromAxisAngle(new Vector3(1, 0, 0), -Math.PI / 2).toArray());
 
-  const texBytes = await packMaterials(doc, m.name);
+  const texBytes = await packMaterials(doc, m.name, path.dirname(rawGlb));
 
   const skins = root.listSkins();
   const bones = skins[0]?.listJoints().map((j) => j.getName()) || [];

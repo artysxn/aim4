@@ -8,8 +8,10 @@
 // ---------------------------------------------------------------------------
 
 import { roleHowText } from '../roles/regionKeys.js';
+import { pagerNavHtml } from '../../ui/controls.js';
 import { MAP_CONTROL_BASE } from '../coach/mapControlBases.js';
 import { relativePossession } from '../coach/mapControlAdvantage.js';
+import { viewerHref } from '../shared/viewerLink.js';
 
 const f2 = (n) => (Number.isFinite(n) ? n.toFixed(2) : '—');
 const f1 = (n) => (Number.isFinite(n) ? n.toFixed(1) : '—');
@@ -99,6 +101,17 @@ function a4rTip(p) {
 
 /** Hover breakdown for Rating: each sub-rating and what it contributed. */
 function ratingTip(p) {
+  // Database > Zones: the neutral-economy Rating 3.0 over what happened inside
+  // the selection (zoneSelection.js), with none of the per-side splits.
+  if (Number.isFinite(p.zoneWeight)) {
+    return tip([
+      `Rating with Advanced Filters: ${f2(p.rating)}`,
+      `Rounds counted: ${p.rounds}`,
+      '',
+      'A round counts when the player got a kill, an assist or a hit, died, or was alive at the end, inside the filters.',
+      'A round also fought outside them counts in part.'
+    ]);
+  }
   const lines = [
     `Rating: ${f2(p.rating)}`,
     `On T: ${f2(p.ratingT)}`,
@@ -850,7 +863,7 @@ function formatMatchDate(ts) {
 export function matchHref(row) {
   const id = String(row?.demoId || '').trim();
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) return '';
-  return `/demos?demo=${encodeURIComponent(id)}`;
+  return viewerHref({ demoId: id, whole: true });
 }
 
 /** Sticky identity columns for player/team match drill-down tables. */
@@ -1206,36 +1219,12 @@ function pagerHtml({ page, pages, total, pageSize }) {
   const to = Math.min(page * pageSize, total);
   return `<div class="st-pager">
     <span class="st-pager-meta">${from}–${to} of ${total}</span>
-    <div class="st-pager-btns">
-      <button type="button" class="btn btn-sm" data-page="1"${
-        page <= 1 ? ' disabled' : ''
-      }>First</button>
-      <button type="button" class="btn btn-sm" data-page="${page - 1}"${
-        page <= 1 ? ' disabled' : ''
-      }>Prev</button>
-      <label class="st-pager-page">Page
-        <input
-          class="site-input st-pager-input"
-          type="number"
-          inputmode="numeric"
-          min="1"
-          max="${pages}"
-          step="1"
-          value="${page}"
-          data-st-page-input
-          data-st-page-max="${pages}"
-          aria-label="Page number"
-          title="Go to page"
-        />
-        / ${pages}
-      </label>
-      <button type="button" class="btn btn-sm" data-page="${page + 1}"${
-        page >= pages ? ' disabled' : ''
-      }>Next</button>
-      <button type="button" class="btn btn-sm" data-page="${pages}"${
-        page >= pages ? ' disabled' : ''
-      }>Last</button>
-    </div>
+    ${pagerNavHtml({
+      page,
+      pages,
+      attr: 'data-page',
+      inputAttrs: `data-st-page-input data-st-page-max="${pages}"`
+    })}
   </div>`;
 }
 
@@ -1504,11 +1493,24 @@ function layoutStickyColumns(table, forcedWidths = null) {
   const heads = [...table.querySelectorAll('thead th.st-sticky')];
   if (!heads.length) return;
 
+  // A hidden table (another page in front) measures 0 wide. Writing that
+  // pinned every frozen column at 1px, and every later pass read the pinned
+  // width back, so the columns stayed stacked on top of each other. Skip while
+  // hidden (the scroll body's ResizeObserver runs this again once shown), and
+  // always measure the natural widths, never the ones an earlier pass wrote.
+  if (!table.getClientRects().length) return;
+  const sticky = table.querySelectorAll('.st-sticky');
+  sticky.forEach((cell) => {
+    cell.style.width = '';
+    cell.style.minWidth = '';
+    cell.style.maxWidth = '';
+  });
   // Measure first (without writing) so reading width isn't affected mid-pass.
   const widths = heads.map((th, i) => {
     if (forcedWidths && Number.isFinite(forcedWidths[i])) return forcedWidths[i];
     return Math.ceil(th.getBoundingClientRect().width) || th.offsetWidth || 0;
   });
+  if (widths.some((w) => w < 2)) return;
   let left = 0;
   for (let i = 0; i < heads.length; i++) {
     const width = Math.max(widths[i], 1);

@@ -104,6 +104,8 @@ export class DemoNades {
     this.effects = effects;
     this.assets = assets;
     this.sideOf = sideOf || (() => '');
+    /** Lights the models as the bodies are lit (PlayerModels: dressProp / lightProp), when the owner sets it. */
+    this.props = null;
     /** Draw the flown path. CS2 calls this `sv_grenade_trajectory`. */
     this.trails = true;
 
@@ -378,6 +380,7 @@ export class DemoNades {
     f.group.visible = flying;
     if (flying) {
       f.group.position.set(sx, sy, sz);
+      if (f.light) this.props?.lightProp?.(f.light, f.group.position);
       // A thrown grenade tumbles (projectiles.js does the same). The rate is
       // off the flight's own speed so a lob reads as a lob.
       f.spin = (head - g.throwTick) * f.spinRate;
@@ -466,6 +469,8 @@ export class DemoNades {
       m.traverse((o) => {
         if (o.isMesh) o.frustumCulled = false;
       });
+      f.light = this.props?.dressProp?.(m) || null;
+      if (f.light) this.props.lightProp(f.light, group.position);
       group.add(m);
       blip.visible = false;
     });

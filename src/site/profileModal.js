@@ -80,7 +80,7 @@ export function initProfileModal({ escapeHtml }) {
   function statsHtml(stats, esc) {
     const rows = [];
     const eloRank = formatRankLabel(stats.elo.rank, stats.elo.total);
-    const eloVal = stats.elo.elo != null ? `${stats.elo.elo} ELO` : '—';
+    const eloVal = stats.elo.elo != null ? `${stats.elo.elo} ELO` : '-';
     rows.push(
       `<tr><td>Ranked matchmaking</td><td class="profile-rank">${esc(eloRank)}</td><td>${esc(eloVal)}</td></tr>`
     );

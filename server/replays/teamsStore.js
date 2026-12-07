@@ -15,6 +15,7 @@ import crypto from 'node:crypto';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { ROOT } from './demoStore.js';
+import { moveStrategyInList } from '../../shared/stratbookOrder.js';
 
 const FILE = () => path.join(ROOT, 'teams.json');
 
@@ -743,6 +744,27 @@ export async function upsertStrategy(actor, teamId, patch = {}) {
     }
     t.stratbook.push(next);
     return publicStrategy(next);
+  });
+}
+
+/**
+ * Move one strategy up or down its map side (the editor's row drag): just
+ * before `to.before`, else just after `to.after`, else to the end. The
+ * stratbook's stored order is the order every list shows.
+ */
+export async function moveStrategy(actor, teamId, strategyId, to = {}) {
+  return updateTeam(teamId, (t) => {
+    if (!isAdmin(t, actor.id)) throw denied('Only team admins can edit the stratbook.');
+    const id = String(strategyId || '');
+    const book = t.stratbook || [];
+    if (!book.some((s) => s.id === id)) throw new Error('That strategy no longer exists.');
+    const next = moveStrategyInList(book, id, {
+      before: String(to.before || ''),
+      after: String(to.after || '')
+    });
+    if (!next) throw new Error('A strategy can only move within its own map and side.');
+    t.stratbook = next;
+    return publicStrategy(next.find((s) => s.id === id));
   });
 }
 

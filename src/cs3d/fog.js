@@ -44,6 +44,7 @@ import {
   uniform,
   vec3
 } from 'three/webgpu';
+import { CS2_LOOK } from './grade.js';
 
 /** Guard against a fog whose start and end are the same number. */
 const span = (a, b) => (Math.abs(b - a) < 1e-3 ? 1e-3 : b - a);
@@ -114,7 +115,7 @@ export class MapFog {
    */
   constructor(manifest) {
     const raw = manifest?.fog || fallbackFog(manifest);
-    const k = MAP_FOG[manifest?.map?.slug] || 1;
+    const k = (CS2_LOOK ? 1 : MAP_FOG[manifest?.map?.slug]) || 1;
     // Applied to `strength`, which rampFactor multiplies in before the clamp,
     // so it scales the whole curve without touching the distances.
     const boost = (o) => (o ? { ...o, strength: (o.strength ?? 1) * k } : null);

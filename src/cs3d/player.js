@@ -56,6 +56,14 @@ export class Player {
     this.input = { fwd: 0, side: 0, up: 0, jump: false, crouch: false, walk: false, fast: false };
     this.flyVel = new THREE.Vector3();
     this.eyeSmooth = HULL.standEye;
+    // What the camera and the body show: the last two ticks blended by how far
+    // the frame is into the next one. The sim steps at 64 Hz and a 144 Hz
+    // screen would otherwise see the eyes hold still for two frames, then jump.
+    // `feet`, `eyeSmooth` and eye() stay the sim's truth for shots and throws.
+    this.prevFeet = new THREE.Vector3();
+    this.prevEye = HULL.standEye;
+    this.drawFeet = new THREE.Vector3();
+    this.drawEye = HULL.standEye;
     this.sim = createPlayerState();
     this.simInput = createInput();
     /** Seconds since the last CheckJumpButton takeoff. Infinity on ground / walk-off. */
@@ -134,6 +142,14 @@ export class Player {
     s.onGround = false;
     this.acc = 0;
     this.jumpAge = Infinity;
+    this._snapDraw();
+  }
+
+  /** No blend across a teleport: the shown body is where the sim is. */
+  _snapDraw() {
+    this.prevFeet.copy(this.feet);
+    this.drawFeet.copy(this.feet);
+    this.prevEye = this.drawEye = this.eyeSmooth;
   }
 
   get eyeHeight() {
@@ -173,23 +189,36 @@ export class Player {
     this.camera.rotation.x = this.pitch;
   }
 
-  syncCamera() {
-    this.camera.rotation.set(this.pitch, this.yaw, 0, 'YXZ');
-    if (this.mode === 'walk') this.eye(this.camera.position);
+  /** The eye the camera shows in walk mode: between the last two ticks. */
+  drawEyePos(out = new THREE.Vector3()) {
+    return out.copy(this.drawFeet).setY(this.drawFeet.y + this.drawEye);
   }
 
-  /** Advance by frame time; walk mode steps at a fixed 64 Hz. */
+  syncCamera() {
+    this.camera.rotation.set(this.pitch, this.yaw, 0, 'YXZ');
+    if (this.mode === 'walk') this.drawEyePos(this.camera.position);
+  }
+
+  /** Advance by frame time; walk mode steps at a fixed 64 Hz and the view blends between ticks. */
   update(dt) {
     if (this.mode === 'fly') {
       this._fly(Math.min(dt, 0.1));
     } else {
       this.acc += Math.min(dt, 0.25);
       while (this.acc >= TICK) {
+        this.prevFeet.copy(this.feet);
+        this.prevEye = this.eyeSmooth;
         this._walkTick();
+        this.eyeSmooth = EYE_STAND + (EYE_DUCK - EYE_STAND) * (this.sim.duckAmount || 0);
+        if (this._snapNext) {
+          this._snapNext = false;
+          this.prevFeet.copy(this.feet);
+        }
         this.acc -= TICK;
       }
-      const amount = this.sim.duckAmount || 0;
-      this.eyeSmooth = EYE_STAND + (EYE_DUCK - EYE_STAND) * amount;
+      const a = this.acc / TICK;
+      this.drawFeet.lerpVectors(this.prevFeet, this.feet, a);
+      this.drawEye = this.prevEye + (this.eyeSmooth - this.prevEye) * a;
     }
     this.syncCamera();
   }
@@ -244,6 +273,7 @@ export class Player {
       // Fell out of the world (missing collision); put them back on top.
       s.pos.z = 0;
       s.vel.x = s.vel.y = s.vel.z = 0;
+      this._snapNext = true;
     }
     // Mirror into the scene-frame fields the rest of the explorer reads.
     this.feet.set(s.pos.x, s.pos.z, -s.pos.y);

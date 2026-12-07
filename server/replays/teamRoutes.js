@@ -35,6 +35,7 @@ import {
   createTeam,
   deleteDocument,
   deleteStrategy,
+  moveStrategy,
   ensureDocumentShareIds,
   findDocumentByShareId,
   joinTeam,
@@ -415,6 +416,19 @@ export async function handleTeamRequest(req, res, url) {
         requireLimit(me, CAP.TEAM_STRATBOOK_LIMIT, onMap);
       }
       const strategy = await upsertStrategy(me, teamId, body);
+      json(res, 200, { strategy, team: publicTeam(await teamById(teamId), me.id) });
+      return true;
+    }
+
+    // The editor's row drag: one strategy, up or down its own map side.
+    const stratMove = p.match(/^\/api\/teams\/[A-Za-z0-9_]+\/stratbook\/([A-Za-z0-9_-]+)\/move$/);
+    if (stratMove && req.method === 'POST') {
+      const body = await readJson(req);
+      await requireCapability(me, CAP.TEAM_STRATBOOK_ACCESS);
+      const strategy = await moveStrategy(me, teamId, stratMove[1], {
+        before: body?.before,
+        after: body?.after
+      });
       json(res, 200, { strategy, team: publicTeam(await teamById(teamId), me.id) });
       return true;
     }

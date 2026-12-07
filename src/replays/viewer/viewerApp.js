@@ -10,25 +10,25 @@ import { createAnalyzerViewer } from './analyzerViewer.js';
 import { startWatching, stopWatching } from '../../lib/demoWatch.js';
 import { useMeteredFeature } from '../../lib/meteredFeature.js';
 import { CAP } from '../../../shared/entitlements/keys.js';
-import backIcon from '../../icons/icon_back.svg?raw';
+import { icon as dsIcon } from '../../ui/icons.js';
+import { VIEWER_LINK_KEYS, writeViewerLink } from '../shared/viewerLink.js';
 
 /**
  * Point the address bar at the round on screen so it can be copied and sent.
  * replaceState, not pushState: scrubbing through twenty rounds must not bury
  * the page the viewer was opened from under twenty history entries.
  * Tick / camera are owned by the timeline and merged into the same query.
+ * `wholeDemoId` is set when the viewer holds a whole match: the link then
+ * reopens all of it at this round (d=) rather than the round alone (r=).
  */
-function syncUrl(round) {
+function syncUrl(round, wholeDemoId = '') {
   try {
     const url = new URL(window.location.href);
     url.pathname = '/demos';
-    if (round?.file) url.searchParams.set('round', round.file);
-    else {
-      url.searchParams.delete('round');
-      url.searchParams.delete('tick');
-      url.searchParams.delete('zoom');
-      url.searchParams.delete('px');
-      url.searchParams.delete('py');
+    if (round?.file) {
+      writeViewerLink(url.searchParams, { file: round.file, demoId: wholeDemoId, whole: Boolean(wholeDemoId) });
+    } else {
+      for (const k of VIEWER_LINK_KEYS) url.searchParams.delete(k);
     }
     const target = url.pathname + url.search;
     if (window.location.pathname + window.location.search === target) return;
@@ -67,6 +67,8 @@ export function openViewer({
    * Timeline only — the Analyzer has no single playhead to point at.
    */
   startAt = null,
+  /** `{ who, kind }`: open on one player's kills or deaths (the skull on a match row). */
+  startCuts = null,
   onClose
 }) {
   const store = new TickStore();
@@ -85,7 +87,7 @@ export function openViewer({
   overlay.innerHTML = `
     <header class="rv-top">
       <button type="button" class="rv-back" id="rv-back" aria-label="Back">
-        ${backIcon}
+        ${dsIcon('arrow-back')}
       </button>
       <div class="rv-title">
         <strong id="rv-title-main">Viewer</strong>
@@ -107,6 +109,7 @@ export function openViewer({
   let activeMode = null;
   /** A shared moment is consumed once, on the first Timeline mount. */
   let usedStartAt = false;
+  let usedStartCuts = false;
   /** One macro-viewer use per opened viewer, not one per mode toggle. */
   let spentMacro = false;
 
@@ -157,7 +160,8 @@ export function openViewer({
       // Only the first Timeline mount honours it; switching modes afterwards
       // should keep where the user has scrubbed to, not jump back to the link.
       startAt: next === 'timeline' && !usedStartAt ? (usedStartAt = true, startAt) : null,
-      onRound: syncUrl,
+      startCuts: next === 'timeline' && !usedStartCuts ? (usedStartCuts = true, startCuts) : null,
+      onRound: (round) => syncUrl(round, statsDemoId),
       onBack: close
     });
     if (next === 'analyzer') syncUrl(null);

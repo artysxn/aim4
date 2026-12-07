@@ -32,6 +32,10 @@ import {
 
 /** How much bigger a mid-air droplet is drawn than one on the ground. */
 const AIRBORNE_SCALE = 1.18;
+/** Droplet radius on the 3D view's corner radar, CSS px... */
+const COMPACT_R = 3.6;
+/** ...and when it carries its player's number, which needs the room: a digit under 8 px is not read at a glance. */
+const COMPACT_NUMBERED_R = 6;
 /** Ground shadow offset below a mid-air droplet, in droplet radii. */
 const AIRBORNE_SHADOW_DROP = 1.15;
 
@@ -366,6 +370,7 @@ export class RadarRenderer {
    * @param {string[]} [frame.weapons]  weapon dictionary for the round
    * @param {string} [frame.highlight]
    * @param {boolean} [frame.compact]
+   * @param {Map<number, number>|null} [frame.slotKeys]  slot -> the digit to print in its droplet (the 3D view's spectate keys)
    * @param {boolean} [frame.clear=true]  when false, stack onto the current frame (Analyzer)
    * @param {boolean} [frame.drawMap=true]
    * @param {number}  [frame.mapAlpha=0.85]  radar image opacity (1 = fully opaque)
@@ -735,7 +740,8 @@ export class RadarRenderer {
 
   drawPlayers(ctx, t, frame, compact) {
     const { states, players, highlight, weapons = [], tick = 0, tickRate = 64 } = frame;
-    const baseR = (compact ? 3.6 : 7.5) * this.dpr;
+    const keys = frame.slotKeys instanceof Map && frame.slotKeys.size ? frame.slotKeys : null;
+    const baseR = (compact ? (keys ? COMPACT_NUMBERED_R : COMPACT_R) : 7.5) * this.dpr;
     const bombCarrier = bombCarrierAt(frame.events, tick);
     const pops = flashPops(frame.events);
     const custom = frame.playerColors || null;
@@ -843,8 +849,10 @@ export class RadarRenderer {
         ctx.stroke();
       }
 
-      // Inset far enough that the white reads as a rim on every side.
-      const dotR = r * 0.72;
+      // Inset far enough that the white reads as a rim on every side. A
+      // numbered dot takes a little more of the droplet: the digit is the read.
+      const numbered = keys?.has(p.slot) && !hidden;
+      const dotR = r * (numbered ? 0.8 : 0.72);
       const dotY = bot * 0.1;
       const dot = (fill) => {
         ctx.beginPath();
@@ -859,6 +867,25 @@ export class RadarRenderer {
       dot(hasBomb && !override && !hidden ? BOMB_CARRIER_COLOR : colors.base);
       if (!hidden && damageFlash > 0) dot(`rgba(255, 48, 48, ${0.75 * damageFlash})`);
       if (!hidden && blind > 0) dot(`rgba(255, 255, 255, ${0.25 + 0.65 * blind})`);
+
+      // The player's number in the dot, upright however the droplet points.
+      if (numbered) {
+        const key = keys.get(p.slot);
+        ctx.translate(0, dotY);
+        ctx.rotate(-(yaw + Math.PI / 2));
+        ctx.font = `700 ${(dotR * 1.85).toFixed(2)}px system-ui, sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = '#ffffff';
+        // A 1px drop shadow, straight down on screen: shadow offsets ignore
+        // the rotation above, so it does not turn with the droplet.
+        ctx.shadowColor = 'rgba(0, 0, 0, 0.6)';
+        ctx.shadowBlur = 0;
+        ctx.shadowOffsetX = 0;
+        ctx.shadowOffsetY = this.dpr;
+        // A hair below centre: digits sit on the baseline, not round the middle.
+        ctx.fillText(String(key), 0, dotR * 0.08);
+      }
 
       ctx.restore();
 

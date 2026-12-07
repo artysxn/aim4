@@ -27,6 +27,7 @@ import {
   uploadDemoComms
 } from '../api.js';
 import { decodeComms } from '../../../shared/comms/format.js';
+import { icon as dsIcon } from '../../ui/icons.js';
 import { findCountdowns } from '../../../shared/comms/countdown.js';
 import { anchorRoundFrom, buildTimeline, speakerLines, utterancesAtTick } from '../../../shared/comms/sync.js';
 
@@ -321,7 +322,7 @@ export function openCommsDialog({ host, controller, demoId, players, onDone }) {
     <div class="rv-comms-panel" role="dialog" aria-label="Voice comms">
       <div class="rv-comms-head">
         <span class="rv-comms-title">Voice comms</span>
-        <button type="button" class="rp-btn-icon" data-comms-close aria-label="Close">✕</button>
+        <button type="button" class="rp-btn-icon" data-comms-close aria-label="Close">${dsIcon('close', { size: 16 })}</button>
       </div>
       <div class="rv-comms-body" data-comms-body></div>
     </div>`;

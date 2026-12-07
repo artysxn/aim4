@@ -6,9 +6,12 @@
 
 import { RadarRenderer } from '../replays/viewer/radarRenderer.js';
 import { radarToWorld, worldToRadar } from '../replays/viewer/mapCalibration.js';
-import { MAPS, MAP_CODES } from '../replays/shared/roundId.js';
+import { MAPS, MAP_CODES, mapIcon } from '../replays/shared/roundId.js';
+import { mapMenuHtml, bindMapMenus } from '../ui/controls.js';
+import { icon as dsIcon } from '../ui/icons.js';
 import { fetchUtilityArchive, fetchUtilityIndex, saveUtilityArchive } from '../replays/api.js';
 import { drawUtilityMarker, utilityRadiusUnits } from '../replays/viewer/utilityMarkers.js';
+import { viewerHref } from '../replays/shared/viewerLink.js';
 
 const MERGE_UNITS = 75;
 const MAX_COMMENT = 100;
@@ -47,9 +50,7 @@ function dist2(a, b) {
  */
 function throwMomentHref(t) {
   if (!t?.round || !t?.tick) return '';
-  const q = new URLSearchParams({ round: t.round, tick: String(t.tick) });
-  if (t.player) q.set('focus', t.player);
-  return `/demos?${q}`;
+  return viewerHref({ file: t.round, tick: t.tick, focus: t.player || '' });
 }
 
 function cloneArchive(a) {
@@ -87,11 +88,11 @@ export function mountUtilityArchive({ host, teamId, escapeHtml, headerHtml, init
   host.innerHTML = `
     ${headerHtml('')}
     <div class="ua-shell">
-      <aside class="ua-tools" id="ua-tools"></aside>
+      <aside class="ua-tools sc-side" id="ua-tools"></aside>
       <div class="ua-stage">
         <canvas class="ua-canvas" id="ua-canvas"></canvas>
       </div>
-      <aside class="ua-detail" id="ua-detail"></aside>
+      <aside class="ua-detail sc-side" id="ua-detail"></aside>
     </div>`;
 
   const toolsEl = host.querySelector('#ua-tools');
@@ -152,17 +153,26 @@ export function mountUtilityArchive({ host, teamId, escapeHtml, headerHtml, init
   }
 
   function renderTools() {
-    const mapOpts = MAP_CODES.map(
-      (c) =>
-        `<option value="${c}"${c === map ? ' selected' : ''}>${escapeHtml(MAPS[c]?.name || c)}</option>`
-    ).join('');
+    const mapMenu = mapMenuHtml({
+      value: map || '',
+      maps: MAP_CODES.map((c) => ({ code: c, name: MAPS[c]?.name || c, logo: mapIcon(c) })),
+      placeholder: 'Map',
+    });
+    // How-to lives in the info button's tooltip, not as text in the panel.
+    const help =
+      'Drag a grenade onto the map, then click to add throw spots. In a stratbook note, <smoke><!abcd> copies the throw; add <URL=…> to also open a link.';
     toolsEl.innerHTML = `
-      <div class="db-block">
-        <select class="site-select" data-map>
-          <option value="">Map</option>${mapOpts}
-        </select>
+      <div class="rp-filters-head">
+        <h2 class="rp-filters-title">${dsIcon('team-utility-archive', { size: 18 })}<span>Utility</span></h2>
+        <span class="rp-filters-clear ua-help" title="${escapeHtml(help)}" aria-label="${escapeHtml(help)}" tabindex="0">${dsIcon(
+          'info',
+          { size: 16 }
+        )}</span>
       </div>
-      <div class="db-block">
+      <div class="rp-fbox">
+        ${mapMenu}
+      </div>
+      <div class="rp-fbox">
         <div class="db-nade-row">
           ${NADE_TOOLS.map(
             (n) =>
@@ -173,31 +183,34 @@ export function mountUtilityArchive({ host, teamId, escapeHtml, headerHtml, init
               </button>`
           ).join('')}
         </div>
-        <p class="sc-note">Drag a grenade onto the map, then click to add throw spots.</p>
       </div>
-      <div class="db-block">
-        <p class="sc-status${statusBad ? ' bad' : ''}" id="ua-status">${escapeHtml(status)}</p>
-      </div>
-      <p class="sc-note">In a stratbook note: &lt;smoke&gt;&lt;!abcd&gt; copies the throw. Add &lt;URL=…&gt; to also open a link.</p>
+      <p class="sc-status${statusBad ? ' bad' : ''}" id="ua-status">${escapeHtml(status)}</p>
     `;
   }
 
   function renderDetail() {
     const g = selected();
     if (!g) {
-      detailEl.innerHTML = `<div class="db-block">
-        <p class="sc-note">Select a grenade on the map, or drag one from the left to create.</p>
-      </div>`;
+      detailEl.innerHTML = `<div class="rp-filters-head">
+          <h2 class="rp-filters-title">${dsIcon('category', { size: 18 })}<span>Grenade</span></h2>
+        </div>
+        <div class="rp-fbox"><p class="tm-side-empty">None selected.</p></div>`;
       return;
     }
     const typeLabel = NADE_TOOLS.find((n) => n.type === g.type)?.label || g.type;
     const showActions = creating || dirty;
     detailEl.innerHTML = `
-      <div class="db-block">
-        <input class="site-input" data-name maxlength="80" value="${escapeHtml(g.name || '')}"
-          placeholder="Grenade name" aria-label="Grenade name" />
+      <div class="rp-filters-head">
+        <h2 class="rp-filters-title">${dsIcon('category', { size: 18 })}<span>${escapeHtml(typeLabel)}</span></h2>
+        <button type="button" class="rp-filters-clear" data-drop-nade>${dsIcon('delete', { size: 16 })}<span>Delete</span></button>
       </div>
-      <div class="db-block">
+      <div class="rp-fbox">
+        <div class="mb-control">${dsIcon('edit', { size: 18, cls: 'mb-icon' })}<input class="site-input" data-name maxlength="80" value="${escapeHtml(
+          g.name || ''
+        )}"
+          placeholder="Grenade name" aria-label="Grenade name" /></div>
+      </div>
+      <div class="ua-throws">
         ${
           g.throws.length
             ? `<ul class="ua-throw-list">${g.throws
@@ -227,13 +240,13 @@ export function mountUtilityArchive({ host, teamId, escapeHtml, headerHtml, init
                   <input class="site-input" data-comment="${i}" maxlength="${MAX_COMMENT}"
                     placeholder="Comment (max ${MAX_COMMENT})" value="${escapeHtml(t.comment || '')}" />
                 </div>
-                <button type="button" class="rp-btn-icon danger" data-drop-throw="${i}" title="Remove">×</button>
+                <button type="button" class="rp-btn-icon" data-drop-throw="${i}" title="Remove" aria-label="Remove">${dsIcon('close', { size: 16 })}</button>
               </li>`
                 )
                 .join('')}</ul>`
-            : `<p class="sc-note">${
+            : `<div class="rp-fbox"><p class="tm-side-empty">${
                 creating ? 'Click the map to add throw spots.' : 'No throw spots yet.'
-              }</p>`
+              }</p></div>`
         }
       </div>
       ${
@@ -246,15 +259,18 @@ export function mountUtilityArchive({ host, teamId, escapeHtml, headerHtml, init
             </div>`
           : ''
       }
-      <div class="db-block" style="margin-top:auto">
-        <button type="button" class="btn btn-sm danger" data-drop-nade>Delete grenade</button>
-      </div>
-      <p class="sc-note" style="display:none">${escapeHtml(typeLabel)}</p>
     `;
   }
 
   async function loadMap(code) {
     map = code || '';
+    if (map) {
+      try {
+        localStorage.setItem('aim4.utilityMap', map);
+      } catch {
+        /* ignore */
+      }
+    }
     archive = emptyArchive(map);
     selectedId = '';
     selectedThrowId = '';
@@ -686,6 +702,7 @@ export function mountUtilityArchive({ host, teamId, escapeHtml, headerHtml, init
   toolsEl.addEventListener('change', (e) => {
     if (e.target.closest('[data-map]')) loadMap(e.target.value);
   });
+  bindMapMenus(toolsEl);
 
   detailEl.addEventListener('input', (e) => {
     const g = selected();
@@ -812,7 +829,19 @@ export function mountUtilityArchive({ host, teamId, escapeHtml, headerHtml, init
   renderTools();
   renderDetail();
   paint();
-  if (initialFocus?.map || initialFocus?.throwId) void focusThrow(initialFocus);
+  // Open on a map: the last one used, else Dust2.
+  const openMap = () => {
+    if (map) return;
+    let code = '';
+    try {
+      code = localStorage.getItem('aim4.utilityMap') || '';
+    } catch {
+      /* ignore */
+    }
+    void loadMap(MAPS[code] ? code : MAPS.DD2 ? 'DD2' : MAP_CODES[0]);
+  };
+  if (initialFocus?.map || initialFocus?.throwId) void focusThrow(initialFocus).then(openMap);
+  else openMap();
 
   return {
     focusThrow,

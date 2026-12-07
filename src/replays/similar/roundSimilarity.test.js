@@ -16,6 +16,7 @@ import {
   buildQuery,
   buildRoundIndex,
   dominanceOf,
+  dominanceScore,
   sidesDominance,
   withoutTrades,
   econClass,
@@ -44,17 +45,33 @@ import {
   // A lost eco had nothing to give up: it must not read as a clean round (it read 98).
   const lostEco = sidesDominance([96, 97, 96, 99, 100]);
   assert.equal(lostEco.CT.dominance, 0, 'the side that lost reads 0, whatever it had to lose');
-  assert.equal(lostEco.T.dominance, 100, 'the side that won from there gave nothing up');
+  assert.equal(lostEco.T.drop, 0, 'the side that won from there gave nothing up');
+  assert.ok(lostEco.T.dominance >= 1, 'and a win reads above a loss');
   assert.equal(sidesDominance([50, 30, 40, 40, 0]).T.dominance, 0);
-  assert.equal(sidesDominance([50, 30, 40, 40, 0]).CT.dominance, 90, 'CT won and gave up 10');
+  assert.equal(sidesDominance([50, 30, 40, 40, 0]).CT.drop, 10, 'CT won and gave up 10');
 
   // A kill traded at once is a dip one row long, and it only showed when a row landed in it.
   assert.deepEqual(withoutTrades([88, 64, 89]), [88, 88, 89]);
   assert.deepEqual(withoutTrades([88, 64, 64, 89]), [88, 64, 64, 89], 'two rows down is a real time down a man');
   assert.deepEqual(withoutTrades([50, 40, 100]), [50, 50, 100]);
-  assert.equal(sidesDominance([88, 64, 89, 100]).T.dominance, 100, 'traded at once: no fall');
-  assert.equal(sidesDominance([88, 64, 64, 89, 100]).T.dominance, 76, 'held for two rows: a fall');
-  assert.equal(sidesDominance([88, 89, 64, 100]).T.dominance, 100, 'the last row before the result is no different');
+  assert.equal(sidesDominance([88, 64, 89, 100]).T.drop, 0, 'traded at once: no fall');
+  assert.equal(sidesDominance([88, 64, 64, 89, 100]).T.drop, 24, 'held for two rows: a fall');
+  assert.equal(sidesDominance([88, 89, 64, 100]).T.drop, 0, 'the last row before the result is no different');
+
+  // The shown score: a win's rank among all wins, on a bell curve.
+  assert.equal(dominanceScore(83), 50, 'the median win reads 50');
+  assert.ok(dominanceScore(95) < 70, 'giving up 5 points is good, not exceptional');
+  assert.equal(dominanceScore(100.99), 100, 'the cleanest perfect round tops out at 100');
+  assert.ok(dominanceScore(0) >= 1, 'any win reads above a loss');
+  let last = 0;
+  for (let raw = 0; raw <= 101; raw += 0.25) {
+    const v = dominanceScore(raw);
+    assert.ok(v >= last && v >= 1 && v <= 100, `monotone and in range at ${raw}`);
+    last = v;
+  }
+  // Fewer than 1 in 50 wins read 90+ (the library had 40% before the curve).
+  assert.ok(dominanceScore(100.9) < 90, 'a perfect round is not automatically a 90');
+  assert.ok(sidesDominance([88, 64, 89, 100]).T.dominance > sidesDominance([88, 64, 64, 89, 100]).T.dominance);
 }
 
 // ---- economy and guns -----------------------------------------------------------

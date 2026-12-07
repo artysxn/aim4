@@ -623,6 +623,9 @@ export const CAPABILITIES = Object.freeze({
   'team.strategy_creator_2d': {
     shape: LIMIT,
     label: '2D strategies per map',
+    // The 2D Strategy Creator is archived (2026-12-05): kept for stored plans,
+    // left out of the plan table.
+    archived: true,
     scope: 'per_map',
     values: teamOnly(0, 3, 9, UNLIMITED)
   },

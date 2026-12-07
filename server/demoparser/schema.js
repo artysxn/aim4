@@ -60,8 +60,8 @@ export const MOVEMENT_REVISION = 3;
  * @property {'T'|'CT'} winnerSide      side that won (from round_end + team_num)
  * @property {'T'|'CT'} team1Side       side roster team 1 played this round
  * @property {'T'|'CT'} team2Side       side roster team 2 played this round
- * @property {number} econ1             0-5 economy bucket, team 1
- * @property {number} econ2             0-5 economy bucket, team 2
+ * @property {number} econ1             0-6 economy bucket, team 1 (6 = hero)
+ * @property {number} econ2             0-6 economy bucket, team 2 (6 = hero)
  * @property {number} startTick         first tick of freezetime
  * @property {number} freezeEndTick     tick the round goes live
  * @property {number|null} plantTick    tick the bomb was planted

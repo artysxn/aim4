@@ -110,6 +110,7 @@ import { loadCoachSmokes } from '../coach/coachSmokes.js';
 import { demosForPlayer } from '../shared/rosterQuery.js';
 import { TickTrack } from '../tickStore.js';
 import { timingFor } from '../viewer/roundClock.js';
+import { viewerHref } from '../shared/viewerLink.js';
 
 /** A tool's answer is cut to this many characters before the model reads it. */
 export const MAX_RESULT_CHARS = 12000;
@@ -1092,7 +1093,7 @@ TOOLS.push(
         'Find rounds by anything, across the library or one team, in one call: buys, the enemy, who won, how cleanly, players alive, the first kill, the plant, how it ended, the kind of hit, positions and utility. Returns rounds by match and number with a line on what the side did; they are the "last_result" for save_playlist. ' +
         'The round is read for team, else side, else the winner: buy, result, dominance and gap are that one\'s. ' +
         'Dominance is how cleanly a side won: 100 gave up no win chance, 75 about one player lost, a lost round reads 0. gap counts players alive after every kill: never_below 0 never fewer than the other side (never 4v5), -1 never two fewer, reaches 2 two more at some point (5v3); a count undone within grace seconds (default 2: a trade) does not count. ' +
-        'Examples. HAVU\'s cleanest T wins on Dust2 against the top 20: {"team":"HAVU","map":"Dust2","side":"T","result":"won","dominance":{"min":90},"rank_opp":"20","sort":"dominance"}. CT anti-eco wins: {"map":"Anubis","side":"CT","result":"won","buy":"full","vs_buy":"low","count":10}. Full B executes with nobody mid: {"map":"Dust2","side":"T","hit":"execute","site":"B","where":[{"not":{"players_in":{"zone":"T Mid","who":"team","around":"entry","before":20,"after":10}}}]}.',
+        'Examples. HAVU\'s cleanest T wins on Dust2 against the top 20: {"team":"HAVU","map":"Dust2","side":"T","result":"won","dominance":{"min":75},"rank_opp":"20","sort":"dominance"}. CT anti-eco wins: {"map":"Anubis","side":"CT","result":"won","buy":"full","vs_buy":"low","count":10}. Full B executes with nobody mid: {"map":"Dust2","side":"T","hit":"execute","site":"B","where":[{"not":{"players_in":{"zone":"T Mid","who":"team","around":"entry","before":20,"after":10}}}]}.',
       parameters: {
         type: 'object',
         properties: {
@@ -3199,7 +3200,7 @@ async function runToolInner(name, args = {}, ctx = {}) {
           category,
           economy,
           description: String(args.description || '').trim().slice(0, 600),
-          link2d: origin ? `${origin}/demos?round=${encodeURIComponent(d.file)}` : '',
+          link2d: origin ? viewerHref({ file: d.file }, origin) : '',
           roleNotes,
           visibleAll: true
         });

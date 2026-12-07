@@ -111,26 +111,26 @@ export async function fetchAllAccountStats(userId) {
 
 /** Human-readable best-stat column for a mode row. */
 export function formatModeStat(scenario, row) {
-  if (row.rank == null) return '—';
+  if (row.rank == null) return '-';
   if (isScoreLeaderboardScenario(scenario)) {
-    return row.score != null ? `${Math.round(row.score).toLocaleString()} pts` : '—';
+    return row.score != null ? `${Math.round(row.score).toLocaleString()} pts` : '-';
   }
   if (isKillLeaderboardScenario(scenario)) {
     const kills = row.kills ?? row.score;
-    if (kills == null) return '—';
+    if (kills == null) return '-';
     const acc =
       row.accuracy != null ? ` · ${Math.round(row.accuracy * 100)}% acc` : '';
     return `${Math.round(kills).toLocaleString()} kills${acc}`;
   }
   if (isLowerScoreLeaderboardScenario(scenario)) {
-    return row.score != null ? `${Math.round(row.score)} ms` : '—';
+    return row.score != null ? `${Math.round(row.score)} ms` : '-';
   }
-  return row.score != null ? String(row.score) : '—';
+  return row.score != null ? String(row.score) : '-';
 }
 
 /** "1 / 10" rank label; em dash when not on the board. */
 export function formatRankLabel(rank, total) {
-  if (!total) return '—';
-  const pos = rank != null ? String(rank) : '—';
+  if (!total) return '-';
+  const pos = rank != null ? String(rank) : '-';
   return `${pos} / ${total}`;
 }

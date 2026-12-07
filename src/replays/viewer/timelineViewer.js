@@ -13,6 +13,7 @@ import {
   fetchDemo3d,
   fetchPlaylists,
   fetchRoundMeta,
+  fetchRoundPacks,
   fetchTeams,
   fetchZones,
   markTeamAutocoachDemo,
@@ -59,20 +60,6 @@ import { RADAR_SIZE, worldToRadar } from './mapCalibration.js';
 import helmetSvg from '../../icons/helmet.svg?url';
 import kevlarSvg from '../../icons/kevlar.svg?url';
 import nokevlarSvg from '../../icons/nokevlar.svg?url';
-import pencilIcon from '../../icons/demos_drawing.svg?raw';
-import eraseIcon from '../../icons/demos_erase.svg?raw';
-import commentsIcon from '../../icons/demos_comments.svg?raw';
-import bookmarkAddIcon from '../../icons/demos_bookmarks_add.svg?raw';
-import bookmarkAddedIcon from '../../icons/demos_bookmarks_added.svg?raw';
-import coachIcon from '../../icons/demos_coach.svg?raw';
-import chartIcon from '../../icons/demos_chart.svg?raw';
-import zonesIcon from '../../icons/demos_zones.svg?raw';
-import duelsIcon from '../../icons/demos_duels.svg?raw';
-import povIcon from '../../icons/demo_pov.svg?raw';
-import mechanicsIcon from '../../icons/demo_mechanics.svg?raw';
-import commsIcon from '../../icons/sideicons/sideicon_comms.svg?raw';
-import similarIcon from '../../icons/demos_similar.svg?raw';
-import gifIcon from '../../icons/photo_library_24dp_E3E3E3_FILL0_wght200_GRAD-25_opsz24.svg?raw';
 import { createGifCreator } from '../gif/gifCreator.js';
 import { grenadeWords } from '../gif/gifSetpos.js';
 import { makeUtilityPreviews, utilityWindows } from '../gif/utilityPreviews.js';
@@ -95,20 +82,19 @@ import { resolveSeats, saveStrategyFromRound, sidePlayers } from '../strategy/ad
 import { eyeReady, writeNotesWithEye } from '../eye/eyeStrategyNotes.js';
 import { enqueueEyeJob } from '../eye/eyeJobs.js';
 import { publicOrigin } from '../../site/publicOrigin.js';
+import { viewerHref, writeViewerLink } from '../shared/viewerLink.js';
 import { nadeMarkColor } from '../strategy/utilityImport.js';
 import { ROLE_SCAN_ROUNDS } from '../strategy/roundRoles.js';
 import { cs3dMap } from '../../../shared/cs3d/maps.js';
+import { buildFailureReport, copyText } from './view3dErrors.js';
 import { soleDemoId } from '../shared/roundId.js';
-import view2dIcon from '../../icons/demo_2d.svg?raw';
-import view3dIcon from '../../icons/demo_3d.svg?raw';
-import explore3dIcon from '../../icons/demo_3d_EXPLORE.svg?raw';
-import backIcon from '../../icons/icon_back.svg?raw';
-import menuIcon from '../../icons/icon_menu.svg?raw';
-import addTacticIcon from '../../icons/demo_addtactic.svg?raw';
-import settingsIcon from '../../icons/icon_settings.svg?raw';
-import swapIcon from '../../icons/timeline_swap.svg?raw';
-import skullIcon from '../../icons/death-skull.svg?raw';
 import headshotIcon from '../../icons/headshot.png';
+import { icon as dsIcon } from '../../ui/icons.js';
+import { createSettings3d, CAMERAS } from './settings3d.js';
+import { sharedSettings } from '../../core/SettingsManager.js';
+import { createViewerKeys, primeLayout, KEY_ACTIONS } from './viewerKeys.js';
+import { cutIndexAt, cutTotals, nextCut, playerSlotIn, roundCuts, stepCutRound } from '../shared/killCuts.js';
+import { cutsPickerHtml, cutsTeams } from './killCutsPicker.js';
 
 const SPEEDS = [0.25, 0.5, 1, 2, 4];
 /** Seconds the two transport skip buttons jump. */
@@ -143,20 +129,6 @@ const STRAT_CATEGORY_CT = [
   'Retake'
 ];
 
-/** The shipped SVGs are a fixed light grey; let CSS drive the colour instead. */
-const icon = (raw) => String(raw).replace(/fill="#[0-9a-fA-F]{3,8}"/g, 'fill="currentColor"');
-
-/**
- * A ring with a "10" in it. `back` draws the arrowhead on the left of the
- * ring (anticlockwise, rewind); otherwise it points right (forward).
- */
-const skipIconSvg = (back) =>
-  '<svg viewBox="0 -960 960 960" width="20" height="20" fill="currentColor" aria-hidden="true"><path d="' +
-  (back
-    ? 'M480-80q-75 0-140.5-28.5t-114-77q-48.5-48.5-77-114T120-440h80q0 117 81.5 198.5T480-160q117 0 198.5-81.5T760-440q0-117-81.5-198.5T480-720h-6l62 62-56 58-160-160 160-160 56 58-62 62h6q75 0 140.5 28.5t114 77q48.5 48.5 77 114T840-440q0 75-28.5 140.5t-77 114q-48.5 48.5-114 77T480-80Z'
-    : 'M480-80q-75 0-140.5-28.5t-114-77q-48.5-48.5-77-114T120-440q0-75 28.5-140.5t77-114q48.5-48.5 114-77T480-800h6l-62-62 56-58 160 160-160 160-56-58 62-62h-6q-117 0-198.5 81.5T200-440q0 117 81.5 198.5T480-160q117 0 198.5-81.5T760-440h80q0 75-28.5 140.5t-77 114q-48.5 48.5-114 77T480-80Z') +
-  'M422-304v-192h-48v-48h96v240h-48Zm128 0q-17 0-28.5-11.5T510-344v-168q0-17 11.5-28.5T550-552h76q17 0 28.5 11.5T666-512v168q0 17-11.5 28.5T626-304h-76Zm10-48h56v-152h-56v152Z"/></svg>';
-
 export function createTimelineViewer({
   store,
   rounds,
@@ -170,6 +142,11 @@ export function createTimelineViewer({
   coachReviewPlayerId = '',
   /** `{ tick, zoom, panX, panY }` from a shared moment link, or null. */
   startAt = null,
+  /**
+   * `{ who: { id, steamId, name }, kind: 'kills'|'deaths' }` from the skull
+   * button on a match row: open on that player's kills or deaths only.
+   */
+  startCuts = null,
   /** Closes the viewer. The back arrow lives in this view's own side panel. */
   onBack = null,
   /**
@@ -211,6 +188,29 @@ export function createTimelineViewer({
    */
   const similarAvailable = Boolean(desktopApp());
 
+  // Every key the viewer answers to, as the player has bound them (viewerKeys.js).
+  const vkeys = createViewerKeys(sharedSettings());
+  const SPECTATE_IDS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 0].map((n) => `spectate${n}`);
+  /** The F1 list: the bound keys, then the mouse. */
+  function keysLegendHtml() {
+    const row = (k, a) => `<span class="rv-keys-key">${escapeHtml(k)}</span><span class="rv-keys-action">${escapeHtml(a)}</span>`;
+    const rows = [];
+    for (const a of KEY_ACTIONS) {
+      if (a.group === 'roam' || a.group === 'spectate') continue;
+      rows.push(row(vkeys.hint(a.id), a.id === 'keys' ? 'Show / hide this list' : a.label));
+    }
+    const spec = SPECTATE_IDS.map((id) => vkeys.label(id));
+    const asDefault = SPECTATE_IDS.every((id) => !vkeys.changed(id));
+    rows.push(row(asDefault ? '1-5 6-0' : spec.join(' '), '3D spectate'));
+    rows.push(row('Scroll', 'Zoom'));
+    rows.push(row('Mouse3', 'Pan'));
+    rows.push(row('Mouse2', '2D draw'));
+    rows.push(row('Click', '3D next player'));
+    rows.push(row('Right click', '3D previous player'));
+    rows.push(row('Hold right', '3D free roam: look and move'));
+    return rows.join('');
+  }
+
   const el = document.createElement('div');
   el.className = 'rv-timeline';
   // The white source PNG is tinted with mask-image, so the kill feed can pick
@@ -219,10 +219,10 @@ export function createTimelineViewer({
   el.innerHTML = `
     <aside class="rv-side" id="rv-side">
       <div class="rv-side-head">
-        <button type="button" class="rv-back" id="rv-side-back" aria-label="Back">${icon(backIcon)}</button>
+        <button type="button" class="rv-back" id="rv-side-back" aria-label="Back">${dsIcon('arrow-back')}</button>
         <span class="rv-side-title">Viewer</span>
         <button type="button" class="rv-side-toggle" id="rv-side-toggle"
-          aria-label="Hide panel" title="Hide panel">${icon(menuIcon)}</button>
+          aria-label="Hide panel" title="Hide panel">${dsIcon('panel-close')}</button>
       </div>
       <div class="rv-side-body">
         <aside class="rv-charts" id="rv-charts" hidden>
@@ -253,7 +253,7 @@ export function createTimelineViewer({
         <aside class="rv-coach-pick" id="rv-coach-pick" hidden>
           <div class="rv-coach-pick-head">
             <span class="rv-coach-pick-title" id="rv-coach-pick-title">Coach which team?</span>
-            <button type="button" class="rp-btn-icon" id="rv-coach-pick-close" title="Cancel" aria-label="Cancel">✕</button>
+            <button type="button" class="rp-btn-icon" id="rv-coach-pick-close" title="Cancel" aria-label="Cancel">${dsIcon('close', { size: 16 })}</button>
           </div>
           <div id="rv-coach-pick-teams">
             <p class="rv-coach-pick-hint">Mistakes are noted for one side only.</p>
@@ -275,24 +275,24 @@ export function createTimelineViewer({
         <aside class="rv-note-dock" id="rv-note-panel" hidden>
           <div class="rv-note-head" id="rv-note-head-list" hidden>
             <span class="rv-note-stamp">Notes</span>
-            <button type="button" class="rp-btn-icon" id="rv-note-add" title="New note" aria-label="New note">+</button>
-            <button type="button" class="rp-btn-icon rv-note-close" id="rv-note-close-list" title="Close" aria-label="Close">✕</button>
+            <button type="button" class="rp-btn-icon" id="rv-note-add" title="New note" aria-label="New note">${dsIcon('add', { size: 16 })}</button>
+            <button type="button" class="rp-btn-icon rv-note-close" id="rv-note-close-list" title="Close" aria-label="Close">${dsIcon('close', { size: 16 })}</button>
           </div>
           <div class="rv-note-list" id="rv-note-list" hidden></div>
           <div class="rv-note-editor" id="rv-note-editor">
             <div class="rv-note-head">
-              <button type="button" class="rp-btn-icon" id="rv-note-prev" title="Previous note" aria-label="Previous note">‹</button>
+              <button type="button" class="rp-btn-icon" id="rv-note-prev" title="Previous note" aria-label="Previous note">${dsIcon('chevron-left', { size: 18 })}</button>
               <span class="rv-note-stamp" id="rv-note-stamp">00:00</span>
               <span class="rv-note-pos" id="rv-note-pos"></span>
               <span class="rv-note-marks" id="rv-note-marks" hidden>
                 <button type="button" class="rv-note-mark-btn ok" id="rv-note-mark-ok"
-                  title="Accept this note" aria-label="Accept this note">✓</button>
+                  title="Accept this note" aria-label="Accept this note">${dsIcon('check', { size: 16 })}</button>
                 <button type="button" class="rv-note-mark-btn x" id="rv-note-mark-x"
-                  title="Dismiss this note" aria-label="Dismiss this note">✗</button>
+                  title="Dismiss this note" aria-label="Dismiss this note">${dsIcon('close', { size: 16 })}</button>
               </span>
-              <button type="button" class="rp-btn-icon" id="rv-note-next" title="Next note" aria-label="Next note">›</button>
-              <button type="button" class="rp-btn-icon" id="rv-note-add-edit" title="New note" aria-label="New note">+</button>
-              <button type="button" class="rp-btn-icon rv-note-close" id="rv-note-close" title="Close" aria-label="Close">✕</button>
+              <button type="button" class="rp-btn-icon" id="rv-note-next" title="Next note" aria-label="Next note">${dsIcon('chevron-right', { size: 18 })}</button>
+              <button type="button" class="rp-btn-icon" id="rv-note-add-edit" title="New note" aria-label="New note">${dsIcon('add', { size: 16 })}</button>
+              <button type="button" class="rp-btn-icon rv-note-close" id="rv-note-close" title="Close" aria-label="Close">${dsIcon('close', { size: 16 })}</button>
             </div>
             <textarea id="rv-note-text" maxlength="${NOTE_MAX}" rows="6"
               placeholder="What happens here?"></textarea>
@@ -303,20 +303,21 @@ export function createTimelineViewer({
           </div>
         </aside>
         <div class="rv-popover" id="rv-playlist-panel" hidden>
-          <p class="rv-playlist-label" id="rv-playlist-label">Select playlist</p>
+          <div class="rv-pop-head">
+            <span class="rv-pop-ic" data-pop-ic="playlists">${dsIcon('bookmark-add', { size: 18 })}</span>
+            <span class="rv-pop-ic" data-pop-ic="strategy" hidden>${dsIcon('team-strategies', { size: 18 })}</span>
+            <span class="rv-pop-title" id="rv-playlist-label">Playlists</span>
+            <button type="button" class="rv-pop-act" id="rv-strat-back" hidden title="Back to playlists" aria-label="Back to playlists">${dsIcon('arrow-back', { size: 18 })}</button>
+          </div>
           <div class="rv-playlist-browse" id="rv-playlist-browse">
             <div class="rv-playlist-list" id="rv-playlist-list"></div>
             <div class="rv-popover-foot rv-playlist-foot">
-              <button type="button" class="rv-playlist-strategy" id="rv-playlist-strategy">
-                ${icon(addTacticIcon)}
-                <span>ADD STRATEGY</span>
-              </button>
               <div class="rv-playlist-newbox">
-                <input type="text" id="rv-playlist-new" class="site-input" maxlength="60" placeholder="New" aria-label="New playlist name" />
+                <input type="text" id="rv-playlist-new" class="rv-pop-input" maxlength="60" placeholder="New playlist" aria-label="New playlist name" />
                 <button type="button" class="rv-playlist-gear" id="rv-playlist-gear"
                   title="Who can see this playlist" aria-label="Who can see this playlist"
                   aria-expanded="false" aria-haspopup="true" aria-controls="rv-playlist-scope-menu">
-                  ${icon(settingsIcon)}
+                  ${dsIcon('settings')}
                 </button>
                 <div class="rv-playlist-scope-menu" id="rv-playlist-scope-menu" hidden role="listbox" aria-label="Playlist visibility">
                   <div class="rv-az-seg">
@@ -325,14 +326,18 @@ export function createTimelineViewer({
                   </div>
                 </div>
               </div>
-              <button type="button" class="btn primary rv-playlist-add" id="rv-playlist-add" title="Create playlist" aria-label="Create playlist">
-                <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M7 1h2v14H7zM1 7h14v2H1z"/></svg>
+              <button type="button" class="rv-pop-act rv-playlist-add" id="rv-playlist-add" title="Create playlist" aria-label="Create playlist">
+                ${dsIcon('add', { size: 18 })}
               </button>
             </div>
+            <button type="button" class="rv-pop-btn" id="rv-playlist-strategy">
+              ${dsIcon('team-strategies', { size: 18 })}
+              <span>Add strategy</span>
+            </button>
           </div>
           <div class="rv-strat-form" id="rv-strat-form" hidden>
             <div class="rv-strat-top">
-              <input type="text" id="rv-strat-name" class="site-input" maxlength="120" placeholder="Name" aria-label="Strategy name" />
+              <input type="text" id="rv-strat-name" class="rv-pop-input" maxlength="120" placeholder="Name" aria-label="Strategy name" />
               <div class="rp-seg rp-seg-side rv-strat-side" role="group" aria-label="Side">
                 <button type="button" class="rp-seg-btn active" data-strat-side="T" aria-pressed="true" aria-label="T" title="T">
                   <img src="/icons/icon_t.png" alt="" width="16" height="16" draggable="false" />
@@ -342,64 +347,76 @@ export function createTimelineViewer({
                 </button>
               </div>
             </div>
-            <select class="site-select" id="rv-strat-econ" aria-label="Economy type"></select>
-            <select class="site-select" id="rv-strat-call" aria-label="Call type"></select>
+            <label class="rv-pop-field">${dsIcon('buy', { size: 18 })}<select class="rv-pop-select" id="rv-strat-econ" aria-label="Economy type"></select></label>
+            <label class="rv-pop-field">${dsIcon('category', { size: 18 })}<select class="rv-pop-select" id="rv-strat-call" aria-label="Call type"></select></label>
             <div class="rv-strat-window">
               <div class="rv-strat-range" id="rv-strat-range"></div>
               <div class="rv-strat-range-read" id="rv-strat-range-read"></div>
             </div>
-            <label class="rv-strat-check" title="Write each grenade's setpos and setang into the notes instead of a link">
-              <input type="checkbox" id="rv-strat-setpos" />
-              <span>Setpos in notes</span>
+            <label class="rv-pop-opt" title="Write each grenade's setpos and setang into the notes instead of a link">
+              <input type="checkbox" id="rv-strat-setpos" />${dsIcon('team-positions', { size: 18 })}<span>Setpos in notes</span>
             </label>
-            <label class="rv-strat-check" title="Make a clip of each player's grenades and link it from their note">
-              <input type="checkbox" id="rv-strat-previews" />
-              <span>Utility previews</span>
+            <label class="rv-pop-opt" title="Make a clip of each player's grenades and link it from their note">
+              <input type="checkbox" id="rv-strat-previews" />${dsIcon('team-utility-archive', { size: 18 })}<span>Utility previews</span>
             </label>
             <div class="rv-strat-previews" id="rv-strat-preview-list" hidden></div>
-            <button type="button" class="rv-playlist-strategy rv-strat-confirm" id="rv-strat-confirm">
-              ${icon(addTacticIcon)}
-              <span>CONFIRM</span>
+            <button type="button" class="rv-pop-btn rv-strat-confirm" id="rv-strat-confirm">
+              ${dsIcon('team-strategies', { size: 18 })}
+              <span>Save strategy</span>
             </button>
           </div>
           <span class="rv-popover-msg" id="rv-playlist-msg"></span>
+        </div>
+        <div class="rv-popover rv-cuts-panel" id="rv-cuts-panel" hidden>
+          <div class="rv-pop-head">
+            <span class="rv-pop-ic">${dsIcon('player-cuts', { size: 18 })}</span>
+            <span class="rv-pop-title">Kills and deaths</span>
+          </div>
+          <div id="rv-cuts-pick"></div>
+          <div class="rv-popover-foot">
+            <span class="rv-popover-msg" id="rv-cuts-msg"></span>
+            <button type="button" class="rv-pop-btn is-inline" id="rv-cuts-clear" hidden>
+              ${dsIcon('close', { size: 16 })}<span>All rounds</span>
+            </button>
+          </div>
         </div>
         <div class="rv-popover rv-gif-panel" id="rv-gif-panel" hidden></div>
       </div>
       <div class="rv-tools" id="rv-tools">
         <button type="button" class="rv-tool" id="rv-zones"
-          title="Map positions: active / controlled / contested">${icon(zonesIcon)}</button>
+          title="Map positions: active / controlled / contested">${dsIcon('zone')}</button>
         <button type="button" class="rv-tool" id="rv-coach" title="Coach: mistake notes for one team" ${
           statsDemoId ? '' : 'hidden'
-        }>${icon(coachIcon)}</button>
-        <button type="button" class="rv-tool" id="rv-bookmark" title="Save to a playlist">${icon(bookmarkAddIcon)}</button>
-        <button type="button" class="rv-tool" id="rv-gif" title="Create visual note">${icon(gifIcon)}</button>
-        <button type="button" class="rv-tool" id="rv-note" title="Notes">${icon(commentsIcon)}</button>
+        }>${dsIcon('team-autocoach')}</button>
+        <button type="button" class="rv-tool" id="rv-bookmark" title="Save to a playlist">${dsIcon('bookmark-add')}</button>
+        <button type="button" class="rv-tool" id="rv-gif" title="Create visual note">${dsIcon('add-photo')}</button>
+        <button type="button" class="rv-tool" id="rv-note" title="Notes">${dsIcon('comment')}</button>
+        <button type="button" class="rv-tool" id="rv-cuts" title="One player's kills or deaths">${dsIcon('player-cuts')}</button>
         <!-- Always in the bar. It is one of the nine tools, and a tool that
              comes and goes leaves a hole where the user learned a button was;
              when 3D is not available for a demo it says so instead. -->
         <button type="button" class="rv-tool rv-tool-3d" id="rv-toggle3d" title="Switch to 3D"
-          ><span class="rv-3d-icon" id="rv-3d-icon">${icon(view3dIcon)}</span
+          ><span class="rv-3d-icon" id="rv-3d-icon">${dsIcon('3d')}</span
           ><span class="rv-3d-note" id="rv-3d-note" hidden></span></button>
         <!-- Starts inactive to match chartOn: the tiers that hold the chart
              outright switch it on below, and syncWinChart lights the button
              when they do. Hardcoding active here left every other tier with
              a lit button and no panel. -->
-        <button type="button" class="rv-tool" id="rv-chart" title="Win chance chart">${icon(chartIcon)}</button>
+        <button type="button" class="rv-tool" id="rv-chart" title="Win chance chart">${dsIcon('performance')}</button>
         <button type="button" class="rv-tool" id="rv-similar" title="Similar rounds" ${
           similarAvailable ? '' : 'hidden'
-        }>${icon(similarIcon)}</button>
+        }>${dsIcon('pattern-inspector')}</button>
         <button type="button" class="rv-tool" id="rv-duels"
-          title="Duel stats: xK beside fighters; hover a player or line for win %">${icon(duelsIcon)}</button>
+          title="Duel stats: xK beside fighters; hover a player or line for win %">${dsIcon('opening')}</button>
         <button type="button" class="rv-tool" id="rv-pov"
-          title="Team POV: one team's map control and only the enemies they can see">${icon(povIcon)}</button>
+          title="Team POV: one team's map control and only the enemies they can see">${dsIcon('eye')}</button>
         <button type="button" class="rv-tool" id="rv-comms" title="Voice comms" ${
           commsDemoId ? '' : 'hidden'
-        }>${icon(commsIcon)}</button>
+        }>${dsIcon('team-comms')}</button>
       </div>
     </aside>
     <button type="button" class="rv-side-show" id="rv-side-show"
-      aria-label="Show panel" title="Show panel" hidden>${icon(menuIcon)}</button>
+      aria-label="Show panel" title="Show panel" hidden>${dsIcon('panel-open')}</button>
     <div class="rv-main">
       <div class="rv-stage">
         <div class="rv-map">
@@ -439,7 +456,7 @@ export function createTimelineViewer({
               <span class="rv-spectating-name" id="rv-spectating-name"></span>
             </div>
             <div class="rv-tools rv-tools-draw" id="rv-draw-tools" hidden>
-              <button type="button" class="rv-tool" id="rv-erase" title="Eraser: drag over a line to remove it">${icon(eraseIcon)}</button>
+              <button type="button" class="rv-tool" id="rv-erase" title="Eraser: drag over a line to remove it">${dsIcon('erase')}</button>
               <span class="rv-tool-sep"></span>
               ${DRAW_COLORS.map(
                 (c) => `<button type="button" class="rv-swatch" data-color="${c.value}" title="${c.label}"
@@ -448,28 +465,43 @@ export function createTimelineViewer({
             </div>
             <div class="rv-transport">
               <div class="rv-transport-group">
-                <button type="button" class="rv-play" id="rv-play" aria-label="Play">
-                  <svg viewBox="0 -960 960 960" width="18" height="18"><path d="M320-200v-560l440 280-440 280Z"/></svg>
-                </button>
+                <button type="button" class="rv-tp rv-skip" id="rv-slow" data-hold-speed="0.25"
+                  aria-label="Hold for 0.25x" title="Hold for 0.25x ([)"><span class="rv-tp-ic">${dsIcon('fast-rewind')}</span><span class="rv-kbd" aria-hidden="true">[</span></button>
+                <button type="button" class="rv-tp rv-skip" id="rv-back"
+                  aria-label="Rewind ${SKIP_SECONDS} seconds" title="Rewind ${SKIP_SECONDS}s (O)"><span class="rv-tp-ic">${dsIcon('replay-10')}</span><span class="rv-kbd" aria-hidden="true">O</span></button>
+                <button type="button" class="rv-tp rv-play" id="rv-play" aria-label="Play" title="Play / pause (Space)"><span class="rv-tp-ic">${dsIcon('play', { size: 20 })}</span><span class="rv-kbd" aria-hidden="true">Space</span></button>
+                <button type="button" class="rv-tp rv-skip" id="rv-fwd"
+                  aria-label="Forward ${SKIP_SECONDS} seconds" title="Forward ${SKIP_SECONDS}s (P)"><span class="rv-tp-ic">${dsIcon('forward-10')}</span><span class="rv-kbd" aria-hidden="true">P</span></button>
+                <button type="button" class="rv-tp rv-skip" id="rv-fast" data-hold-speed="8"
+                  aria-label="Hold for 8x" title="Hold for 8x (])"><span class="rv-tp-ic">${dsIcon('fast-forward')}</span><span class="rv-kbd" aria-hidden="true">]</span></button>
+                <button type="button" class="rv-tp rv-speed" id="rv-speed" title="Speed (M)"><span class="rv-tp-ic">1X</span><span class="rv-kbd" aria-hidden="true">M</span></button>
               </div>
               <div class="rv-transport-group">
-                <button type="button" class="rv-skip" id="rv-back"
-                  aria-label="Rewind ${SKIP_SECONDS} seconds" title="Rewind ${SKIP_SECONDS}s">${skipIconSvg(true)}</button>
-                <button type="button" class="rv-skip" id="rv-fwd"
-                  aria-label="Forward ${SKIP_SECONDS} seconds" title="Forward ${SKIP_SECONDS}s">${skipIconSvg(false)}</button>
-              </div>
-              <div class="rv-transport-group">
-                <button type="button" class="rv-speed" id="rv-speed">1X</button>
-                <button type="button" class="rv-tool rv-draw-btn" id="rv-draw"
-                  title="Draw (right click always draws)">${icon(pencilIcon)}</button>
-                <button type="button" class="rv-tool rv-mech-btn" id="rv-mechanics" hidden
-                  title="Keypresses">${icon(mechanicsIcon)}</button>
+                <button type="button" class="rv-tp rv-tool rv-draw-btn" id="rv-draw"
+                  title="Draw (B)"><span class="rv-tp-ic">${dsIcon('paint')}</span><span class="rv-kbd" aria-hidden="true">B</span></button>
+                <button type="button" class="rv-tp rv-tool" id="rv-cam" data-only3d hidden data-icon="eye-fill"
+                  title="Camera: POV (Y)" aria-label="Camera: POV"><span class="rv-tp-ic">${dsIcon('eye-fill')}</span><span class="rv-kbd" aria-hidden="true">Y</span></button>
+                <button type="button" class="rv-tp rv-tool rv-mech-btn" id="rv-mechanics" data-only3d hidden
+                  title="Keypresses (H)"><span class="rv-tp-ic">${dsIcon('keyboard')}</span><span class="rv-kbd" aria-hidden="true">H</span></button>
+                <button type="button" class="rv-tp rv-tool rv-aim-btn" id="rv-aim" data-only3d hidden
+                  title="Aim analysis (I)"><span class="rv-tp-ic">${dsIcon('training')}</span><span class="rv-kbd" aria-hidden="true">I</span></button>
+                <button type="button" class="rv-tp rv-tool" id="rv-flat" data-only3d hidden
+                  title="Flat view (U)"><span class="rv-tp-ic">${dsIcon('public')}</span><span class="rv-kbd" aria-hidden="true">U</span></button>
+                <button type="button" class="rv-tp rv-tool" id="rv-xray" data-only3d hidden
+                  title="X-ray (X)"><span class="rv-tp-ic">${dsIcon('xray')}</span><span class="rv-kbd" aria-hidden="true">X</span></button>
+                <button type="button" class="rv-tp rv-tool" id="rv-immerse" data-only3d hidden
+                  title="Hide the sidebars (V)"><span class="rv-tp-ic">${dsIcon('zone-select')}</span><span class="rv-kbd" aria-hidden="true">V</span></button>
+                <div class="rv-volume" data-only3d hidden>
+                  <button type="button" class="rv-tp rv-tool rv-volume-btn" id="rv-volume-btn" aria-label="Sound"><span class="rv-tp-ic">${dsIcon('volume')}</span><span class="rv-kbd" aria-hidden="true">N</span></button>
+                  <input type="range" class="rv-volume-range" id="rv-volume-range" min="0" max="100" step="1" aria-label="3D volume" />
+                </div>
               </div>
             </div>
           </div>
+          <!-- The 3D view's settings: camera, resolution, crosshair, viewmodel (settings3d.js). -->
           <div class="rv-viewmode" id="rv-viewmode" hidden>
-            <button type="button" class="rv-tool rv-viewmode-btn" id="rv-explore"
-              title="Free look (right click in 3D)" hidden>${icon(explore3dIcon)}</button>
+            <button type="button" class="rv-tool rv-viewmode-btn" id="rv-settings3d" title="3D settings"
+              aria-label="3D settings" aria-expanded="false">${dsIcon('settings')}</button>
           </div>
         </div>
       </div>
@@ -488,37 +520,11 @@ export function createTimelineViewer({
     <div class="rv-scoreboard" id="rv-scoreboard" hidden>
       <div class="rv-scoreboard-head">
         <span id="rv-scoreboard-title">Match stats</span>
-        <button type="button" class="rp-btn-icon" id="rv-scoreboard-close" aria-label="Close">✕</button>
+        <button type="button" class="rp-btn-icon" id="rv-scoreboard-close" aria-label="Close">${dsIcon('close', { size: 16 })}</button>
       </div>
       <div class="rv-scoreboard-body" id="rv-scoreboard-body"></div>
     </div>
-    <button type="button" class="rv-keys" id="rv-keys" title="Click to hide" aria-label="Keyboard shortcuts. Click to hide">
-      <span class="rv-keys-key">Space</span><span class="rv-keys-action">Pause / Unpause</span>
-      <span class="rv-keys-key">F1</span><span class="rv-keys-action">Show / hide this list</span>
-      <span class="rv-keys-key">Hold Q</span><span class="rv-keys-action">3D radar overview</span>
-      <span class="rv-keys-key">Hover + Q</span><span class="rv-keys-action">2D visual note</span>
-      <span class="rv-keys-key">X</span><span class="rv-keys-action">3D X-ray</span>
-      <span class="rv-keys-key">N</span><span class="rv-keys-action">3D sound</span>
-      <span class="rv-keys-key">Hold Tab</span><span class="rv-keys-action">Match stats</span>
-      <span class="rv-keys-key">Hover + S</span><span class="rv-keys-action">Copy setpos</span>
-      <span class="rv-keys-key">Scroll</span><span class="rv-keys-action">2D zoom. 3D camera</span>
-      <span class="rv-keys-key">Shift+Scroll</span><span class="rv-keys-action">3D zoom</span>
-      <span class="rv-keys-key">1-5 6-0</span><span class="rv-keys-action">3D spectate</span>
-      <span class="rv-keys-key">Mouse3</span><span class="rv-keys-action">Pan</span>
-      <span class="rv-keys-key">Mouse2</span><span class="rv-keys-action">Draw</span>
-      <span class="rv-keys-key">E</span><span class="rv-keys-action">Erase drawing</span>
-      <span class="rv-keys-key">J</span><span class="rv-keys-action">Previous round</span>
-      <span class="rv-keys-key">K</span><span class="rv-keys-action">Next round</span>
-      <span class="rv-keys-key">Hold R</span><span class="rv-keys-action">3D rewind</span>
-      <span class="rv-keys-key">O</span><span class="rv-keys-action">Rewind 15s</span>
-      <span class="rv-keys-key">P</span><span class="rv-keys-action">Forward 15s</span>
-      <span class="rv-keys-key">M</span><span class="rv-keys-action">Toggle speed</span>
-      <span class="rv-keys-key">V</span><span class="rv-keys-action">View</span>
-      <span class="rv-keys-key">F</span><span class="rv-keys-action">3D POV / third</span>
-      <span class="rv-keys-key">G</span><span class="rv-keys-action">3D fly / walk</span>
-      <span class="rv-keys-key">T</span><span class="rv-keys-action">Camera shot</span>
-      <span class="rv-keys-key">Click</span><span class="rv-keys-action">3D next player</span>
-      <span class="rv-keys-key">Right click</span><span class="rv-keys-action">3D previous player</span>
+    <button type="button" class="rv-keys" id="rv-keys" title="Click to hide" aria-label="Keyboard shortcuts. Click to hide">${keysLegendHtml()}
     </button>`;
 
   const canvas = el.querySelector('#rv-canvas');
@@ -593,6 +599,11 @@ export function createTimelineViewer({
   const coachPickGo = el.querySelector('#rv-coach-pick-go');
   const bookmarkBtn = el.querySelector('#rv-bookmark');
   const playlistPanel = el.querySelector('#rv-playlist-panel');
+  const cutsBtn = el.querySelector('#rv-cuts');
+  const cutsPanel = el.querySelector('#rv-cuts-panel');
+  const cutsPickEl = el.querySelector('#rv-cuts-pick');
+  const cutsMsgEl = el.querySelector('#rv-cuts-msg');
+  const cutsClearBtn = el.querySelector('#rv-cuts-clear');
   const gifBtn = el.querySelector('#rv-gif');
   const gifPanel = el.querySelector('#rv-gif-panel');
   /** The GIF creator (gif/gifCreator.js), made once the viewer's own functions exist. */
@@ -690,6 +701,24 @@ export function createTimelineViewer({
   drawing.onChange = () => {
     if (!destroyed) draw();
   };
+  // The pencil over the 3D view marks the world: each point keeps the world
+  // point under the pointer (view3d.inkPoint) and is projected through the
+  // camera every frame, so the line stays on the wall it was drawn on through
+  // zoom, pan and camera moves. x/y are where it was last drawn, in units of
+  // the view's height, which is what the eraser and the stroke thinning read.
+  const ink3d = new DrawingLayer();
+  ink3d.onChange = () => {
+    if (!destroyed) paintInk3d();
+  };
+  /** The canvas the 3D ink is drawn on, made with the first line. */
+  let ink3dCanvas = null;
+  /** Pointer laying down (or rubbing out) 3D ink, or -1, and which it is doing. */
+  let ink3dPointer = -1;
+  let ink3dErasing = false;
+  /** The view the 3D ink was last projected for (view3d.inkKey). */
+  let ink3dKey = '';
+  /** The middle button dragging a zoomed POV around, or null. */
+  let pov3dPan = null;
   const metaCache = new Map();
   /** file -> resolved meta, so selectRound can tell resident rounds apart. */
   const metaReady = new Map();
@@ -714,6 +743,8 @@ export function createTimelineViewer({
   const playerRows = new Map();
   /** 3D spectate hotkey (1-9, 0) → demo slot. Rebuilt with the roster. */
   const specToSlot = new Map();
+  /** The other way round, for the numbers on the 3D view's radar droplets. */
+  const slotToSpec = new Map();
   const files = rounds.map((r) => r.file);
   // A list opened from a link or a playlist is already each round's full meta
   // (the opener fetched it to resolve the files); library rows are summaries
@@ -729,6 +760,31 @@ export function createTimelineViewer({
   let sequence = new RoundSequence(rounds.map(() => ({})));
   let activeIndex = -1;
   let activeMeta = null;
+  /**
+   * The skull button: one player's kills or deaths, as the parts of each round
+   * to play (shared/killCuts.js). `{ who, kind, byIndex, count, rounds }`, or
+   * null when every round plays whole.
+   */
+  let cuts = null;
+  /** What the picker is set to, before a player is picked. */
+  let cutsKind = 'kills';
+  /** Only the newest pick may land. */
+  let cutsAsk = 0;
+  /**
+   * Playing outside a cut skips to the next one. A drag that lands outside one
+   * says the user wants to look there, so it stops skipping until a cut or
+   * another round is reached (the same deal as freezeSkip).
+   */
+  let cutsSkip = true;
+  /** The last cut ran out and stopped play: play again starts from the first. */
+  let cutsEnded = false;
+  /** Round metas read for the cuts that the viewer has not loaded itself. */
+  const cutMetas = new Map();
+  /**
+   * The moment ("round:cut") whose start put the picked player in the 3D
+   * camera. Set once per moment, so a player picked by hand during it stays.
+   */
+  let cutsPovAt = '';
   let speedIndex = 2;
   let destroyed = false;
   /** Last rendered kill-feed signature (skip DOM work when unchanged). */
@@ -943,8 +999,20 @@ export function createTimelineViewer({
   const viewmodeEl = el.querySelector('#rv-viewmode');
   const toggle3dBtn = el.querySelector('#rv-toggle3d');
   const icon3dEl = el.querySelector('#rv-3d-icon');
-  const exploreBtn = el.querySelector('#rv-explore');
+  const settings3dBtn = el.querySelector('#rv-settings3d');
   const mechBtn = el.querySelector('#rv-mechanics');
+  // 3D only: the keypresses, the aim analysis, X-ray, the sidebars and the volume.
+  const only3dEls = [...el.querySelectorAll('[data-only3d]')];
+  const xrayBtn = el.querySelector('#rv-xray');
+  const flatBtn = el.querySelector('#rv-flat');
+  /** The camera button: the icon of the camera in use, and a press moves to the next (CAMERAS order). */
+  const camBtn = el.querySelector('#rv-cam');
+  const immerseBtn = el.querySelector('#rv-immerse');
+  /** The gear's menu (settings3d.js), made the first time it opens. */
+  let settings3d = null;
+  const volumeBtn = el.querySelector('#rv-volume-btn');
+  const volumeRange = el.querySelector('#rv-volume-range');
+  const aimBtn = el.querySelector('#rv-aim');
   /** Keypress overlay over the followed 3D player. Off until asked for. */
   let mechanicsOn = false;
   const note3dEl = el.querySelector('#rv-3d-note');
@@ -1028,7 +1096,7 @@ export function createTimelineViewer({
 
     if (ready) {
       // The icon shows where you would GO, not where you are.
-      icon3dEl.innerHTML = icon(mode3d ? view2dIcon : view3dIcon);
+      icon3dEl.innerHTML = dsIcon(mode3d ? '2d' : '3d');
       toggle3dBtn.title = mode3d
         ? 'Switch to 2D radar'
         : failed3d
@@ -1037,7 +1105,7 @@ export function createTimelineViewer({
       note3dEl.hidden = !failed3d;
       if (failed3d) note3dEl.textContent = '3D failed, retry';
     } else {
-      icon3dEl.innerHTML = icon(view3dIcon);
+      icon3dEl.innerHTML = dsIcon('3d');
       note3dEl.hidden = false;
       if (busy) {
         toggle3dBtn.title = 'Preparing this demo for 3D';
@@ -1069,17 +1137,11 @@ export function createTimelineViewer({
     }
 
     viewmodeEl.hidden = !mode3d;
-    exploreBtn.hidden = !mode3d;
-    if (mechBtn) {
-      mechBtn.hidden = !mode3d;
-      mechBtn.classList.toggle('active', mode3d && mechanicsOn);
-    }
-    exploreBtn.classList.toggle('is-on', mode3d && view3d?.isFree);
-    exploreBtn.title = view3d?.isFree
-      ? view3d.mode === 'walk'
-        ? 'Walk. G to fly'
-        : 'Fly. G to walk'
-      : 'Free roam (G)';
+    if (!mode3d) setSettings3dOpen(false);
+    mechBtn?.classList.toggle('active', mode3d && mechanicsOn);
+    syncSoundAim();
+    settings3d?.sync();
+    paintInk3d();
     if (mode3d) set3dRadarFit(true);
     else set3dRadarFit(false);
     mapEl.classList.toggle('is-3d', mode3d);
@@ -1090,6 +1152,27 @@ export function createTimelineViewer({
     syncSpectating();
     syncPovHighlight();
     syncPovBtn();
+    syncCamBtn();
+  }
+
+  function syncCamBtn() {
+    const cur = view3d?.mode || 'pov';
+    const [, label, icon] = CAMERAS.find(([m]) => m === cur) || CAMERAS[0];
+    if (camBtn.dataset.icon !== icon) {
+      camBtn.dataset.icon = icon;
+      camBtn.querySelector('.rv-tp-ic').innerHTML = dsIcon(icon);
+    }
+    camBtn.title = `Camera: ${label} (${vkeys.label('camera')})`;
+    camBtn.setAttribute('aria-label', `Camera: ${label}`);
+  }
+
+  /** POV, Third, Fly, Walk and round again: the camera button and Y. */
+  function cycleCamera() {
+    if (!mode3d || !view3d) return;
+    const i = CAMERAS.findIndex(([m]) => m === view3d.mode);
+    view3d.setMode(CAMERAS[(i + 1) % CAMERAS.length][0]);
+    sync3dButtons();
+    syncPovHighlight();
   }
 
   /**
@@ -1113,8 +1196,42 @@ export function createTimelineViewer({
     dead?.dispose();
   }
 
-  /** The scene cannot go on: back to the radar, and the button says why. */
-  function leave3d(reason = '') {
+  let rebuild3dTimer = 0;
+  let rebuilding3d = false;
+  /**
+   * Antialiasing or texture quality changed (the gear's Video page): both are
+   * set when the scene is built, so it is built again, on the same camera and
+   * the same player. Out of 3D the old scene is just dropped; the next one is
+   * built with the new values.
+   */
+  async function rebuild3dIfStale() {
+    if (destroyed || !view3d || rebuilding3d || booting3d || gifCapturing) return;
+    if (!view3d.needsRebuild) return;
+    if (!mode3d) {
+      discardView3d();
+      return;
+    }
+    rebuilding3d = true;
+    const camMode = view3d.mode;
+    const slot = view3d.povSlot;
+    try {
+      discardView3d();
+      mode3d = false;
+      await setMode3d(true);
+      if (destroyed || !view3d || !mode3d) return;
+      if (slot >= 0) view3d.spectateSlot(slot);
+      if (camMode && camMode !== view3d.mode) view3d.setMode(camMode);
+      sync3dButtons();
+      syncPovHighlight();
+    } finally {
+      rebuilding3d = false;
+    }
+    // Changed again while it was building: once more, for that.
+    if (!destroyed && view3d?.needsRebuild) void rebuild3dIfStale();
+  }
+
+  /** The scene cannot go on: back to the radar, and the button and a panel say why. */
+  function leave3d(reason = '', report = null) {
     mode3d = false;
     immerse3d = false;
     failed3d = reason;
@@ -1122,6 +1239,68 @@ export function createTimelineViewer({
     sync3dButtons();
     gifCreator?.viewChanged();
     if (!destroyed) draw();
+    if (report && !destroyed) showError3d(report);
+  }
+
+  /** Demo, map and round, for a 3D failure report. */
+  function where3d(slug = view3dSlug || map3dSlug) {
+    const r = rounds[activeIndex];
+    return [
+      ['Map', cs3dMap(slug || '')?.name || slug || r?.map || ''],
+      ['Round', r?.round != null ? String(r.round) : ''],
+      ['Demo', statsDemoId || ''],
+      ['Round file', files[activeIndex] || '']
+    ];
+  }
+
+  // ---- 3D failure panel ------------------------------------------------------
+  //
+  // Over the radar after the 3D view gives up: the step it was on, the error in
+  // its own words, the likely cause, requests that failed and the GPU, with a
+  // retry and the whole report to copy (view3dErrors.js).
+  let error3dEl = null;
+  let error3dReport = null;
+
+  function showError3d(report) {
+    error3dReport = report;
+    if (!error3dEl) {
+      error3dEl = document.createElement('div');
+      error3dEl.className = 'rv-3d-error';
+      error3dEl.setAttribute('role', 'alert');
+      error3dEl.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (e.target.closest('[data-err3d-close]')) hideError3d();
+        else if (e.target.closest('[data-err3d-retry]')) {
+          hideError3d();
+          void setMode3d(true);
+        } else if (e.target.closest('[data-err3d-copy]')) {
+          const btn = e.target.closest('[data-err3d-copy]');
+          void copyText(error3dReport?.text || '').then((ok) => {
+            btn.textContent = ok ? 'Copied' : 'Copy failed';
+          });
+        }
+      });
+      // Clicks and keys in the panel stay out of the radar under it.
+      error3dEl.addEventListener('pointerdown', (e) => e.stopPropagation());
+      mapEl.appendChild(error3dEl);
+    }
+    error3dEl.innerHTML = `
+      <div class="rv-3d-error-head">
+        <span class="rv-3d-error-title">${escapeHtml(report.title)}</span>
+        <button type="button" class="rv-3d-error-close" data-err3d-close title="Close" aria-label="Close">${dsIcon('close', { size: 18 })}</button>
+      </div>
+      <dl class="rv-3d-error-rows">${report.rows
+        .map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd>`)
+        .join('')}</dl>
+      <div class="rv-3d-error-actions">
+        <button type="button" class="rv-3d-error-btn is-main" data-err3d-retry>${dsIcon('refresh', { size: 18 })}<span>Try again</span></button>
+        <button type="button" class="rv-3d-error-btn" data-err3d-copy>Copy details</button>
+      </div>`;
+    error3dEl.hidden = false;
+  }
+
+  function hideError3d() {
+    if (error3dEl) error3dEl.hidden = true;
   }
 
   async function build3d(slug) {
@@ -1129,44 +1308,65 @@ export function createTimelineViewer({
     // most sessions never leave the radar.
     toggle3dBtn.classList.add('is-loading');
     try {
-      const { createView3d } = await import('./view3d.js');
-      if (destroyed || !mode3d) return;
-      const created = createView3d({
-        slug,
-        sampleSlot: (slot, atTick, out) => {
-          const tr = store.track(files[activeIndex]);
-          if (!tr) return null;
-          return tr.sample(slot, atTick, out || {});
-        },
-        tickRange: () => {
-          const tr = store.track(files[activeIndex]);
-          if (!tr) return null;
-          return { first: tr.firstTick, last: tr.lastTick, stride: tr.stride };
-        },
-        onModeChange: () => {
-          sync3dButtons();
-          syncPovHighlight();
-        },
-        onFailed: (reason) => {
-          if (view3d === created) leave3d(reason);
-        }
-      });
-      view3d = created;
-      view3dSlug = slug;
-      const starting = created.start(mapEl);
-      created.setKeypresses(mechanicsOn);
-      created.show();
-      sync3dButtons();
-      // Paused, nothing else would hand it the moment on screen before it lifts its
-      // boot screen, and it draws the players once behind that to get them compiled.
-      draw();
-      await starting;
-      // Only if it is still the view in use: it may have been replaced or closed
-      // while it loaded, and that one's failure is nobody's business now.
-      if (created.failed && view3d === created) leave3d(created.failed);
+      await buildView3d(slug);
+    } catch (err) {
+      // Anything the view itself did not catch: the code would not load, or
+      // the view could not be made. Same panel, without a boot trace.
+      console.error('view3d: could not start', err);
+      if (!destroyed && mode3d) {
+        leave3d(String(err?.message || err), buildFailureReport({ title: '3D could not load', error: err, trace: null, where: where3d(slug) }));
+      }
     } finally {
       toggle3dBtn.classList.remove('is-loading');
     }
+  }
+
+  async function buildView3d(slug) {
+    const { createView3d } = await import('./view3d.js');
+    if (destroyed || !mode3d) return;
+    const created = createView3d({
+      slug,
+      sampleSlot: (slot, atTick, out) => {
+        const tr = store.track(files[activeIndex]);
+        if (!tr) return null;
+        return tr.sample(slot, atTick, out || {});
+      },
+      tickRange: () => {
+        const tr = store.track(files[activeIndex]);
+        if (!tr) return null;
+        return { first: tr.firstTick, last: tr.lastTick, stride: tr.stride };
+      },
+      onModeChange: () => {
+        sync3dButtons();
+        syncPovHighlight();
+      },
+      onSettingsChange: () => {
+        syncSoundAim();
+        // After the store's listeners have all run: a rebuild drops this view.
+        clearTimeout(rebuild3dTimer);
+        rebuild3dTimer = setTimeout(rebuild3dIfStale, 0);
+      },
+      // The camera moved: the 3D ink goes with the world.
+      onFrame: () => {
+        if (view3d === created && ink3d.hasAny()) paintInk3d(true);
+      },
+      onFailed: (reason) => {
+        if (view3d === created) leave3d(reason, created.failureReport(where3d(slug)));
+      }
+    });
+    view3d = created;
+    view3dSlug = slug;
+    const starting = created.start(mapEl);
+    created.setKeypresses(mechanicsOn);
+    created.show();
+    sync3dButtons();
+    // Paused, nothing else would hand it the moment on screen before it lifts its
+    // boot screen, and it draws the players once behind that to get them compiled.
+    draw();
+    await starting;
+    // Only if it is still the view in use: it may have been replaced or closed
+    // while it loaded, and that one's failure is nobody's business now.
+    if (created.failed && view3d === created) leave3d(created.failed, created.failureReport(where3d(slug)));
   }
 
   async function setMode3d(on) {
@@ -1179,6 +1379,7 @@ export function createTimelineViewer({
     mode3d = on;
     if (on) {
       failed3d = '';
+      hideError3d();
       if (view3d && view3dSlug !== slug) discardView3d();
       if (view3d) {
         view3d.show();
@@ -1228,10 +1429,60 @@ export function createTimelineViewer({
     }
     if (avail3d?.upgradeable || avail3d?.job?.state === 'failed') probe3d('POST');
   });
-  exploreBtn.addEventListener('click', (e) => {
+  function setSettings3dOpen(on) {
+    on = Boolean(on) && mode3d;
+    if (on && !settings3d) {
+      settings3d = createSettings3d({
+        root: viewmodeEl,
+        settings: sharedSettings(),
+        getCamera: () => view3d?.mode || 'pov',
+        setCamera: (next) => {
+          if (!view3d) return;
+          view3d.setMode(next);
+          sync3dButtons();
+          syncPovHighlight();
+        },
+        getAim: () => view3d?.aimAnalysis === true,
+        toggleAim: () => toggleAim(),
+        icon: dsIcon,
+        keys: vkeys
+      });
+    }
+    settings3d?.setOpen(on);
+    settings3dBtn.classList.toggle('is-open', on);
+    settings3dBtn.setAttribute('aria-expanded', String(on));
+  }
+  settings3dBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    setSettings3dOpen(!settings3d?.open);
+  });
+  function onSettings3dOutside(e) {
+    if (!settings3d?.open) return;
+    if (viewmodeEl.contains(e.target)) return;
+    setSettings3dOpen(false);
+  }
+  document.addEventListener('pointerdown', onSettings3dOutside, true);
+  xrayBtn.addEventListener('click', (e) => {
     e.stopPropagation();
     if (!mode3d || !view3d) return;
-    view3d.toggleFree();
+    view3d.toggleXray();
+    syncSoundAim();
+  });
+  camBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    cycleCamera();
+    camBtn.blur();
+  });
+  flatBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (!mode3d || !view3d) return;
+    view3d.toggleFlat();
+    syncSoundAim();
+  });
+  immerseBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (!mode3d) return;
+    immerse3d = !immerse3d;
     sync3dButtons();
   });
   mechBtn?.addEventListener('click', async (e) => {
@@ -1256,6 +1507,81 @@ export function createTimelineViewer({
     mechanicsOn = !mechanicsOn;
     view3d?.setKeypresses?.(mechanicsOn);
     sync3dButtons();
+  });
+
+  /** The volume and aim controls as the 3D view's settings stand. */
+  function syncSoundAim() {
+    for (const n of only3dEls) n.hidden = !mode3d;
+    if (!mode3d || !view3d) return;
+    const on = view3d.sound;
+    const vol = view3d.volume;
+    const name = !on || vol <= 0 ? 'volume-off' : vol < 50 ? 'volume-down' : 'volume';
+    if (volumeBtn.dataset.icon !== name) {
+      volumeBtn.dataset.icon = name;
+      volumeBtn.querySelector('.rv-tp-ic').innerHTML = dsIcon(name);
+    }
+    const xrayOn = view3d.xray;
+    const xrayIcon = xrayOn ? 'xray-on' : 'xray';
+    xrayBtn.classList.toggle('active', xrayOn);
+    if (xrayBtn.dataset.icon !== xrayIcon) {
+      xrayBtn.dataset.icon = xrayIcon;
+      xrayBtn.querySelector('.rv-tp-ic').innerHTML = dsIcon(xrayIcon);
+    }
+    flatBtn.classList.toggle('active', view3d.flatWanted === true);
+    volumeBtn.title = `${on ? 'Mute' : 'Unmute'} (${vkeys.label('sound')})`;
+    // Not while it is being dragged: the drag owns the value.
+    if (document.activeElement !== volumeRange) volumeRange.value = String(vol);
+    volumeRange.style.setProperty('--fill', `${on ? vol : 0}%`);
+    const aim = view3d.aimAnalysis;
+    aimBtn.classList.toggle('active', aim);
+    // Its options are in the gear's menu (settings3d.js).
+    settings3d?.sync();
+  }
+
+  /** The trainer's analysis is a paid feature there (aim.advanced_analytics), and so it is here. */
+  async function aimAllowed() {
+    const ents = getEntitlements();
+    await ents?.ready?.();
+    if (destroyed) return false;
+    if (ents && !ents.can(CAP.AIM_ADVANCED_ANALYTICS)) {
+      showUpgradeDialog(
+        {
+          error: 'upgrade_required',
+          message: 'Aim analysis is part of every subscription.',
+          requiredTier: ents.requiredPlan(CAP.AIM_ADVANCED_ANALYTICS)
+        },
+        { host: el }
+      );
+      return false;
+    }
+    return true;
+  }
+
+  async function toggleAim() {
+    if (!mode3d || !view3d) return;
+    const next = !view3d.aimAnalysis;
+    if (next && !(await aimAllowed())) return;
+    if (!mode3d || !view3d) return;
+    view3d.setAimAnalysis(next);
+    syncSoundAim();
+  }
+
+  volumeBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (!mode3d || !view3d) return;
+    view3d.toggleSound();
+    syncSoundAim();
+  });
+  volumeRange.addEventListener('input', () => {
+    if (!mode3d || !view3d) return;
+    view3d.setVolume(Number(volumeRange.value));
+    syncSoundAim();
+  });
+  // Arrow keys belong to the timeline, not to a slider that kept the focus after a drag.
+  volumeRange.addEventListener('change', () => volumeRange.blur());
+  aimBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    toggleAim();
   });
 
   const playback = new Playback((pos) => onPosition(pos));
@@ -1318,12 +1644,40 @@ export function createTimelineViewer({
     return sequence.offsetOf(index) + freezeSecs;
   }
 
+  /** Global timeline seconds of a tick in one round, kept inside that round. */
+  function cutSeconds(index, tick) {
+    const item = sequence.at(index);
+    if (!item) return sequence.offsetOf(index);
+    const local = (tick - item.timing.startTick) / (item.timing.tickRate || 64);
+    return sequence.offsetOf(index) + Math.max(0, Math.min(roundLocalMax(item), local));
+  }
+
+  /** Where entering a round lands: its first cut while a player is picked, else the end of the buy. */
+  function entryOffsetOf(index) {
+    const first = cuts?.byIndex[index]?.[0];
+    return first ? cutSeconds(index, first.start) : liveOffsetOf(index);
+  }
+
   async function buildSequence() {
     // Boot from the demo summary only — no N-round meta waterfall.
     sequence = new RoundSequence(rounds.map((r) => fallbackMeta(r)));
     playback.setDuration(sequence.duration);
     renderRoundStrip();
-    await selectRound(0, { seek: true });
+    // Opened from a match row's skull: start on the picked player's first kill or death.
+    if (startCuts?.who) {
+      cutsKind = startCuts.kind === 'deaths' ? 'deaths' : 'kills';
+      openCutsPanel();
+      await applyCuts({ who: startCuts.who, kind: cutsKind }, { jump: false });
+      if (destroyed) return;
+      const first = cuts ? nextCut(cuts.byIndex, -1, -Infinity) : null;
+      if (first) {
+        await selectRound(first.index, { seek: true });
+        return;
+      }
+    }
+    // A whole-match link names the round to start on; everything else starts at the first.
+    const startIndex = startAt?.file ? Math.max(0, files.indexOf(startAt.file)) : 0;
+    await selectRound(startIndex, { seek: true });
   }
 
   function fallbackMeta(round) {
@@ -1345,7 +1699,8 @@ export function createTimelineViewer({
   function renderRoundStrip() {
     // A demo whose pistol round was missing from the file starts at round 2;
     // an inert chip says so, so the gap reads as a fact and not a bug.
-    const missingLead = rounds[0]?.pistolMissingBefore
+    // With a player's kills or deaths picked, only the rounds that have one are on the strip.
+    const missingLead = rounds[0]?.pistolMissingBefore && !cuts
       ? `<button type="button" class="rv-round is-missing" disabled title="${escapeHtml(
           'Round 1 was missing from this demo file'
         )}">01</button>`
@@ -1360,11 +1715,16 @@ export function createTimelineViewer({
         // last round of the previous half.
         const swap =
           i > 0 && gapAfterRound(rounds[i - 1].round) > 1
-            ? `<span class="rv-round-swap" aria-hidden="true">${swapIcon}</span>`
+            ? `<span class="rv-round-swap" aria-hidden="true">${dsIcon('side', { size: 12 })}</span>`
             : '';
         const coachHint = noted ? ' · coach notes' : '';
-        return `<button type="button" class="rv-round ${sideClass}${coachClass}" data-index="${i}" title="${escapeHtml(
-          `Round ${r.round} · ${side} win · ${economyLabel(r.econ1)} vs ${economyLabel(r.econ2)}${coachHint}`
+        const cutList = cuts?.byIndex[i];
+        const cutCount = cutList ? cutList.reduce((n, c) => n + c.ticks.length, 0) : 0;
+        const cutHint = cutCount ? ` · ${cutCount} ${cutCount === 1 ? cuts.kind.replace(/s$/, '') : cuts.kind}` : '';
+        return `<button type="button" class="rv-round ${sideClass}${coachClass}" data-index="${i}"${
+          cuts && !cutCount ? ' hidden' : ''
+        } title="${escapeHtml(
+          `Round ${r.round} · ${side} win · ${economyLabel(r.econ1)} vs ${economyLabel(r.econ2)}${coachHint}${cutHint}`
         )}">${swap}${String(r.round).padStart(2, '0')}</button>`;
       })
       .join('');
@@ -1485,6 +1845,13 @@ export function createTimelineViewer({
         );
       }
     }
+    // The parts of the round a picked player's kills or deaths play.
+    for (const c of cuts?.byIndex[activeIndex] || []) {
+      const from = at(c.start);
+      phaseParts.push(
+        `<span class="rv-scrub-phase cut" style="left:${from * 100}%;width:${(at(c.end) - from) * 100}%"></span>`
+      );
+    }
     phasesEl.innerHTML = phaseParts.join('');
 
     /** An equipment icon in one colour: the files are white, so the icon is a mask over the colour. */
@@ -1513,7 +1880,7 @@ export function createTimelineViewer({
       const side = sideOfPlayer(k.victim);
       if (side !== 'T' && side !== 'CT') continue;
       parts.push(
-        `<span class="rv-mark kill" style="left:${at(k.tick) * 100}%;color:${SIDE_COLORS[side].base}" title="Kill">${skullIcon}</span>`
+        `<span class="rv-mark kill" style="left:${at(k.tick) * 100}%;color:${SIDE_COLORS[side].base}" title="Kill">${dsIcon('lost', { size: 13 })}</span>`
       );
     }
     const noteList = roundNotes.length ? roundNotes : notesFromMeta(activeMeta);
@@ -1588,6 +1955,11 @@ export function createTimelineViewer({
   const endScrub = () => {
     scrubbing = false;
     scrubRoundIndex = -1;
+    view3d?.setScrubbing?.(false);
+    if (cuts) {
+      const loc = sequence.locate(playback.position);
+      if (!nextCut(cuts.byIndex, loc.index, loc.tick)?.inside) cutsSkip = false;
+    }
     if (scrubResume) {
       scrubResume = false;
       playback.play();
@@ -1596,6 +1968,8 @@ export function createTimelineViewer({
   scrubEl.addEventListener('pointerdown', (e) => {
     scrubbing = true;
     scrubRoundIndex = activeIndex;
+    // The 3D view's sounds drop to 10% for the drag (view3d setScrubbing).
+    view3d?.setScrubbing?.(true);
     // The transport is held for the drag. Without this the wall clock keeps
     // pushing the position forward between pointer moves, and a backwards drag
     // is a tug of war against it that the pointer loses.
@@ -1621,7 +1995,8 @@ export function createTimelineViewer({
     const loc = sequence.locate(playback.position);
     if (loc.index !== from) return;
     if (loc.local < roundLocalMax(item) - 1e-6) return;
-    if (from + 1 < files.length) selectRound(from + 1, { seek: true });
+    const next = cuts ? stepCutRound(cuts.byIndex, from, 1) : from + 1;
+    if (next >= 0 && next < files.length) selectRound(next, { seek: true });
   });
   scrubEl.addEventListener('pointercancel', endScrub);
 
@@ -1691,8 +2066,10 @@ export function createTimelineViewer({
     // A new round arms the buy skip again — it is only ever disarmed for the
     // round the user dragged into.
     freezeSkip = true;
+    cutsSkip = true;
     countRoundView(file);
     drawing.setRound(file);
+    ink3d.setRound(file);
     onRound?.(rounds[index]);
     syncBookmark();
     renderer._prevHealth?.fill?.(-1);
@@ -1733,9 +2110,9 @@ export function createTimelineViewer({
     loadNotesFromMeta(true);
     renderActiveMarks();
     if (!boardEl.hidden) renderScoreboard();
-    if (resident && !coachOn) autoOpenNotesIfPresent();
+    if (resident && !coachOn && cutsPanel.hidden) autoOpenNotesIfPresent();
 
-    if (seek) playback.seek(liveOffsetOf(index), { emit: false });
+    if (seek) playback.seek(entryOffsetOf(index), { emit: false });
     syncLoading();
     clearPlayerStates();
     if (chartOn) {
@@ -1780,7 +2157,8 @@ export function createTimelineViewer({
         renderScoreboards();
         loadNotesFromMeta(true);
         renderActiveMarks();
-        if (!coachOn) autoOpenNotesIfPresent();
+        if (!coachOn && cutsPanel.hidden) autoOpenNotesIfPresent();
+        if (!cutsPanel.hidden) renderCutsPanel();
       }
     }
     // The GIF range and its cameras belong to the round they were set on.
@@ -2174,7 +2552,13 @@ export function createTimelineViewer({
   }
 
   function syncPovBtn() {
+    if (immerseBtn) {
+      immerseBtn.classList.toggle('active', mode3d && immerse3d);
+      immerseBtn.title = immerse3d ? 'Show the sidebars (V)' : 'Hide the sidebars (V)';
+    }
     if (!povBtn) return;
+    // In 3D the sidebars switch sits in the transport (V); this one is 2D's team POV.
+    povBtn.hidden = mode3d;
     const side = povSideNow();
     povBtn.classList.toggle('active', mode3d ? immerse3d : Boolean(povTeam));
     povBtn.classList.toggle('pov-t', !mode3d && side === 'T');
@@ -2243,6 +2627,7 @@ export function createTimelineViewer({
     let rightTeam;
     if (s1 === 'CT' && s2 === 'T') {
       specToSlot.clear();
+      slotToSpec.clear();
       team1El.innerHTML = teamHtml(2, 'T', 'left');
       team2El.innerHTML = teamHtml(1, 'CT', 'right');
       leftScore = wins.team2;
@@ -2253,6 +2638,7 @@ export function createTimelineViewer({
       rightTeam = 1;
     } else {
       specToSlot.clear();
+      slotToSpec.clear();
       team1El.innerHTML = teamHtml(1, s1 || 'T', 'left');
       team2El.innerHTML = teamHtml(2, s2 || 'CT', 'right');
       leftScore = wins.team1;
@@ -2310,6 +2696,7 @@ export function createTimelineViewer({
         const st = activeMeta.stats?.[p.id] || {};
         const spec = specKeyForSeat(column, i);
         specToSlot.set(spec, p.slot);
+        slotToSpec.set(p.slot, spec);
         return `
         <div class="rv-player" data-slot="${p.slot}" data-id="${escapeHtml(p.id)}" data-side="${escapeHtml(side || '')}" data-spec="${spec}">
           <div class="rv-player-hp-row">
@@ -2317,7 +2704,7 @@ export function createTimelineViewer({
               <span class="rv-player-hp" data-slot="${p.slot}"></span>
               <span class="rv-player-name"><span class="rv-player-num">${spec}. </span>${escapeHtml(p.name || p.id)}</span>
             </div>
-            <button type="button" class="rv-player-gear" title="Utility preview" aria-label="Utility preview of ${escapeHtml(p.name || p.id)}">${icon(settingsIcon)}</button>
+            <button type="button" class="rv-player-gear" title="Utility preview" aria-label="Utility preview of ${escapeHtml(p.name || p.id)}">${dsIcon('settings')}</button>
             <span class="rv-player-money">$${st.money ?? 0}</span>
           </div>
           <div class="rv-player-inv" data-slot="${p.slot}"></div>
@@ -2677,16 +3064,6 @@ export function createTimelineViewer({
     return false;
   }
 
-  let camWheelLock = 0;
-  function cycle3dCam(deltaY) {
-    const now = performance.now();
-    if (now < camWheelLock) return;
-    if (!view3d) return;
-    view3d.cycleCam(deltaY > 0 ? 1 : -1);
-    camWheelLock = now + 160;
-    sync3dButtons();
-  }
-
   function spectateBySpec(spec) {
     if (!mode3d || !view3d) return false;
     const slot = specToSlot.get(Number(spec));
@@ -2703,14 +3080,9 @@ export function createTimelineViewer({
     (e) => {
       e.preventDefault();
       if (mode3d && view3d) {
-        if (wheelOn3dView(e)) {
-          if (e.shiftKey) {
-            const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
-            view3d.zoomBy(factor);
-          } else {
-            cycle3dCam(e.deltaY);
-          }
-        }
+        // POV: towards the cursor and back out to the player's own view.
+        // Third person: the camera in and out. Free roam: the FOV.
+        if (wheelOn3dView(e)) view3d.wheel(e.clientX, e.clientY, e.deltaY);
         return;
       }
       const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
@@ -2748,6 +3120,72 @@ export function createTimelineViewer({
 
   const radarAt = (e) => renderer.radarFromClient(e.clientX, e.clientY);
 
+  /** A pointer over the 3D view: where on it, in units of its height, and the world point under it. */
+  function inkAt3d(e) {
+    const r = mapEl.getBoundingClientRect();
+    const h = r.height || 1;
+    const w = view3d?.inkPoint?.(e.clientX, e.clientY) || null;
+    return { x: (e.clientX - r.left) / h, y: (e.clientY - r.top) / h, scale: h, w };
+  }
+
+  const _inkOut = { x: 0, y: 0 };
+  /**
+   * Draw the 3D ink for the camera as it is. With onlyIfMoved, nothing happens
+   * unless the view has changed since the last time (the per-frame call).
+   */
+  function paintInk3d(onlyIfMoved = false) {
+    if (!mode3d || !ink3d.hasAny()) {
+      if (ink3dCanvas) ink3dCanvas.hidden = true;
+      ink3dKey = '';
+      return;
+    }
+    const key = view3d?.inkKey?.() || '';
+    if (onlyIfMoved && key === ink3dKey) return;
+    ink3dKey = key;
+    if (!ink3dCanvas) {
+      ink3dCanvas = document.createElement('canvas');
+      ink3dCanvas.className = 'rv-ink3d';
+      mapEl.appendChild(ink3dCanvas);
+    }
+    ink3dCanvas.hidden = false;
+    const r = mapEl.getBoundingClientRect();
+    const dpr = renderer.dpr || 1;
+    const bw = Math.max(1, Math.round(r.width * dpr));
+    const bh = Math.max(1, Math.round(r.height * dpr));
+    if (ink3dCanvas.width !== bw || ink3dCanvas.height !== bh) {
+      ink3dCanvas.width = bw;
+      ink3dCanvas.height = bh;
+    }
+    const ctx = ink3dCanvas.getContext('2d');
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, bw, bh);
+    // Each point to where its world point is now; a point behind the eye
+    // breaks its line there.
+    const project = view3d?.inkProjector?.() || null;
+    const h = r.height || 1;
+    const runs = [];
+    for (const stroke of ink3d.visible()) {
+      let run = null;
+      for (const p of stroke.pts) {
+        if (p.w && project) {
+          const s = project(p.w, _inkOut);
+          p.x = s ? (s.x - r.left) / h : NaN;
+          p.y = s ? (s.y - r.top) / h : NaN;
+        }
+        if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) {
+          run = null;
+          continue;
+        }
+        if (!run) {
+          run = { color: stroke.color, width: stroke.width, pts: [] };
+          runs.push(run);
+        }
+        run.pts.push(p);
+      }
+    }
+    renderer.drawStrokes(ctx, { scale: r.height * dpr, ox: 0, oy: 0 }, runs);
+  }
+
   /** Left-click (no drag) toggles Nuke upper/lower radar. */
   let pendingClick = null;
   const CLICK_SLOP = 6;
@@ -2774,9 +3212,37 @@ export function createTimelineViewer({
     }
     closePopovers();
 
-    // In 3D: left click next player, right click previous. Freecam: an
-    // unlocked click grabs the mouse. The pencil still owns both buttons
-    // when it is out.
+    // The middle button over 3D drags a zoomed POV around (and is nothing
+    // else there, zoomed out).
+    if (mode3d && view3d && e.button === 1) {
+      pendingClick = null;
+      pov3dPan = { id: e.pointerId, x: e.clientX, y: e.clientY };
+      mapEl.setPointerCapture(e.pointerId);
+      if (view3d.povZoom > 1.0001) mapEl.classList.add('panning');
+      e.preventDefault();
+      return;
+    }
+
+    // The pencil over 3D: left draws on the world, and right rubs out what
+    // it passes over, as on the strategy board (left too, with the eraser).
+    if (mode3d && view3d && drawing.enabled && (e.button === 0 || e.button === 2)) {
+      pendingClick = null;
+      ink3dPointer = e.pointerId;
+      ink3dErasing = e.button === 2 || drawing.erasing;
+      mapEl.setPointerCapture(e.pointerId);
+      const pt = inkAt3d(e);
+      if (ink3dErasing) {
+        ink3d.eraseAt(pt, pt.scale);
+      } else {
+        ink3d.color = drawing.color;
+        ink3d.begin(pt);
+      }
+      e.preventDefault();
+      return;
+    }
+
+    // In 3D: left click next player, right click previous. Free roam: the
+    // right button held looks around. The pencil owns both when it is out.
     if (mode3d && view3d && !drawing.enabled) {
       if (e.button === 0 || e.button === 2) {
         pendingClick = null;
@@ -2821,6 +3287,20 @@ export function createTimelineViewer({
   });
 
   mapEl.addEventListener('pointermove', (e) => {
+    if (pov3dPan && pov3dPan.id === e.pointerId) {
+      const dx = e.clientX - pov3dPan.x;
+      const dy = e.clientY - pov3dPan.y;
+      pov3dPan.x = e.clientX;
+      pov3dPan.y = e.clientY;
+      if (view3d?.panPov?.(dx, dy)) mapEl.classList.add('panning');
+      return;
+    }
+    if (ink3dPointer === e.pointerId) {
+      const pt = inkAt3d(e);
+      if (ink3dErasing) ink3d.eraseAt(pt, pt.scale);
+      else ink3d.extend(pt, pt.scale);
+      return;
+    }
     if (inkPointer === e.pointerId) {
       const pt = radarAt(e);
       if (drawing.erasing) drawing.eraseAt(pt, pt.scale);
@@ -2861,6 +3341,19 @@ export function createTimelineViewer({
   });
 
   const endStroke = (e) => {
+    if (ink3dPointer === e.pointerId) {
+      ink3dPointer = -1;
+      if (!ink3dErasing) {
+        if (e.type === 'pointercancel') ink3d.cancel();
+        else ink3d.end();
+      }
+      try {
+        mapEl.releasePointerCapture(e.pointerId);
+      } catch {
+        /* already released */
+      }
+      return true;
+    }
     if (inkPointer !== e.pointerId) return false;
     inkPointer = -1;
     if (e.type === 'pointercancel') drawing.cancel();
@@ -2874,6 +3367,17 @@ export function createTimelineViewer({
   };
 
   const endPan = (e) => {
+    if (pov3dPan && pov3dPan.id === e.pointerId) {
+      pov3dPan = null;
+      pendingClick = null;
+      mapEl.classList.remove('panning');
+      try {
+        mapEl.releasePointerCapture(e.pointerId);
+      } catch {
+        /* already released */
+      }
+      return;
+    }
     if (endStroke(e)) {
       pendingClick = null;
       return;
@@ -2950,6 +3454,7 @@ export function createTimelineViewer({
   function closePopovers(except = null) {
     if (notePanel !== except) notePanel.hidden = true;
     if (playlistPanel !== except) playlistPanel.hidden = true;
+    if (cutsPanel !== except) cutsPanel.hidden = true;
     if (gifPanel !== except && gifCreator?.isOpen) gifCreator.close();
     if (playlistPanel.hidden) {
       closePlaylistScopeMenu();
@@ -2957,6 +3462,7 @@ export function createTimelineViewer({
     }
     noteBtn.classList.toggle('active', !notePanel.hidden);
     bookmarkBtn.classList.toggle('open', !playlistPanel.hidden);
+    syncCutsBtn();
     gifBtn.classList.toggle('open', Boolean(gifCreator?.isOpen));
     syncCoachBtn();
     syncKeysVisibility();
@@ -3029,25 +3535,31 @@ export function createTimelineViewer({
 
   // ---- moment URL ---------------------------------------------------------
   //
-  // Round + tick (+ camera when zoomed) live in the address bar. Click the
-  // top clock to copy that link. Throttled while playing so replaceState is
-  // not on every frame.
+  // Round + tick (+ camera when zoomed) live in the address bar, in the short
+  // form viewerLink.js writes: d= when the viewer holds the whole match, so the
+  // link reopens all of it, r= for anything else. Click the top clock to copy
+  // that link. Throttled while playing so replaceState is not on every frame.
 
   let momentSyncTimer = 0;
   let clockCopyTimer = 0;
 
-  function momentHref() {
+  function momentLink() {
     const file = files[activeIndex];
-    if (!file) return '';
-    const url = new URL('/demos', publicOrigin());
-    url.searchParams.set('round', file);
-    url.searchParams.set('tick', String(playheadTick()));
-    if (renderer.zoom > 1.001) {
-      url.searchParams.set('zoom', renderer.zoom.toFixed(2));
-      url.searchParams.set('px', String(Math.round(renderer.panX)));
-      url.searchParams.set('py', String(Math.round(renderer.panY)));
-    }
-    return url.toString();
+    if (!file) return null;
+    return {
+      file,
+      demoId: statsDemoId,
+      whole: Boolean(statsDemoId),
+      tick: playheadTick(),
+      zoom: renderer.zoom,
+      panX: renderer.panX,
+      panY: renderer.panY
+    };
+  }
+
+  function momentHref() {
+    const link = momentLink();
+    return link ? new URL(viewerHref(link), publicOrigin()).toString() : '';
   }
 
   function syncMomentUrl({ immediate = false } = {}) {
@@ -3058,20 +3570,13 @@ export function createTimelineViewer({
       try {
         const url = new URL(window.location.href);
         // Stay on /demos (or whatever opened the viewer); only rewrite query.
-        if (!url.searchParams.has('round') && url.pathname.replace(/\/+$/, '') !== '/demos') {
+        const named = ['r', 'd', 'round', 'demo'].some((k) => url.searchParams.has(k));
+        if (!named && url.pathname.replace(/\/+$/, '') !== '/demos') {
           url.pathname = '/demos';
         }
-        url.searchParams.set('round', file);
-        url.searchParams.set('tick', String(playheadTick()));
-        if (renderer.zoom > 1.001) {
-          url.searchParams.set('zoom', renderer.zoom.toFixed(2));
-          url.searchParams.set('px', String(Math.round(renderer.panX)));
-          url.searchParams.set('py', String(Math.round(renderer.panY)));
-        } else {
-          url.searchParams.delete('zoom');
-          url.searchParams.delete('px');
-          url.searchParams.delete('py');
-        }
+        const link = momentLink();
+        if (!link) return;
+        writeViewerLink(url.searchParams, link);
         const want = url.pathname + url.search;
         const cur = window.location.pathname + window.location.search;
         if (cur === want) return;
@@ -3360,7 +3865,7 @@ export function createTimelineViewer({
 
   /** Land at freezetime end (coach entry uses enterCoachRoundMoment instead). */
   function seekRoundEntry(index = activeIndex) {
-    playback.seek(liveOffsetOf(index), { emit: false });
+    playback.seek(entryOffsetOf(index), { emit: false });
   }
 
   /**
@@ -3629,7 +4134,7 @@ export function createTimelineViewer({
 
   function syncBookmark() {
     const on = inPlaylists(files[activeIndex]).length > 0;
-    bookmarkBtn.innerHTML = icon(on ? bookmarkAddedIcon : bookmarkAddIcon);
+    bookmarkBtn.innerHTML = dsIcon(on ? 'bookmark-check' : 'bookmark-add');
     bookmarkBtn.classList.toggle('has-note', on);
     bookmarkBtn.title = on ? 'In a playlist' : 'Save to a playlist';
   }
@@ -3869,13 +4374,12 @@ export function createTimelineViewer({
         return `
           <div class="rv-strat-pv" data-pv="${escapeHtml(id)}">
             <div class="rv-strat-pv-row">
-              <label class="rv-strat-check">
-                <input type="checkbox" data-pv-player${clips && !stratPreviewPicks.off.has(id) ? ' checked' : ''}${clips ? '' : ' disabled'} />
-                <span>${escapeHtml(name)}</span>
+              <label class="rv-pop-opt">
+                <input type="checkbox" data-pv-player${clips && !stratPreviewPicks.off.has(id) ? ' checked' : ''}${clips ? '' : ' disabled'} />${dsIcon('person', { size: 18 })}<span>${escapeHtml(name)}</span>
               </label>
               <span class="rv-strat-pv-count">${clips || 'No grenades'}</span>
-              <button type="button" class="rv-playlist-gear" data-pv-gear${clips ? '' : ' hidden'} aria-expanded="${opened}"
-                title="Clips of ${escapeHtml(name)}" aria-label="Clips of ${escapeHtml(name)}">${icon(settingsIcon)}</button>
+              <button type="button" class="rv-pop-act" data-pv-gear${clips ? '' : ' hidden'} aria-expanded="${opened}"
+                title="Clips of ${escapeHtml(name)}" aria-label="Clips of ${escapeHtml(name)}">${dsIcon('settings')}</button>
             </div>
             ${opened ? '<div class="rv-strat-pv-clips" data-pv-clips></div>' : ''}
           </div>`;
@@ -3889,9 +4393,8 @@ export function createTimelineViewer({
       row.className = 'rv-strat-pv-clip';
       row.dataset.pvClip = clip.key;
       row.innerHTML = `
-        <label class="rv-strat-check">
-          <input type="checkbox" data-pv-clip-on${clip.on ? ' checked' : ''} />
-          <span>${escapeHtml(grenadeWords(clip.grenades))}</span>
+        <label class="rv-pop-opt">
+          <input type="checkbox" data-pv-clip-on${clip.on ? ' checked' : ''} />${dsIcon('team-utility-archive', { size: 18 })}<span>${escapeHtml(grenadeWords(clip.grenades))}</span>
         </label>
         <div class="rv-strat-range"></div>
         <div class="rv-strat-range-read"></div>`;
@@ -3985,7 +4488,11 @@ export function createTimelineViewer({
   }
 
   function setPlaylistStratMode(on) {
-    if (playlistLabelEl) playlistLabelEl.textContent = on ? 'Add strategy' : 'Select playlist';
+    if (playlistLabelEl) playlistLabelEl.textContent = on ? 'Add strategy' : 'Playlists';
+    el.querySelector('[data-pop-ic="playlists"]')?.toggleAttribute('hidden', on);
+    el.querySelector('[data-pop-ic="strategy"]')?.toggleAttribute('hidden', !on);
+    const back = el.querySelector('#rv-strat-back');
+    if (back) back.hidden = !on;
     if (playlistBrowseEl) playlistBrowseEl.hidden = on;
     if (stratFormEl) stratFormEl.hidden = !on;
     if (on) {
@@ -4004,6 +4511,9 @@ export function createTimelineViewer({
 
   el.querySelector('#rv-playlist-strategy')?.addEventListener('click', () => {
     setPlaylistStratMode(true);
+  });
+  el.querySelector('#rv-strat-back')?.addEventListener('click', () => {
+    setPlaylistStratMode(false);
   });
   stratFormEl?.addEventListener('click', (e) => {
     const btn = e.target.closest('[data-strat-side]');
@@ -4219,7 +4729,7 @@ export function createTimelineViewer({
         economy,
         roundFile: file,
         roundUrl: new URL(
-          `/demos?round=${encodeURIComponent(file)}`,
+          viewerHref({ file }),
           // Saved into the team's stratbook: teammates open it on aim4.io.
           publicOrigin()
         ).toString(),
@@ -4291,6 +4801,202 @@ export function createTimelineViewer({
     syncKeysVisibility();
   });
 
+  // ---- skull: one player's kills or deaths ----------------------------------
+
+  /**
+   * Every round's meta, for finding the picked player's kills. The viewer's
+   * own where it has one; the rest come in one request in the light form the
+   * search reads (kills stay, shots go), one at a time from an older server.
+   */
+  async function metasForCuts() {
+    const missing = files.filter((f) => f && !peekMeta(f) && !cutMetas.has(f));
+    if (missing.length) {
+      try {
+        const packs = await fetchRoundPacks(missing, { ticks: false, meta: 'match' });
+        for (const [f, p] of packs) if (p?.meta) cutMetas.set(f, p.meta);
+      } catch {
+        /* an older server: one round at a time below */
+      }
+      const left = missing.filter((f) => !cutMetas.has(f));
+      for (let i = 0; i < left.length && !destroyed; i += 6) {
+        const got = await Promise.all(left.slice(i, i + 6).map((f) => metaFor(f)));
+        got.forEach((m, j) => {
+          if (m) cutMetas.set(left[i + j], m);
+        });
+      }
+    }
+    return files.map((f) => peekMeta(f) || cutMetas.get(f) || null);
+  }
+
+  /** A round with the roster to pick from: the one on screen, else any read so far. */
+  function cutsRosterMeta() {
+    if (activeMeta?.players?.length) return activeMeta;
+    for (const f of files) {
+      const m = peekMeta(f) || cutMetas.get(f);
+      if (m?.players?.length) return m;
+    }
+    return null;
+  }
+
+  const teamNameOf = (t) => (t && typeof t === 'object' ? t.name || '' : '');
+  const cutsNoun = (kind, n) => (n === 1 ? kind.replace(/s$/, '') : kind);
+
+  function renderCutsPanel(msg = null, bad = false) {
+    const meta = cutsRosterMeta();
+    const teams = cutsTeams(meta?.players || [], teamNameOf(meta?.team1), teamNameOf(meta?.team2));
+    cutsPickEl.innerHTML = teams.length
+      ? cutsPickerHtml({ teams, kind: cutsKind, picked: cuts?.who?.id || '', escapeHtml })
+      : '<p class="rv-popover-empty">Loading players</p>';
+    const text =
+      msg ??
+      (cuts
+        ? `${cuts.count} ${cutsNoun(cuts.kind, cuts.count)} in ${cuts.rounds} ${cuts.rounds === 1 ? 'round' : 'rounds'}`
+        : '');
+    cutsMsgEl.textContent = text;
+    cutsMsgEl.classList.toggle('bad', Boolean(bad));
+    cutsClearBtn.hidden = !cuts;
+  }
+
+  function syncCutsBtn() {
+    // Red while a pick is playing, whether or not its panel is open.
+    cutsBtn.classList.toggle('active', Boolean(cuts));
+    cutsBtn.classList.toggle('open', !cutsPanel.hidden && !cuts);
+    cutsBtn.title = cuts
+      ? `${cuts.who.name || 'One player'}: ${cuts.kind} only`
+      : "One player's kills or deaths";
+  }
+
+  function openCutsPanel() {
+    closePopovers(cutsPanel);
+    cutsPanel.hidden = false;
+    renderCutsPanel();
+    syncCutsBtn();
+    syncKeysVisibility();
+  }
+
+  /**
+   * Pick a player's kills or deaths (null: every round whole again). Rounds
+   * without one leave the strip, and the playhead goes straight to the next
+   * part to play unless `jump` is off.
+   */
+  /**
+   * Each moment of the skull's cuts starts on the picked player in 3D, not on
+   * whoever the camera happened to hold. Once per moment: picking someone
+   * else by hand during it sticks until the next one. From fly or walk this
+   * goes to first person; third person stays third person, on that player.
+   * Runs after setFrame, so the 3D view already has this tick's players.
+   */
+  function syncCutsPov(index, tick) {
+    if (!cuts) return;
+    const at = cutIndexAt(cuts.byIndex, index, tick);
+    if (at < 0) {
+      // Out of every moment: coming back into one (even the same) starts on the player again.
+      cutsPovAt = '';
+      return;
+    }
+    if (!mode3d || !view3d || gifCapturing) return;
+    const key = `${index}:${at}`;
+    if (key === cutsPovAt) return;
+    const slot = playerSlotIn(activeMeta?.players, cuts.who);
+    // Not in this round's roster: nothing to watch, so stop asking every frame.
+    if (slot < 0) {
+      cutsPovAt = key;
+      return;
+    }
+    // Not alive in this frame (or the round's ticks are still loading): try again on the next one.
+    if (!canSpectateSlot(states, slot)) return;
+    view3d.spectateSlot(slot);
+    cutsPovAt = key;
+  }
+
+  async function applyCuts(pick, { jump = true } = {}) {
+    const ask = ++cutsAsk;
+    if (!pick?.who) {
+      cuts = null;
+      cutsEnded = false;
+      cutsSkip = true;
+      renderRoundStrip();
+      renderActiveMarks();
+      renderCutsPanel();
+      syncCutsBtn();
+      return;
+    }
+    renderCutsPanel('Reading rounds');
+    const metas = await metasForCuts();
+    if (destroyed || ask !== cutsAsk) return;
+    const byIndex = metas.map((m, i) => (m ? roundCuts(m, pick.who, pick.kind, sequence.at(i)?.timing) : []));
+    const { count, rounds: withCuts } = cutTotals(byIndex);
+    if (!count) {
+      cuts = null;
+      renderRoundStrip();
+      renderActiveMarks();
+      renderCutsPanel(`${pick.who.name || 'This player'} has no ${pick.kind} here`, true);
+      syncCutsBtn();
+      return;
+    }
+    cuts = { who: pick.who, kind: pick.kind, byIndex, count, rounds: withCuts };
+    cutsSkip = true;
+    cutsEnded = false;
+    // A new pick watches its player at once, even inside the same moment.
+    cutsPovAt = '';
+    renderRoundStrip();
+    renderActiveMarks();
+    renderCutsPanel();
+    syncCutsBtn();
+    if (jump) jumpToCut();
+  }
+
+  /** Straight to the next part to play from the playhead, or the first one past the last. */
+  function jumpToCut() {
+    if (!cuts) return;
+    const loc = sequence.locate(playback.position);
+    let to = activeIndex >= 0 ? nextCut(cuts.byIndex, loc.index, loc.tick) : null;
+    if (to?.inside) return;
+    if (!to) to = nextCut(cuts.byIndex, -1, -Infinity);
+    if (!to) return;
+    // A round entered with a pick lands on its first cut, which is this one.
+    if (to.index !== activeIndex) void selectRound(to.index, { seek: true });
+    else playback.seek(cutSeconds(to.index, to.tick));
+  }
+
+  // The dock holds one panel at a time, so this one takes it over like the
+  // bookmarks do, and closing it hands it back to the notes.
+  cutsBtn.addEventListener('click', () => {
+    if (cutsPanel.hidden) {
+      openCutsPanel();
+      return;
+    }
+    cutsPanel.hidden = true;
+    setNoteOpen(true, { focus: false });
+    syncCutsBtn();
+    syncKeysVisibility();
+  });
+
+  cutsPanel.addEventListener('click', (e) => {
+    const kindBtn = e.target.closest('[data-kc-kind]');
+    if (kindBtn) {
+      const kind = kindBtn.dataset.kcKind === 'deaths' ? 'deaths' : 'kills';
+      if (kind === cutsKind) return;
+      cutsKind = kind;
+      if (cuts) void applyCuts({ who: cuts.who, kind });
+      else renderCutsPanel();
+      return;
+    }
+    const playerBtn = e.target.closest('[data-kc-player]');
+    if (playerBtn) {
+      const id = playerBtn.dataset.kcPlayer;
+      // The picked player again: back to every round.
+      if (cuts && cuts.who.id === id && cuts.kind === cutsKind) {
+        void applyCuts(null);
+        return;
+      }
+      const p = (cutsRosterMeta()?.players || []).find((x) => x.id === id);
+      void applyCuts({ who: { id, steamId: p?.steamId || '', name: p?.name || '' }, kind: cutsKind });
+      return;
+    }
+    if (e.target.closest('#rv-cuts-clear')) void applyCuts(null);
+  });
+
   /** A part of the round was dragged: stop and show the round there. */
   function seekRoundLocal(seconds) {
     const item = sequence.at(activeIndex);
@@ -4315,7 +5021,7 @@ export function createTimelineViewer({
     panel: gifPanel,
     mapEl,
     canvas,
-    photoIcon: icon(gifIcon),
+    photoIcon: dsIcon('add-photo', { size: 18 }),
     escapeHtml,
     viewer: {
       round: () => (activeMeta && files[activeIndex] ? { file: files[activeIndex], meta: activeMeta } : null),
@@ -4526,7 +5232,7 @@ export function createTimelineViewer({
   });
 
   function onTabDown(e) {
-    if (e.key !== 'Tab' && e.code !== 'Tab') return;
+    if (!vkeys.is(e, 'stats')) return;
     if (e.target.matches?.('input, textarea, select')) return;
     if (!statsDemoId) return;
     e.preventDefault();
@@ -4537,7 +5243,7 @@ export function createTimelineViewer({
   }
 
   function onTabUp(e) {
-    if (e.key !== 'Tab' && e.code !== 'Tab') return;
+    if (!vkeys.released(e, 'stats')) return;
     if (!tabHoldingStats) return;
     e.preventDefault();
     tabHoldingStats = false;
@@ -4738,7 +5444,8 @@ export function createTimelineViewer({
   window.addEventListener('keydown', onQuickNoteEscape, true);
 
   function onQDown(e) {
-    if (e.code !== 'KeyQ') return;
+    // One key or two: 3D holds the radar overview, 2D drops a note on the hovered spot.
+    if (!vkeys.is(e, mode3d ? 'overview' : 'note')) return;
     if (e.target.matches?.('input, textarea, select')) return;
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (!mode3d) {
@@ -4753,7 +5460,7 @@ export function createTimelineViewer({
   }
 
   function onQUp(e) {
-    if (e.code !== 'KeyQ') return;
+    if (!vkeys.released(e, 'overview')) return;
     if (!qHoldingRadar) return;
     e.preventDefault();
     qHoldingRadar = false;
@@ -4768,7 +5475,7 @@ export function createTimelineViewer({
 
   // Hold R in the 3D view: the demo runs backwards at 1x until it is let go.
   function onRDown(e) {
-    if (e.code !== 'KeyR') return;
+    if (!vkeys.is(e, 'rewind')) return;
     if (e.target.matches?.('input, textarea, select')) return;
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (!mode3d) return;
@@ -4779,7 +5486,7 @@ export function createTimelineViewer({
   }
 
   function onRUp(e) {
-    if (e.code !== 'KeyR' || !playback.rewinding) return;
+    if (!vkeys.released(e, 'rewind') || !playback.rewinding) return;
     e.preventDefault();
     playback.rewind(false);
     syncPlayButton();
@@ -4792,24 +5499,49 @@ export function createTimelineViewer({
   }
 
   function onXDown(e) {
-    if (e.code !== 'KeyX') return;
+    if (!vkeys.is(e, 'xray')) return;
     if (e.target.matches?.('input, textarea, select')) return;
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (!mode3d || !view3d) return;
     e.preventDefault();
     if (e.repeat) return;
     view3d.toggleXray();
+    syncSoundAim();
+  }
+
+  // U, for the flat view: V (the explorer's key for it) hides the sidebars here.
+  function onFlatKey(e) {
+    if (!vkeys.is(e, 'flat')) return;
+    if (e.target.matches?.('input, textarea, select')) return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (!mode3d || !view3d) return;
+    e.preventDefault();
+    if (e.repeat) return;
+    view3d.toggleFlat();
+    syncSoundAim();
   }
 
   // N, not M: M already cycles the playback speed.
   function onSoundKey(e) {
-    if (e.code !== 'KeyN') return;
+    if (!vkeys.is(e, 'sound')) return;
     if (e.target.matches?.('input, textarea, select')) return;
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (!mode3d || !view3d) return;
     e.preventDefault();
     if (e.repeat) return;
     view3d.toggleSound();
+    syncSoundAim();
+  }
+
+  // I, for the aim analysis: A is a movement key in free roam.
+  function onAimKey(e) {
+    if (!vkeys.is(e, 'aim')) return;
+    if (e.target.matches?.('input, textarea, select')) return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (!mode3d || !view3d) return;
+    e.preventDefault();
+    if (e.repeat) return;
+    toggleAim();
   }
 
   window.addEventListener('keydown', onTabDown, true);
@@ -4819,7 +5551,9 @@ export function createTimelineViewer({
   window.addEventListener('keyup', onQUp, true);
   window.addEventListener('blur', onQCancel);
   window.addEventListener('keydown', onXDown, true);
+  window.addEventListener('keydown', onFlatKey, true);
   window.addEventListener('keydown', onSoundKey, true);
+  window.addEventListener('keydown', onAimKey, true);
   window.addEventListener('keydown', onRDown, true);
   window.addEventListener('keyup', onRUp, true);
   window.addEventListener('blur', onRCancel);
@@ -5051,62 +5785,23 @@ export function createTimelineViewer({
   let lastMapSeries = null;
   let lastMapDraw = '';
 
-  function drawWinGraph(result, tick) {
-    if (!graphCanvas || !result?.series?.length) {
-      graphPlayhead = null;
-      lastWinDraw = '';
-      return;
-    }
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
-    const box = chartBox(graphCanvas);
-    const w = Math.max(1, Math.round(box.width * dpr));
-    const h = Math.max(1, Math.round(box.height * dpr));
+  /** drawWinGraph's picture without its dot: one per round and size. */
+  let winLayer = null;
+  let winLayerKey = '';
+  let winLayerResult = null;
+  let winLayerMeta = null;
 
+  function winGraphLayer(result, w, h, dpr, xAt, yAt) {
+    const key = `${w}x${h}|${result.series.length}`;
+    if (winLayer && key === winLayerKey && result === winLayerResult && activeMeta === winLayerMeta) return winLayer;
+    winLayer ??= document.createElement('canvas');
+    winLayer.width = w;
+    winLayer.height = h;
+    winLayerKey = key;
+    winLayerResult = result;
+    winLayerMeta = activeMeta;
     const series = result.series;
-    const span = Math.max(1, series.length - 1);
-    // Always CT share on Y: top = CT 100% (blue), bottom = T 100% (red).
-    // `ctDuel` is the same moment with the fights that were open in it resolved
-    // forward; it is what the badges and the playhead read, so the line has to
-    // read it too or the dot would sit off its own curve during every fight.
-    const ctShare = (p) => (Number(p?.ctDuel ?? p?.ct) || 0) / 100;
-    const xAt = (i) => (i / span) * w;
-    const yAt = (i) => h - ctShare(series[i]) * h;
-
-    // Playhead follows the series curve (half-second / event samples), not a
-    // per-tick recompute.
-    let i0 = 0;
-    for (let i = 0; i < series.length; i++) if (series[i].tick <= tick) i0 = i;
-    const i1 = Math.min(series.length - 1, i0 + 1);
-    let f = 0;
-    if (i1 > i0) {
-      const t0 = series[i0].tick;
-      const t1 = series[i1].tick;
-      f = t1 > t0 ? Math.min(1, Math.max(0, (tick - t0) / (t1 - t0))) : 0;
-    }
-    const px = xAt(i0) * (1 - f) + xAt(i1) * f;
-    const py = yAt(i0) * (1 - f) + yAt(i1) * f;
-    // Badge / tip text steps on series points; playhead Y lerps between them.
-    const sample = coachSampleAt(result, tick);
-    graphPlayhead = { x: px / dpr, y: py / dpr, tick, sample };
-    if (sample) {
-      if (graphCtLabel) graphCtLabel.textContent = `${Math.round(sample.ct)}%`;
-      if (graphTLabel) graphTLabel.textContent = `${Math.round(sample.t)}%`;
-    }
-    // The picture only changes when the dot moves a pixel. Playing, that is a
-    // few times a second, not every frame: the graph is a few hundred pixels
-    // wide and a round lasts minutes.
-    const key = `${w}x${h}|${Math.round(px)}|${Math.round(py)}`;
-    if (result === lastWinResult && key === lastWinDraw) {
-      updateWinGraphTip();
-      return;
-    }
-    lastWinResult = result;
-    lastWinDraw = key;
-    if (graphCanvas.width !== w || graphCanvas.height !== h) {
-      graphCanvas.width = w;
-      graphCanvas.height = h;
-    }
-    const ctx = graphCanvas.getContext('2d');
+    const ctx = winLayer.getContext('2d');
     ctx.clearRect(0, 0, w, h);
 
     // Early / mid / late bands (freeze-end → end), behind the win% fill.
@@ -5183,6 +5878,73 @@ export function createTimelineViewer({
       else ctx.lineTo(x, y);
     }
     ctx.stroke();
+    return winLayer;
+  }
+
+  function drawWinGraph(result, tick) {
+    if (!graphCanvas || !result?.series?.length) {
+      graphPlayhead = null;
+      lastWinDraw = '';
+      return;
+    }
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const box = chartBox(graphCanvas);
+    const w = Math.max(1, Math.round(box.width * dpr));
+    const h = Math.max(1, Math.round(box.height * dpr));
+
+    const series = result.series;
+    const span = Math.max(1, series.length - 1);
+    // Always CT share on Y: top = CT 100% (blue), bottom = T 100% (red).
+    // `ctDuel` is the same moment with the fights that were open in it resolved
+    // forward; it is what the badges and the playhead read, so the line has to
+    // read it too or the dot would sit off its own curve during every fight.
+    const ctShare = (p) => (Number(p?.ctDuel ?? p?.ct) || 0) / 100;
+    const xAt = (i) => (i / span) * w;
+    const yAt = (i) => h - ctShare(series[i]) * h;
+
+    // Playhead follows the series curve (half-second / event samples), not a
+    // per-tick recompute.
+    let i0 = 0;
+    for (let i = 0; i < series.length; i++) if (series[i].tick <= tick) i0 = i;
+    const i1 = Math.min(series.length - 1, i0 + 1);
+    let f = 0;
+    if (i1 > i0) {
+      const t0 = series[i0].tick;
+      const t1 = series[i1].tick;
+      f = t1 > t0 ? Math.min(1, Math.max(0, (tick - t0) / (t1 - t0))) : 0;
+    }
+    const px = xAt(i0) * (1 - f) + xAt(i1) * f;
+    const py = yAt(i0) * (1 - f) + yAt(i1) * f;
+    // Badge / tip text steps on series points; playhead Y lerps between them.
+    const sample = coachSampleAt(result, tick);
+    graphPlayhead = { x: px / dpr, y: py / dpr, tick, sample };
+    if (sample) {
+      const ctText = `${Math.round(sample.ct)}%`;
+      const tText = `${Math.round(sample.t)}%`;
+      // Only on a change: every write is a DOM change, and the radar reads its
+      // size right after this, which would lay the page out again every frame.
+      if (graphCtLabel && graphCtLabel.textContent !== ctText) graphCtLabel.textContent = ctText;
+      if (graphTLabel && graphTLabel.textContent !== tText) graphTLabel.textContent = tText;
+    }
+    // The picture only changes when the dot moves a pixel. Playing, that is a
+    // few times a second, not every frame: the graph is a few hundred pixels
+    // wide and a round lasts minutes.
+    const key = `${w}x${h}|${Math.round(px)}|${Math.round(py)}`;
+    if (result === lastWinResult && key === lastWinDraw) {
+      updateWinGraphTip();
+      return;
+    }
+    lastWinResult = result;
+    lastWinDraw = key;
+    if (graphCanvas.width !== w || graphCanvas.height !== h) {
+      graphCanvas.width = w;
+      graphCanvas.height = h;
+    }
+    const ctx = graphCanvas.getContext('2d');
+    ctx.clearRect(0, 0, w, h);
+    // The bands, the fills and the curve do not move while the round plays; only
+    // the dot does. Drawn once per round and size, then blitted under the dot.
+    ctx.drawImage(winGraphLayer(result, w, h, dpr, xAt, yAt), 0, 0);
 
     const r = 4 * dpr;
     ctx.beginPath();
@@ -6270,6 +7032,27 @@ export function createTimelineViewer({
       at = live;
       loc = sequence.locate(live);
     }
+    // A player's kills or deaths picked: play only those parts. Outside one,
+    // go straight to the next, in this round or a later one; past the last,
+    // stop, and start over from the first on the next play.
+    if (cuts && playback.playing && !scrubbing) {
+      let to = nextCut(cuts.byIndex, loc.index, loc.tick);
+      if (to?.inside) {
+        cutsSkip = true;
+        cutsEnded = false;
+      } else if (cutsSkip || cutsEnded) {
+        if (!to && cutsEnded) to = nextCut(cuts.byIndex, -1, -Infinity);
+        if (to) {
+          cutsEnded = false;
+          at = cutSeconds(to.index, to.tick);
+          playback.seek(at, { emit: false });
+          loc = sequence.locate(at);
+        } else {
+          cutsEnded = true;
+          playback.pause();
+        }
+      }
+    }
     if (loc.index !== activeIndex) {
       // Playing: keep wall-clock position (freezetime skip above). Paused seek
       // across a boundary (e.g. nudge) lands at the next round's entry instead
@@ -6340,6 +7123,7 @@ export function createTimelineViewer({
         scoreCt: s1 === 'CT' ? wins.team1 : wins.team2
       });
     }
+    syncCutsPov(at.index, tick);
 
     // Captions ride on the renderer rather than the frame: they are a property
     // of the view (on or off, faded or not), not of the tick data.
@@ -6361,7 +7145,10 @@ export function createTimelineViewer({
       zoneOverlay,
       duelOverlay: duelOverlayFrame,
       pov,
-      compact: mode3d && !radarOverview
+      compact: mode3d && !radarOverview,
+      // In 3D each droplet carries its player's spectate key, so the radar says
+      // which number to press for whom.
+      slotKeys: mode3d ? slotToSpec : null
     });
 
     const clock = clockAt(timing, tick);
@@ -6419,20 +7206,84 @@ export function createTimelineViewer({
   function syncPlayButton() {
     playBtn.classList.toggle('playing', playback.playing);
     playBtn.setAttribute('aria-label', playback.playing ? 'Pause' : 'Play');
-    playBtn.innerHTML = playback.playing
-      ? '<svg viewBox="0 -960 960 960" width="18" height="18"><path d="M520-200v-560h240v560H520Zm-320 0v-560h240v560H200Z"/></svg>'
-      : '<svg viewBox="0 -960 960 960" width="18" height="18"><path d="M320-200v-560l440 280-440 280Z"/></svg>';
+    playBtn.querySelector('.rv-tp-ic').innerHTML = dsIcon(playback.playing ? 'pause' : 'play', { size: 20 });
   }
 
   function cycleSpeed() {
     speedIndex = (speedIndex + 1) % SPEEDS.length;
     playback.setSpeed(SPEEDS[speedIndex]);
-    speedBtn.textContent = `${SPEEDS[speedIndex]}X`;
+    speedBtn.querySelector('.rv-tp-ic').textContent = `${SPEEDS[speedIndex]}X`;
   }
 
   speedBtn.addEventListener('click', () => {
     cycleSpeed();
   });
+
+  // ---- held speed -----------------------------------------------------------
+  //
+  // The fast-forward and slow-motion buttons (and ] / [) play at their speed
+  // only while held, and let go it is 1x again. A demo that was paused plays
+  // for as long as the hold lasts and stops again after it.
+
+  /** The hold in progress: its button, the key or pointer holding it, and whether play was paused. */
+  let speedHold = null;
+
+  function startSpeedHold(btn, by) {
+    if (speedHold) endSpeedHold();
+    const speed = Number(btn.dataset.holdSpeed);
+    if (!Number.isFinite(speed)) return;
+    speedHold = { btn, by, paused: !playback.playing };
+    playback.setSpeed(speed);
+    speedBtn.querySelector('.rv-tp-ic').textContent = `${speed}X`;
+    btn.classList.add('active');
+    if (!playback.playing) togglePlayback();
+  }
+
+  function endSpeedHold(by = null) {
+    if (!speedHold || (by !== null && speedHold.by !== by)) return;
+    const { btn, paused } = speedHold;
+    speedHold = null;
+    btn.classList.remove('active');
+    speedIndex = SPEEDS.indexOf(1);
+    playback.setSpeed(1);
+    speedBtn.querySelector('.rv-tp-ic').textContent = '1X';
+    if (paused && playback.playing) togglePlayback();
+  }
+
+  const holdSpeedBtns = [...el.querySelectorAll('[data-hold-speed]')];
+  for (const btn of holdSpeedBtns) {
+    btn.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      btn.setPointerCapture?.(e.pointerId);
+      startSpeedHold(btn, `p${e.pointerId}`);
+    });
+    const release = (e) => endSpeedHold(`p${e.pointerId}`);
+    btn.addEventListener('pointerup', release);
+    btn.addEventListener('pointercancel', release);
+    btn.addEventListener('lostpointercapture', release);
+  }
+
+  /** ] is 8x and [ is 0.25x while held (as bound), beside O and P. */
+  const HOLD_KEYS = { slow: '#rv-slow', fast: '#rv-fast' };
+  function onHoldSpeedDown(e) {
+    const id = vkeys.which(e, ['slow', 'fast']);
+    if (!id) return;
+    if (e.target.matches?.('input, textarea, select')) return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    e.preventDefault();
+    if (e.repeat) return;
+    startSpeedHold(el.querySelector(HOLD_KEYS[id]), id);
+  }
+  function onHoldSpeedUp(e) {
+    for (const id of Object.keys(HOLD_KEYS)) if (vkeys.released(e, id)) endSpeedHold(id);
+  }
+  function onHoldSpeedCancel() {
+    endSpeedHold();
+  }
+  window.addEventListener('keydown', onHoldSpeedDown, true);
+  window.addEventListener('keyup', onHoldSpeedUp, true);
+  window.addEventListener('blur', onHoldSpeedCancel);
 
   /**
    * Skip inside the round on screen. `nudge` alone would roll into the next
@@ -6526,7 +7377,7 @@ export function createTimelineViewer({
 
   function onKey(e) {
     // Ahead of the check for a field: the browser's own help opens from any of them otherwise.
-    if (e.key === 'F1') {
+    if (vkeys.is(e, 'keys')) {
       e.preventDefault();
       if (e.repeat) return;
       keysSessionActive = !keysSessionActive;
@@ -6535,9 +7386,8 @@ export function createTimelineViewer({
     }
     if (e.target.matches?.('input, textarea, select')) return;
     if (e.ctrlKey || e.metaKey || e.altKey) return;
-    const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
 
-    if (e.code === 'Space' || key === ' ') {
+    if (vkeys.is(e, 'play')) {
       if (mode3d && view3d?.isFree && document.pointerLockElement) return;
       e.preventDefault();
       // A press held a moment too long repeats, and flipped play and pause at the
@@ -6546,33 +7396,39 @@ export function createTimelineViewer({
       togglePlayback();
       return;
     }
-    if (key === 'f') {
+    if (vkeys.is(e, 'follow')) {
       if (!mode3d || !view3d) return;
       e.preventDefault();
       view3d.toggleFollow();
       sync3dButtons();
       return;
     }
-    if (key === 'g') {
+    if (vkeys.is(e, 'free')) {
       if (!mode3d || !view3d) return;
       e.preventDefault();
       view3d.toggleFree();
       sync3dButtons();
       return;
     }
-    if (key === 't') {
+    if (vkeys.is(e, 'camera')) {
+      if (!mode3d || !view3d || e.repeat) return;
+      e.preventDefault();
+      cycleCamera();
+      return;
+    }
+    if (vkeys.is(e, 'shot')) {
       if (e.repeat || !gifCreator?.takeShot()) return;
       e.preventDefault();
       return;
     }
     {
-      const digit = /^Digit(\d)$/.exec(e.code) || /^Numpad(\d)$/.exec(e.code);
-      if (digit && spectateBySpec(digit[1])) {
+      const spec = vkeys.which(e, SPECTATE_IDS);
+      if (spec && spectateBySpec(spec.slice('spectate'.length))) {
         e.preventDefault();
         return;
       }
     }
-    if (key === 'v') {
+    if (vkeys.is(e, 'view')) {
       e.preventDefault();
       if (mode3d) {
         immerse3d = !immerse3d;
@@ -6582,52 +7438,117 @@ export function createTimelineViewer({
       povBtn?.click();
       return;
     }
-    if (e.code === 'ArrowLeft') {
+    if (vkeys.is(e, 'stepBack')) {
       playback.nudge(e.shiftKey ? -10 : -2);
       return;
     }
-    if (e.code === 'ArrowRight') {
+    if (vkeys.is(e, 'stepFwd')) {
       playback.nudge(e.shiftKey ? 10 : 2);
       return;
     }
-    if (key === 'e') {
+    if (vkeys.is(e, 'pencil')) {
       e.preventDefault();
+      setDrawMode(!drawing.enabled);
+      return;
+    }
+    if (vkeys.is(e, 'keypresses')) {
+      if (!mode3d || !mechBtn) return;
+      e.preventDefault();
+      mechBtn.click();
+      return;
+    }
+    if (vkeys.is(e, 'erase')) {
+      e.preventDefault();
+      if (mode3d) {
+        ink3d.clear();
+        return;
+      }
       drawing.clear();
       draw();
       return;
     }
-    if (key === 'j') {
+    // With a player's kills or deaths picked, the rounds without any are skipped.
+    if (vkeys.is(e, 'prevRound')) {
       e.preventDefault();
-      if (activeIndex > 0) selectRound(activeIndex - 1, { seek: true });
+      const prev = cuts ? stepCutRound(cuts.byIndex, activeIndex, -1) : activeIndex - 1;
+      if (prev >= 0) selectRound(prev, { seek: true });
       return;
     }
-    if (key === 'k') {
+    if (vkeys.is(e, 'nextRound')) {
       e.preventDefault();
-      if (activeIndex < files.length - 1) selectRound(activeIndex + 1, { seek: true });
+      const next = cuts ? stepCutRound(cuts.byIndex, activeIndex, 1) : activeIndex + 1;
+      if (next >= 0 && next < files.length) selectRound(next, { seek: true });
       return;
     }
-    if (key === 'o') {
+    // The same jump as the buttons they are printed under.
+    if (vkeys.is(e, 'back10')) {
       e.preventDefault();
-      playback.nudge(-15);
+      playback.nudge(-SKIP_SECONDS);
       return;
     }
-    if (key === 'p') {
+    if (vkeys.is(e, 'fwd10')) {
       e.preventDefault();
-      playback.nudge(15);
+      playback.nudge(SKIP_SECONDS);
       return;
     }
-    if (key === 'm') {
+    if (vkeys.is(e, 'speed')) {
       e.preventDefault();
       cycleSpeed();
       return;
     }
-    if (key === 's') {
+    if (vkeys.is(e, 'setpos')) {
       if (hoverSlot < 0) return;
       e.preventDefault();
       copySetpos(hoverSlot);
     }
   }
   window.addEventListener('keydown', onKey);
+
+  /** The transport buttons and the key each one prints under it. */
+  const KEY_BUTTONS = [
+    ['#rv-slow', 'slow'],
+    ['#rv-back', 'back10'],
+    ['#rv-play', 'play'],
+    ['#rv-fwd', 'fwd10'],
+    ['#rv-fast', 'fast'],
+    ['#rv-speed', 'speed'],
+    ['#rv-draw', 'pencil'],
+    ['#rv-cam', 'camera'],
+    ['#rv-mechanics', 'keypresses'],
+    ['#rv-aim', 'aim'],
+    ['#rv-flat', 'flat'],
+    ['#rv-xray', 'xray'],
+    ['#rv-immerse', 'view'],
+    ['#rv-volume-btn', 'sound']
+  ];
+  /** The keys printed on the transport, the button titles and the F1 list, as bound. */
+  function syncKeyHints() {
+    for (const [sel, id] of KEY_BUTTONS) {
+      const b = el.querySelector(sel);
+      if (!b) continue;
+      const name = vkeys.label(id);
+      const kbd = b.querySelector('.rv-kbd');
+      if (kbd && kbd.textContent !== name) kbd.textContent = name;
+      if (b.title) b.title = `${b.title.replace(/\s*\([^()]*\)$/, '')} (${name})`;
+    }
+    keysEl.innerHTML = keysLegendHtml();
+    syncCamBtn();
+    syncSoundAim();
+    settings3d?.sync();
+  }
+  let keysStamp = JSON.stringify(sharedSettings().data.replayKeys || {});
+  sharedSettings().onChange((d) => {
+    if (destroyed) return;
+    const next = JSON.stringify(d?.replayKeys || {});
+    if (next === keysStamp) return;
+    keysStamp = next;
+    syncKeyHints();
+  });
+  // The layout's own names for the keys (AZERTY's A where QWERTY has Q), once the browser says.
+  primeLayout(() => {
+    if (!destroyed) syncKeyHints();
+  });
+  syncKeyHints();
 
   // The round strip and scrubber own their own row under the map now, so the
   // chrome no longer eats into the radar. What still floats OVER it is the
@@ -6694,6 +7615,7 @@ export function createTimelineViewer({
   const onResize = () => {
     syncChromeInset();
     view3d?.resize();
+    paintInk3d();
     gifCreator?.relayout();
     draw();
   };
@@ -6702,7 +7624,12 @@ export function createTimelineViewer({
   // The map pane resizes on its own too — sidebars collapsing, charts opening
   // — and the 3D canvas has to follow it, not just the window.
   const mapObserver =
-    typeof ResizeObserver === 'function' ? new ResizeObserver(() => view3d?.resize()) : null;
+    typeof ResizeObserver === 'function'
+      ? new ResizeObserver(() => {
+          view3d?.resize();
+          paintInk3d();
+        })
+      : null;
   mapObserver?.observe(mapEl);
 
   const offStore = store.onChange((event) => {
@@ -6828,10 +7755,18 @@ export function createTimelineViewer({
       window.removeEventListener('keyup', onQUp, true);
       window.removeEventListener('blur', onQCancel);
       window.removeEventListener('keydown', onXDown, true);
+      window.removeEventListener('keydown', onFlatKey, true);
     window.removeEventListener('keydown', onSoundKey, true);
+    window.removeEventListener('keydown', onAimKey, true);
+    document.removeEventListener('pointerdown', onSettings3dOutside, true);
+    settings3d?.dispose();
+    ink3dCanvas?.remove();
       window.removeEventListener('keydown', onRDown, true);
       window.removeEventListener('keyup', onRUp, true);
       window.removeEventListener('blur', onRCancel);
+      window.removeEventListener('keydown', onHoldSpeedDown, true);
+      window.removeEventListener('keyup', onHoldSpeedUp, true);
+      window.removeEventListener('blur', onHoldSpeedCancel);
       window.removeEventListener('resize', onResize);
       window.removeEventListener('keydown', onGraphShiftKey);
       window.removeEventListener('keyup', onGraphShiftKey);

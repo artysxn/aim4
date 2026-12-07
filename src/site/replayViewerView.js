@@ -40,7 +40,7 @@ export function initReplayViewerView({ auth, escapeHtml, openSelf = null }) {
   }
 
   function formatScore(scenario, row) {
-    if (!row) return '—';
+    if (!row) return '-';
     if (isKillLeaderboardScenario(scenario)) {
       const k = row.kills ?? row.score ?? 0;
       const acc = Number(row.accuracy);
@@ -52,7 +52,7 @@ export function initReplayViewerView({ auth, escapeHtml, openSelf = null }) {
   function statsHtml(stats) {
     const rows = [];
     const eloRank = formatRankLabel(stats.elo.rank, stats.elo.total);
-    const eloVal = stats.elo.elo != null ? `${stats.elo.elo} ELO` : '—';
+    const eloVal = stats.elo.elo != null ? `${stats.elo.elo} ELO` : '-';
     rows.push(
       `<tr><td>Ranked matchmaking</td><td class="profile-rank">${escapeHtml(eloRank)}</td><td>${escapeHtml(eloVal)}</td></tr>`
     );
@@ -71,7 +71,7 @@ export function initReplayViewerView({ auth, escapeHtml, openSelf = null }) {
   }
 
   function replayBtn(row, label, modeTitle) {
-    const title = `${modeTitle} — ${label}`;
+    const title = `${modeTitle}: ${label}`;
     const href = playHref(row.replay_file_path, title);
     const score = formatScore(row.scenario, row);
     return `<a class="btn btn-sm rvw-replay-btn" href="${escapeHtml(href)}" title="${escapeHtml(
@@ -82,7 +82,7 @@ export function initReplayViewerView({ auth, escapeHtml, openSelf = null }) {
   function replaysHtml(rows, viewingOther) {
     if (!rows.length) {
       return `<p class="view-empty">${
-        viewingOther ? 'No replays yet.' : 'No replays yet — finish a run in Training to record one.'
+        viewingOther ? 'No replays yet.' : 'No replays yet. Finish a run in Training to record one.'
       }</p>`;
     }
     const byScenario = new Map();
@@ -157,7 +157,7 @@ export function initReplayViewerView({ auth, escapeHtml, openSelf = null }) {
           <div>
             <p class="rvw-kicker">${you ? 'Your profile' : 'Player profile'}</p>
             <h2 class="rvw-name">${flag}${escapeHtml(name)}</h2>
-            <p class="rvw-meta">${escapeHtml(bits.join(' · ') || '—')}</p>
+            <p class="rvw-meta">${escapeHtml(bits.join(' · ') || '')}</p>
           </div>
           ${
             viewingOther && selfId

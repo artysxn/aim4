@@ -321,6 +321,8 @@ export async function openRoundScene({ meta, track }) {
   const v3 = createView3d({
     slug,
     pixelRatio: 1,
+    // The viewer opens with X-ray on; a clip has it only when asked (capture3d).
+    xray: false,
     sampleSlot: (slot, at, out) => track.sample(slot, at, out || {}),
     tickRange: () => ({ first: track.firstTick, last: track.lastTick, stride: track.stride })
   });

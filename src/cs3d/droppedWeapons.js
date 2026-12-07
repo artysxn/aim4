@@ -75,6 +75,9 @@ export function dropRelease({ eye, yaw, pitch, velocity = null, spread = 0 }) {
   };
 }
 
+/** How far above a dropped weapon its ambient is read, units: clear of the floor it lies on. */
+const DROP_LIGHT_LIFT = 16;
+
 export class DroppedWeapons {
   /**
    * @param {object} o
@@ -82,6 +85,8 @@ export class DroppedWeapons {
    */
   constructor({ assets } = {}) {
     this.assets = assets || null;
+    /** Lights the models as the bodies are lit (PlayerModels: dressProp / lightProp), when the owner sets it. */
+    this.props = null;
     this.root = new THREE.Group();
     this.root.name = 'droppedWeapons';
     this.world = null;
@@ -233,6 +238,11 @@ export class DroppedWeapons {
     const [sx, sy, sz] = sourceToScene(d.pos.x, d.pos.y, d.pos.z);
     d.group.position.set(sx, sy + 3, sz);
     d.group.rotation.set(d.item.slot === 'nade' ? 0 : 0.35, (d.yaw || 0) * (Math.PI / 180), 0, 'YXZ');
+    // Once more after it comes to rest, then not again: the light where it lies does not change.
+    if (d.light && !d.lit) {
+      this.props?.lightProp?.(d.light, d.group.position, DROP_LIGHT_LIFT);
+      d.lit = d.resting;
+    }
   }
 
   async _loadModel(d) {
@@ -247,8 +257,11 @@ export class DroppedWeapons {
           o.receiveShadow = true;
         }
       });
+      d.light = this.props?.dressProp?.(m) || null;
+      d.lit = false;
       d.group.add(m);
       d.proxy = false;
+      this._place(d);
       return;
     }
     d.group.add(proxyMesh(d.item.name));

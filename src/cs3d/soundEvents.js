@@ -14,7 +14,17 @@
 //     delay      seconds before it starts
 //     offsetZ    how far above the entity's origin the sound sits
 //     curve      [[distance, loudness], ...] in game units
+//     mixgroup   which of the game's mix groups it plays in (manifest.mix)
+//     stereo     [[distance, share], ...]: how much plays as the file's own
+//                stereo instead of placed in the world; null = always placed
+//     stereoTime [[seconds, share], ...]: the same over the sound's life
+//     occlusion, occlusionFreq   muffling through walls
+//     air        how much the top end thins with distance
 //   }
+//
+// What the game does with those numbers beyond the curves themselves lives in
+// its sound stack (soundstacks_csgo_mega), which the extraction tool cannot
+// decode. Where this file has to fill that in, it says so.
 // ---------------------------------------------------------------------------
 
 /**
@@ -80,17 +90,74 @@ export function eventFiles(manifest, name, out = new Set(), seen = new Set()) {
   return out;
 }
 
+/** A mix group's level from the manifest's mix table; 1 when it has none. */
+export function mixGain(manifest, group) {
+  const v = Number(manifest?.mix?.[group]);
+  return Number.isFinite(v) && v >= 0 ? v : 1;
+}
+
+/**
+ * How much of a sound plays as its own stereo file at this distance, 0..1.
+ * The rest is placed in the world. An event with no stereo curve is always
+ * placed (0); one heard at the listener's own position (distance 0, the
+ * player being watched) reads the curve's first point, which for every gun
+ * and footstep is 1: your own shots are not panned.
+ */
+export function stereoShare(e, distance) {
+  if (!e?.stereo?.length) return 0;
+  return Math.min(1, Math.max(0, curveGain(e.stereo, distance)));
+}
+
+/**
+ * Air absorption at a distance, as gains for Steam Audio's three bands (the
+ * spatialiser CS2 uses). Its default coefficients, per metre: 0.0002 below
+ * 800 Hz, 0.0017 to 8 kHz, 0.0182 above. A game unit is an inch. `mix` is the
+ * event's distance_effect_mix: 0 leaves the sound untouched.
+ *
+ * @returns {{ low: number, mid: number, high: number }}
+ */
+export function airAbsorption(distance, mix = 1) {
+  const m = Math.max(0, Number(distance) || 0) * 0.0254;
+  const k = Math.min(1, Math.max(0, Number(mix) || 0));
+  const band = (c) => 1 - k * (1 - Math.exp(-c * m));
+  return { low: band(0.0002), mid: band(0.0017), high: band(0.0182) };
+}
+
+/**
+ * What a wall between the sound and the listener does to it, as band gains.
+ *
+ * `blocked` is the share of paths from the listener to the source that hit
+ * the map, 0..1. Steam Audio passes an occluded path through its material's
+ * transmission (default material: 0.100 / 0.050 / 0.030 by band), and the
+ * event's occlusion_intensity says how much of that applies. How CS2's stack
+ * uses occlusion_frequency_scale is not readable, so it scales the high band's
+ * share only. An approximation of the stack, from the event's own numbers.
+ *
+ * @returns {{ low: number, mid: number, high: number }}
+ */
+export function occlusionBands(blocked, intensity, freqScale = 1) {
+  const o = Math.min(1, Math.max(0, Number(blocked) || 0)) * Math.min(1, Math.max(0, Number(intensity) || 0));
+  const f = Math.min(1, Math.max(0, Number(freqScale) || 0));
+  return {
+    low: 1 - o * (1 - 0.1),
+    mid: 1 - o * (1 - 0.05),
+    high: 1 - o * f * (1 - 0.03) - o * (1 - f) * (1 - 0.05)
+  };
+}
+
 /**
  * One event resolved into the voices to start: itself and its children, each
- * with the loudness it has at this distance. Voices too quiet to hear are left
- * out, which is most of them: at any distance either the near sample or the
- * distant one is carrying the sound, rarely both.
+ * with the loudness it has at this distance (event volume x distance curve x
+ * its mix group's level). Voices too quiet to hear are left out, which is most
+ * of them: at any distance either the near sample or the distant one is
+ * carrying the sound, rarely both.
  *
  * @param {object} manifest
  * @param {string} name
  * @param {number} distance
  * @param {() => number} [random]  0..1, injectable for tests
- * @returns {Array<{ file: string, gain: number, rate: number, delay: number, offsetZ: number }>}
+ * @returns {Array<{ file: string, gain: number, rate: number, delay: number, offsetZ: number,
+ *   stereo: number, stereoTime: Array|null, occlusion: number, occlusionFreq: number, air: number }>}
  */
 export function resolveVoices(manifest, name, distance, random = Math.random, out = [], seen = new Set()) {
   const e = manifest?.events?.[name];
@@ -99,14 +166,19 @@ export function resolveVoices(manifest, name, distance, random = Math.random, ou
   for (const c of e.children || []) resolveVoices(manifest, c, distance, random, out, seen);
   if (!e.files?.length) return out;
   const between = ([min, max]) => min + (max - min) * random();
-  const gain = (e.volume + between(e.volumeRand || [0, 0])) * curveGain(e.curve, distance);
+  const gain = (e.volume + between(e.volumeRand || [0, 0])) * curveGain(e.curve, distance) * mixGain(manifest, e.mixgroup);
   if (!(gain > MIN_GAIN)) return out;
   out.push({
     file: e.files[Math.min(e.files.length - 1, Math.floor(random() * e.files.length))],
     gain,
     rate: Math.max(0.25, e.pitch * (1 + between(e.pitchRand || [0, 0]))),
     delay: e.delay || 0,
-    offsetZ: e.offsetZ || 0
+    offsetZ: e.offsetZ || 0,
+    stereo: stereoShare(e, distance),
+    stereoTime: e.stereoTime?.length ? e.stereoTime : null,
+    occlusion: Number(e.occlusion) || 0,
+    occlusionFreq: Number.isFinite(Number(e.occlusionFreq)) ? Number(e.occlusionFreq) : 1,
+    air: Number(e.air) || 0
   });
   return out;
 }

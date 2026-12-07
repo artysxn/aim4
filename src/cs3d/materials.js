@@ -45,6 +45,7 @@ import {
   NodeUpdateType,
   PhysicalLightingModel,
   TextureNode,
+  abs,
   attribute,
   cameraViewMatrix,
   clamp,
@@ -63,6 +64,8 @@ import {
   normalWorld,
   normalize,
   positionWorld,
+  pow,
+  select,
   sqrt,
   roughness as roughnessNode,
   smoothstep,
@@ -80,6 +83,10 @@ import {
   vertexColor
 } from 'three/webgpu';
 import { packFetchOk } from './packFetch.js';
+import { WORLD_AO_SHARE, ambientShareAlpha } from './ambientOcclusion.js';
+import { createWaterMaterial, makeWaterProbe } from './water.js';
+import { layerColorMatrices } from './colorMatrix.js';
+import { sampledTextureBudget } from './gpuLimits.js';
 
 /** Distinguishes one library's shaders from another's; see _structureKey. */
 let librarySeq = 0;
@@ -136,13 +143,18 @@ function freeName(table, name, value, same) {
   return `${name}#${n}`;
 }
 
-/** Manifest fields that never reach a shader: names, counts, and values three reads through uniforms. */
-const KEY_DROP = new Set(['id', 'name', 'shader', 'tris', 'verts', 'idx', 'tiles', 'wrap', 'roughness', 'metalness', 'opacity', 'alphaCutoff', 'avg']);
+/**
+ * Manifest fields that never reach a shader: names, counts, and values three
+ * reads through uniforms. `tintMaskBright` is a uniform that is there with or
+ * without the field (_wireTintMask defaults it to 1), so even its presence
+ * changes nothing: as a key it split ten of Inferno's programs in two.
+ */
+const KEY_DROP = new Set(['id', 'name', 'shader', 'tris', 'verts', 'idx', 'tiles', 'wrap', 'roughness', 'metalness', 'opacity', 'alphaCutoff', 'avg', 'tintMaskBright']);
 /** Texture indices: for the shader only whether one is there matters. */
-const KEY_TEX = new Set(['base', 'normal', 'orm', 'emissiveMask', 'tintMask']);
+const KEY_TEX = new Set(['base', 'normal', 'orm', 'emissiveMask', 'tintMask', 'ao']);
 const KEY_BLEND_TEX = new Set(['base', 'normal', 'heights', 'mod', 'tintMask']);
 /** Per-material numbers the wiring reads as uniforms (_param / the material's own colour). */
-const KEY_UNIFORM = ['color', 'cc1', 'cc2', 'tintMaskBright', 'emissive', 'emissiveIntensity', 'emissiveAlbedo'];
+const KEY_UNIFORM = ['color', 'cc1', 'cc2', 'emissive', 'emissiveIntensity', 'emissiveAlbedo'];
 
 /**
  * Baked irradiance → three irradiance units. The atlas stores outgoing light
@@ -151,6 +163,34 @@ const KEY_UNIFORM = ['color', 'cc1', 'cc2', 'tintMaskBright', 'emissive', 'emiss
  * remaining factor is a taste knob the lighting sets per map.
  */
 const LM_TO_IRRADIANCE = Math.PI;
+
+/**
+ * The colour balance of the baked light, on every surface that takes it: the
+ * lightmap and the probe light baked into props alike. White unless the
+ * lighting sets it (sky.js CS2_BAKE_BALANCE).
+ */
+export const BAKE_TINT = uniform(new THREE.Color(1, 1, 1));
+
+/** `?lmdir=0`: the bake without its directional re-light, for A/B checks. */
+const LM_DIR_OFF = typeof location !== 'undefined' && new URLSearchParams(location.search).get('lmdir') === '0';
+/** `?ebw=`: environment blends draw a part of themselves instead: 1 layer weights (R layer 2, G layer 3), 2-4 a layer's corrected colour, 5-7 its raw texel, 8 the shared overlay's factor (mid grey = none). */
+const EB_WEIGHTS = typeof location !== 'undefined' ? Number(new URLSearchParams(location.search).get('ebw')) || 0 : 0;
+/** `?cctint=`: how much of a layer's g_vTextureColorTint to apply (debug; 1 = as authored). */
+const CC_TINT = (() => {
+  const v = typeof location !== 'undefined' ? new URLSearchParams(location.search).get('cctint') : null;
+  return v !== null && Number.isFinite(Number(v)) ? Number(v) : 1;
+})();
+/**
+ * `?specnorm=`: the ceiling on how far the baked light may scale a surface's
+ * sky reflection (SpecularOnlyEnvironmentNode); 0 turns the scaling off and
+ * leaves the reflection at the crushed global probe, as before.
+ */
+/** Textures at or under this size are never shrunk by the texture quality setting. */
+const TEX_SCALE_MIN = 64;
+const SPEC_NORM_MAX = (() => {
+  const v = typeof location !== 'undefined' ? new URLSearchParams(location.search).get('specnorm') : null;
+  return v !== null && Number.isFinite(Number(v)) ? Number(v) : 4;
+})();
 
 /** sin(5°): how close to the surface plane a baked light direction may lean (Valve's LIGHTMAP_DIRECTION_MIN_Z). */
 const LM_DIR_MIN_Z = 0.0872;
@@ -193,6 +233,22 @@ function directionalLightmapShading(irr, dir, normalTS) {
   const NoL = max(dot(L, normalTS), float(0));
   const lightmapZ = max(L.z, float(0.05));
   return NoL.mul(irr.sub(nonDirectional)).div(lightmapZ).add(nonDirectional);
+}
+
+/**
+ * How much of the sun a surface takes. Ordinary surfaces: N·L, clamped.
+ *
+ * `csgo_foliage` with F_TRANSMISSIVE_BACKFACE_NDOTL adds the light passing
+ * through the leaf from behind (VRF pbr.slang AddTransmissiveLight):
+ * max(0, −N·L) × light × albedo, under the same shadow, with the albedo as the
+ * transmissive colour (F_USE_ALBEDO_FOR_TRANSMISSIVE). Diffuse and
+ * transmission never both fire, so together they are |N·L| — and without the
+ * second half every leaf card turned away from the sun sat in shade, which is
+ * why bushes and trees came out a dark lump where the game's glow.
+ */
+function sunNdotL(direction, transmissive) {
+  const d = dot(transformedNormalWorld, direction);
+  return transmissive ? abs(d) : max(d, float(0));
 }
 
 /**
@@ -301,6 +357,8 @@ export class Cs3dMaterial extends THREE.MeshStandardNodeMaterial {
 
   setupLightMap(builder) {
     this._sunLobe = null;
+    this._aoShare = null;
+    this._specNorm = null;
     const lm = this.cs3d.lightmap;
     /**
      * The 3D skybox: distant scenery drawn at ×16 around the sky camera.
@@ -333,34 +391,49 @@ export class Cs3dMaterial extends THREE.MeshStandardNodeMaterial {
     // sky as one in the yard, tinted blue, and no single intensity was right
     // for both. The probe keeps its reflection (setupEnvironment) and loses its
     // diffuse — exactly the split lightmapped world geometry already uses.
+    // Muzzle flashes, fire, blasts: the same on every surface that is lit.
+    const lightsOn = this.cs3d.lights;
+    const dyn = lightsOn ? lightsOn.irradiance(positionWorld, transformedNormalWorld) : null;
+    const aoShare = this.cs3d.aoShare || null;
     if (!lm && this.cs3d.probeAmbient) {
-      let irr = attribute('_amb', 'vec3').mul(float(LM_TO_IRRADIANCE));
+      let irr = attribute('_amb', 'vec3').mul(BAKE_TINT).mul(float(LM_TO_IRRADIANCE));
+      // Texture AO darkens the ambient only (see _buildFinal).
+      if (this.cs3d.ao) irr = irr.mul(this.cs3d.ao);
       // The sun, the same analytic term the charted world uses, gated by baked
       // per-vertex visibility instead of the mask atlas. A prop was previously
       // the only thing still lit by the real DirectionalLight, whose shadow map
       // leaks through thin geometry: indoor cables and conduit sampled lit and
       // glowed as `sun ×` came up while the wall behind them stayed dark.
       const psun = this.cs3d.sun;
+      // Everything that is not ambient: the sun, and the lights that come and go.
+      let direct = dyn;
       if (psun) {
-        const nDotL = max(dot(transformedNormalWorld, psun.direction), float(0));
+        const nDotL = sunNdotL(psun.direction, this.cs3d.transmissive);
         let vis = attribute('_sun', 'float');
         if (psun.shade) vis = vis.mul(psun.shade);
-        irr = irr.add(psun.color.mul(psun.intensity).mul(nDotL).mul(vis));
+        const sunlight = psun.color.mul(psun.intensity).mul(nDotL).mul(vis);
+        direct = direct ? direct.add(sunlight) : sunlight;
         this._sunLobe = { sun: psun, visibility: vis };
       }
+      this._specNorm = irr;
+      if (aoShare) this._aoShare = ambientShareAlpha(aoShare, irr, direct, WORLD_AO_SHARE);
+      if (direct) irr = irr.add(direct);
       return new IrradianceNode(irr);
     }
     if (!lm) return super.setupLightMap(builder);
     const t = texture(lm.texture, uv(1));
     // RGBM: rgb × a × range, then the per-map intensity. This atlas is the
     // INDIRECT term only.
-    let irr = t.rgb.mul(t.a).mul(float(lm.range)).mul(lm.intensity).mul(float(LM_TO_IRRADIANCE));
+    let irr = t.rgb.mul(t.a).mul(float(lm.range)).mul(lm.intensity).mul(BAKE_TINT).mul(float(LM_TO_IRRADIANCE));
     // ...re-lit per texel by the normal map, from the direction the bake says
     // that light arrives from (see directionalLightmapShading).
     if (this.cs3d.directional && this.cs3d.normalTS) {
       const n = normalize(this.cs3d.normalTS.xyz.mul(2).sub(1));
       irr = directionalLightmapShading(irr, texture(this.cs3d.directional, uv(1)), n);
     }
+    // Texture AO on the bake only — the game's DiffuseAO; the sun below is
+    // never occluded by it (OccludeDirectDiffuse off).
+    if (this.cs3d.ao) irr = irr.mul(this.cs3d.ao);
     // The sun, analytically, exactly as the game does it: colour × N·L ×
     // baked visibility. CS2 keeps the sun out of the atlas and stores only its
     // shadow in direct_light_shadows, so a lightmapped surface with no sun
@@ -375,15 +448,36 @@ export class Cs3dMaterial extends THREE.MeshStandardNodeMaterial {
     // (shadow), which cs3d-pack inverts on the way out; a pack from before that
     // fix renders every shadow in the map as a bright patch instead.
     const sun = this.cs3d.sun;
+    let direct = dyn;
     if (sun) {
-      const nDotL = max(dot(transformedNormalWorld, sun.direction), float(0));
+      const nDotL = sunNdotL(sun.direction, this.cs3d.transmissive);
       let vis = sun.mask ? texture(sun.mask, uv(1)).r : float(1);
       // What moves between the surface and the sun: the players (bodyShadows.js).
       if (sun.shade) vis = vis.mul(sun.shade);
-      irr = irr.add(sun.color.mul(sun.intensity).mul(nDotL).mul(vis));
+      const sunlight = sun.color.mul(sun.intensity).mul(nDotL).mul(vis);
+      direct = direct ? direct.add(sunlight) : sunlight;
       this._sunLobe = { sun, visibility: vis };
     }
+    this._specNorm = irr;
+    if (aoShare) this._aoShare = ambientShareAlpha(aoShare, irr, direct, WORLD_AO_SHARE);
+    if (direct) irr = irr.add(direct);
     return new IrradianceNode(irr);
+  }
+
+  /**
+   * The ambient share of this surface's light, in alpha, for the occlusion
+   * pass (ambientOcclusion.js). Opaque surfaces only: on anything blended,
+   * alpha is the blend.
+   */
+  setupOutput(builder, outputNode) {
+    const out = super.setupOutput(builder, outputNode);
+    // A world surface lit some other way (no bake, no probes) has no share of
+    // its own; it is still the baked world, so it takes the world's tenth.
+    const on = this.cs3d.aoShare;
+    const share = this._aoShare || (on ? mix(float(1), float(WORLD_AO_SHARE), on) : null);
+    this._aoShare = null;
+    if (!share || this.transparent || this.alphaToCoverage || this.alphaHash) return out;
+    return vec4(out.rgb, share);
   }
 
   /**
@@ -410,21 +504,166 @@ export class Cs3dMaterial extends THREE.MeshStandardNodeMaterial {
   }
 }
 
-/** An EnvironmentNode that contributes reflections but no ambient diffuse. */
+/**
+ * An EnvironmentNode that contributes reflections but no ambient diffuse, and
+ * whose reflections are scaled to the light actually baked at the surface.
+ *
+ * The sky probe is one global cube map with no occlusion, so it runs at a
+ * tenth (sky.js SKY_PROBE_SCALE) or it lights cellars like the yard. A metal
+ * has no diffuse at all: its whole look is that reflection, so at a tenth
+ * every chain-link fence, railing and grating on Nuke drew near black where
+ * the game shows mid-grey steel.
+ *
+ * The game reflects local cube maps, captured in place, so a fence outdoors
+ * reflects bright surroundings and a pipe in a cellar a dark room. The same
+ * occlusion is already in the bake: scale the probe's reflection by
+ * (baked indirect irradiance here) / (the probe's own irradiance for this
+ * normal). Outdoors that is about 1 and the sky comes back at full strength;
+ * in a dark room it falls with the bake. Both sides carry the scene's
+ * environment intensity, so the crush cancels out of the ratio.
+ *
+ * The bake comes from setupLightMap (`_specNorm`), which runs before this
+ * node is built. Surfaces without one (the 3D skybox) keep the plain probe.
+ */
 export class SpecularOnlyEnvironmentNode extends THREE.EnvironmentNode {
   setup(builder) {
     const ctx = builder.context;
-    const real = ctx.iblIrradiance;
-    ctx.iblIrradiance = DISCARD_ACCUMULATOR;
+    const realRadiance = ctx.radiance;
+    const realIrradiance = ctx.iblIrradiance;
+    const norm = SPEC_NORM_MAX > 0 ? builder.material?._specNorm : null;
+    let radiance = null;
+    let probeIrr = null;
+    ctx.iblIrradiance = { addAssign: (n) => (probeIrr = n) };
+    if (norm) ctx.radiance = { addAssign: (n) => (radiance = n) };
     try {
       return super.setup(builder);
     } finally {
-      ctx.iblIrradiance = real;
+      ctx.iblIrradiance = realIrradiance;
+      ctx.radiance = realRadiance;
+      if (norm && radiance) {
+        const ratio = probeIrr ? clamp(luminance(norm).div(max(luminance(probeIrr), float(1e-5))), 0, SPEC_NORM_MAX) : float(1);
+        realRadiance.addAssign(radiance.mul(ratio));
+      }
     }
   }
 }
 
-const DISCARD_ACCUMULATOR = { addAssign() {} };
+// ---------------------------------------------------------------------------
+// csgo_environment_blend pieces (MaterialLibrary._wireEnvBlend). Ported from
+// ValveResourceFormat's surface_height_blend.slang; names follow it. `P` is
+// the material's parameter reader (a uniform per value), `i` the layer index.
+// ---------------------------------------------------------------------------
+
+/** BlendBandWeight: the new blending's weight from a signed height difference. */
+function bandWeight(difference, bf, rawHeight, softness, maskWithHeight) {
+  const s = max(softness, 1e-4);
+  const q = s.mul(0.25);
+  const ed = q.add(0.02);
+  let cf = clamp(difference.div(s.mul(2)).add(0.5), 0, 1);
+  const hi = clamp(clamp(bf.add(difference.mul(0.1)).add(0.2), 0, 1).sub(float(0.98).sub(q)).div(ed), 0, 1);
+  cf = mix(cf, float(1), hi);
+  const lo = clamp(ed.sub(clamp(bf.add(difference.mul(0.05)).sub(0.05), 0, 1)).div(ed), 0, 1);
+  cf = mix(cf, float(0), lo);
+  return clamp(cf.mul(mix(float(0.5), rawHeight, maskWithHeight)).mul(2), 0, 1);
+}
+
+/** 1 across the middle of a paint gradient, 0 over the outer 1/k of each end. */
+function paintTransition(bf, k) {
+  return clamp(bf.mul(k), 0, 1).mul(clamp(float(1).sub(bf).mul(k), 0, 1));
+}
+
+/** GetOldBorderAmount × the layer amounts: how much border each side takes (vec2: lower, upper). */
+function oldBorderAmount(P, i, b, f) {
+  const soft = P(`BK_${i}`, b.soft);
+  const spread = P(`BS_${i}`, b.spread);
+  const offset = P(`BO_${i}`, b.offset);
+  const pm = paintTransition(f.bf, 10);
+  const below = f.below.mul(f.belowScale.add(soft)).add(f.belowOff);
+  const above = f.aboveDelta.mul(f.SD.sub(soft)).add(f.aboveOff).sub(soft);
+  const aboveGrown = above.add(spread.add(offset).mul(pm));
+  const belowGrown = below.add(spread.sub(offset).mul(pm));
+  const shift = f.p.add(soft);
+  const m1 = max(below, aboveGrown).sub(shift);
+  const aX = max(below.sub(m1), 0);
+  const aY = max(aboveGrown.sub(m1), 0);
+  const m2 = max(belowGrown, above).sub(shift);
+  const bX = max(belowGrown.sub(m2), 0).add(0.001);
+  const bY = max(above.sub(m2), 0);
+  const amount = aY.div(aX.add(0.001).add(aY)).mul(bX.div(bX.add(bY)));
+  const la = P(`BA_${i}`, new THREE.Vector2(b.amount[0], b.amount[1]), 'vec2');
+  return clamp(la.mul(f.mwh).mul(2), 0, 1).mul(amount);
+}
+
+/** ApplyBlendBorder's amount for the new blending (one amount for both sides). */
+function newBorderAmount(P, i, b, difference, bf, heightScale, softness, weight, mwh) {
+  const pm = paintTransition(bf, 5);
+  const spreadP = P(`BS_${i}`, b.spread);
+  const sp = spreadP.mul(heightScale).mul(pm);
+  const so = softness.add(P(`BK_${i}`, b.soft));
+  const d = abs(difference.add(P(`BO_${i}`, b.offset)));
+  const band = float(1).sub(smoothstep(sp.sub(so), sp.add(so), d)).mul(float(1).sub(clamp(so.div(spreadP).mul(0.01), 0, 1)));
+  const la = P(`BA_${i}`, new THREE.Vector2(b.amount[0], b.amount[1]), 'vec2');
+  const side = mix(clamp(la.x.mul(mwh).mul(2), 0, 1), clamp(la.y.mul(mwh).mul(2), 0, 1), weight);
+  const amt = band.mul(clamp(pm.mul(mix(float(4), float(1), clamp(so.mul(0.5), 0, 1))), 0, 1)).mul(side);
+  return vec2(amt, amt);
+}
+
+/** Hue-preserving recolour (ColorizeTint): the tint's hue at the albedo's own luminance. */
+function colorizeTint(albedo, tint, amount) {
+  const tn = normalize(max(tint, vec3(0.001)));
+  const L = luminance(albedo);
+  const hi = max(tint.x, max(tint.y, tint.z));
+  const k = min(L.div(luminance(tn)), L.mul(3).mul(hi));
+  return clamp(mix(albedo, tn.mul(k), amount), 0, 1);
+}
+
+/** ApplyBorderSides: recolour both sides of a seam, each by its own amount. */
+function borderSides(P, i, b, lower, upper, amounts, mask) {
+  const tint = P(`BT_${i}`, new THREE.Vector3(b.tint[0], b.tint[1], b.tint[2]), 'vec3');
+  const w = amounts.mul(mask);
+  if (b.mode === 3) {
+    return [mix(lower, colorizeTint(lower, tint, mask), amounts.x), mix(upper, colorizeTint(upper, tint, mask), amounts.y)];
+  }
+  if (b.mode === 1) return [mix(lower, tint, w.x), mix(upper, tint, w.y)];
+  const t = b.mode === 2 ? tint.mul(2) : tint;
+  return [lower.mul(mix(vec3(1), t, w.x)), upper.mul(mix(vec3(1), t, w.y))];
+}
+
+/** A colour texture's mean (sRGB bytes) as the linear pivot MatrixColorCorrect2 takes. */
+function pivotOf(avg) {
+  return avg ? avg.map((v) => Math.pow(v / 255, 2.2)) : [0.18, 0.18, 0.18];
+}
+
+/** What of a colour correction shapes the program: its mode (absent on packs before modes) and whether the tinted term is live. */
+function ccShape(cc) {
+  return `${cc.mode ?? 'x'}${cc.adj === false ? 'n' : ''}`;
+}
+
+/**
+ * ApplySharedColorOverlay's factor: the overlay texel as a signed offset
+ * (linear × 2 − 1), lifted and dropped with their own contrasts.
+ */
+function overlayFactor(texel, bc, dc) {
+  const one = vec3(1);
+  const o = texel.mul(2).sub(1);
+  const lift = one.sub(pow(max(one.sub(max(o, vec3(0))), vec3(1e-9)), vec3(bc))).mul(bc);
+  const drop = pow(max(one.add(min(o, vec3(0))), vec3(1e-9)), vec3(dc)).sub(one).mul(dc);
+  return max(vec3(0), one.add(lift).add(drop));
+}
+
+/** CombineColor: optional mod2x overlay of the upper layer, then a replace toward it. */
+function combineColor(P, i, lower, upper, w, l) {
+  let o = lower;
+  if (l.cOverlay > 0) o = lower.mul(mix(vec3(1), pow(clamp(upper, 0, 1), vec3(1 / 2.2)).mul(2), w.mul(P(`CO_${i}`, l.cOverlay))));
+  return mix(o, upper, w.mul(P(`CR_${i}`, l.cReplace)));
+}
+
+/** CombineNormal: fold the upper normal onto the lower, then replace toward it (tangent space). */
+function combineNormal(P, i, lower, upper, w, l, gate) {
+  const folded = normalize(lower.add(upper).sub(vec3(0, 0, 1)));
+  const kept = mix(lower, folded, w.mul(P(`NK_${i}`, l.nCombine)));
+  return mix(kept, upper, w.mul(P(`NR_${i}`, l.nReplace)).mul(gate));
+}
 
 /** Camera-independent per-map lightmap intensity, shared by every material. */
 export function makeLightmapUniform(v = 1) {
@@ -459,10 +698,14 @@ export class MaterialLibrary {
     this.versionQuery = versionQuery;
     /** Part of every structural key: shaders never share across libraries (their lightmaps differ). */
     this.libId = ++librarySeq;
-    // WebGPURenderer has no `.capabilities`; WebGPU guarantees 16.
+    /** Texture quality: 1 as packed, 0.5 / 0.25 shrink every texture at decode (opts.textureScale). */
+    this.textureScale = Math.min(1, Math.max(0.125, Number(opts.textureScale) || 1));
+    // WebGPURenderer has no `.capabilities`; WebGPU guarantees 16. The lowest
+    // texture quality filters at 4.
     this.anisotropy = renderer?.capabilities?.getMaxAnisotropy
       ? Math.min(16, renderer.capabilities.getMaxAnisotropy())
       : 16;
+    if (this.textureScale <= 0.25) this.anisotropy = Math.min(this.anisotropy, 4);
     this.interim = new Map(); // id → flat-colour material shown until textures land
     this.final = new Map(); // id → textured material
     this.flat = null; // id → unlit grey, while the flat view is on (setFlat)
@@ -504,11 +747,28 @@ export class MaterialLibrary {
        * Fixed at construction, because the materials compile it in.
        */
       shade: opts.sunShade || null,
+      /**
+       * Optional switch from the occlusion pass. With it, a surface this sun
+       * lights writes the ambient share of its light into alpha (see
+       * ambientOcclusion.js). Fixed at construction, like `shade`.
+       */
+      aoShare: opts.aoShare || null,
       /** Scale on the sun's highlight (SunLobeLightingModel); the look's `spec` knob. */
       specular: uniform(1)
     };
     /** The 3D skybox's own ambient; see setSkyAmbient. */
     this.skyAmbient = uniform(new THREE.Color(0, 0, 0));
+    /**
+     * Muzzle flashes, fire, blasts (dynamicLights.js): added to every lit
+     * surface's irradiance. Fixed at construction, because it compiles in.
+     */
+    this.dynamicLights = opts.dynamicLights || null;
+    // A three-layer blend with its shared colour overlay samples 17 textures
+    // (gpuLimits.js). Where the device cannot give that many the overlay goes,
+    // a ±15% tone, rather than the whole pipeline and every frame with it.
+    if (sampledTextureBudget(renderer) < 17) {
+      for (const m of manifest.materials || []) if (m.envBlend?.l3 && m.envBlend.overlay) m.envBlend.overlay = undefined;
+    }
     this._buildInterim();
   }
 
@@ -650,7 +910,7 @@ export class MaterialLibrary {
     if (lightmapped) {
       const lm = this.lightmap;
       const t = texture(lm.texture, uv(1));
-      let light = t.rgb.mul(t.a).mul(float(lm.range)).mul(lm.intensity);
+      let light = t.rgb.mul(t.a).mul(float(lm.range)).mul(lm.intensity).mul(BAKE_TINT);
       const sun = this.sun;
       if (sun) {
         const nDotL = max(dot(transformedNormalWorld, sun.direction), float(0));
@@ -660,7 +920,7 @@ export class MaterialLibrary {
       }
       mat.colorNode = albedo.mul(light);
     } else if (this.probeAmbient && this.sunVis && !m.sky) {
-      let light = attribute('_amb', 'vec3');
+      let light = attribute('_amb', 'vec3').mul(BAKE_TINT);
       const sun = this.sun;
       if (sun) {
         const nDotL = max(dot(transformedNormalWorld, sun.direction), float(0));
@@ -748,14 +1008,40 @@ export class MaterialLibrary {
     // Values the wiring reads through _param or materialReference: only
     // whether each one is there shapes the program.
     for (const k of KEY_UNIFORM) if (k in shape) shape[k] = shape[k] !== undefined && shape[k] !== null && shape[k] !== false;
+    // A colour correction's mode and whether its tinted term is live change the code.
+    for (const k of ['cc1', 'cc2']) if (m[k]) shape[k] = ccShape(m[k]);
     if (m.envTint) shape.envTint = { l1: !!m.envTint.l1?.on, l2: !!m.envTint.l2?.on };
     if (m.blend) {
       const b = {};
       for (const [k, v] of Object.entries(m.blend)) {
         if (k === 'scale2' || k === 'softness') continue;
+        // Read through _param: only being there shapes the program.
+        if (k === 'border' || k === 'tint1' || k === 'tint2') {
+          b[k] = !!v;
+          continue;
+        }
         b[k] = KEY_BLEND_TEX.has(k) ? has(v) : v;
       }
       shape.blend = b;
+    }
+    if (m.envBlend) {
+      const eb = m.envBlend;
+      shape.envBlend = {
+        nb: !!eb.newBlending,
+        l: eb.layers.map((l) => ({
+          uv: l.uvSet,
+          nc: l.nContrast !== 1,
+          f: !!l.facing,
+          b: l.border ? [l.border.mode, !!l.border.tintMask] : 0,
+          o: l.cOverlay > 0,
+          cc: l.cc ? ccShape(l.cc) : 0
+        })),
+        l3: eb.l3 ? { base: has(eb.l3.base), normal: has(eb.l3.normal), tintMask: has(eb.l3.tintMask) } : 0,
+        ov: eb.overlay
+          ? [eb.overlay.uvSet, has(eb.overlay.tex), eb.newBlending ? (eb.overlay.ts || []).map(Math.sign) : [eb.overlay.mode, eb.overlay.tmMode]]
+          : 0
+      };
+      if (m.envTint) shape.envTint = { ...shape.envTint, l3: !!m.envTint.l3?.on };
     }
     return `cs3d:${this.libId}:${JSON.stringify(lighting)}:${JSON.stringify(shape)}`;
   }
@@ -942,6 +1228,9 @@ export class MaterialLibrary {
     // before it decoded fell back to the constant mask for good — which
     // differed from one load to the next on Inferno.
     if (m.blend) for (const k of ['base', 'normal', 'heights', 'mod', 'tintMask']) if (m.blend[k] !== undefined) out.push(m.blend[k]);
+    if (m.envBlend?.l3) for (const k of ['base', 'normal', 'tintMask']) if (m.envBlend.l3[k] !== undefined) out.push(m.envBlend.l3[k]);
+    if (m.envBlend?.overlay?.tex !== undefined) out.push(m.envBlend.overlay.tex);
+    if (m.ao !== undefined) out.push(m.ao);
     return out;
   }
 
@@ -1075,7 +1364,17 @@ export class MaterialLibrary {
     const blob = new Blob([bytes], { type: 'image/webp' });
     // No premultiply: alpha is a cut-out mask, and premultiplying darkens the
     // rims of every leaf. No colour conversion: colour management is three's.
-    const bitmap = await createImageBitmap(blob, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
+    const opts = { premultiplyAlpha: 'none', colorSpaceConversion: 'none' };
+    // Texture quality (textureScale): shrunk while decoding, so the GPU never
+    // holds the full size. Blend thresholds stay as packed: a resampled
+    // threshold puts a ragged edge on every painted transition.
+    const s = this.textureScale;
+    if (s < 1 && e.w > TEX_SCALE_MIN && e.h > TEX_SCALE_MIN && e.kind !== 'blend') {
+      opts.resizeWidth = Math.max(TEX_SCALE_MIN, Math.round(e.w * s));
+      opts.resizeHeight = Math.max(TEX_SCALE_MIN, Math.round(e.h * s));
+      opts.resizeQuality = 'high';
+    }
+    const bitmap = await createImageBitmap(blob, opts);
     if (this.aborted) return;
     this.textures[i] = makeTexture(bitmap, { srgb: e.kind === 'base', anisotropy: this.anisotropy });
     this._upload(this.textures[i]);
@@ -1115,6 +1414,7 @@ export class MaterialLibrary {
     const base = m.base !== undefined ? this.textures[m.base] : null;
     const normal = m.normal !== undefined ? this.textures[m.normal] : null;
     const orm = m.orm !== undefined ? this.textures[m.orm] : null;
+    if (m.water) return this._buildWater(m, normal);
     let mat;
     if (m.effect) {
       mat = this._buildEffect(m, base);
@@ -1130,6 +1430,12 @@ export class MaterialLibrary {
             mod: m.blend.mod !== undefined ? this.textures[m.blend.mod] : null,
             scale2: m.blend.scale2 || [1, 1],
             softness: m.blend.softness ?? 0.5,
+            // csgo_lightmappedgeneric (packs that carry `mode`): R = the
+            // threshold, G = mode 1's per-texel softness; edge band; tints.
+            mode: m.blend.mode,
+            border: m.blend.border || null,
+            tint1: m.blend.tint1 || null,
+            tint2: m.blend.tint2 || null,
             // Each layer's own albedo adjust, applied before the mix, with the
             // texture averages the contrast pivots on.
             cc1: m.cc1 || null,
@@ -1167,7 +1473,12 @@ export class MaterialLibrary {
         probeAmbient: !m.lightmapped && this.probeAmbient && !m.sky,
         sky: !!m.sky,
         skyAmbient: m.sky ? this.skyAmbient : null,
-        directional: lightmapped ? this.directional : null
+        directional: lightmapped && !LM_DIR_OFF ? this.directional : null,
+        // Lit surfaces only: the 3D skybox is a mile off and unlit ones take no light.
+        lights: m.sky ? null : this.dynamicLights,
+        aoShare: m.sky ? null : this.sun.aoShare,
+        // csgo_foliage F_TRANSMISSIVE_BACKFACE_NDOTL: the sun through the leaf (see sunNdotL).
+        transmissive: !!m.transmissive
       });
       // `factor` is only the tints the pack invents (water fog, glass, unlit
       // black). A vmat's own g_vColorTint is NOT here: it already rides on each
@@ -1201,17 +1512,26 @@ export class MaterialLibrary {
         mat.metalness = orm ? 1 : 0;
         mat.roughnessMap = orm;
         mat.metalnessMap = orm;
-        // AO only where the light is dynamic. On a lightmapped surface the
-        // bake already contains the occlusion, in the right places and at the
-        // right strength; multiplying the texture's AO in on top darkened
-        // exactly the creases the bake had darkened, which is the blotchy,
-        // muddy shading in corners.
-        mat.aoMap = lightmapped ? null : orm;
-        if (orm) orm.channel = 0;
-        mat.aoMapIntensity = 1;
+        // Texture AO goes on the INDIRECT light only — the bake and the probes
+        // — never on the sun, which is what the game does (DiffuseAO on
+        // ambient, OccludeDirectDiffuse off). It is read in setupLightMap from
+        // `cs3d.ao`, not through three's aoMap, because the sun rides in the
+        // same irradiance there and three would darken it too.
+        //
+        // Only from packs that know which channel and which UV set the AO is
+        // on (`aoOrm` / `ao`). Older packs read csgo_complex's AO through the
+        // wrong UV set, which is the blotchy, muddy corners that had texture
+        // AO switched off on everything lightmapped.
+        mat.aoMap = null;
+        if (m.ao !== undefined && this.textures[m.ao]) {
+          mat.cs3d.ao = this._slot(mat, 'ao', this.textures[m.ao], attribute('_uv2', 'vec2')).r;
+        } else if (m.aoOrm && orm) {
+          mat.cs3d.ao = this._slot(mat, 'orm', orm, uv(0)).r;
+        }
       }
       if (m.emissive) this._wireEmissive(mat, m, base);
-      if (blend && blend.base && base) this._wireBlend(mat, base, normal, blend);
+      if (m.envBlend && m.blend && !m.water && !m.glass) this._wireEnvBlend(mat, m, base, normal, orm);
+      else if (blend && blend.base && base) this._wireBlend(mat, base, normal, blend);
       // One layer: colour correction and, on csgo_environment, the game's tint.
       else if (m.cc1 || m.envTint) this._wireEnvSingle(mat, base, m, m.envTint && m.tintMask !== undefined ? this.textures[m.tintMask] : null);
       // A dedicated tint mask (csgo_complex and friends). csgo_environment
@@ -1232,6 +1552,8 @@ export class MaterialLibrary {
           dir: !!mat.cs3d.normalTS,
           sun: !!(lightmapped || (this.probeAmbient && this.sunVis) || m.sky),
           shade: !!this.sun.shade,
+          ao: !!this.sun.aoShare,
+          dyn: !!this.dynamicLights,
           probe: !m.lightmapped && this.probeAmbient && !m.sky,
           sky: !!m.sky
         });
@@ -1271,6 +1593,31 @@ export class MaterialLibrary {
       mat.polygonOffsetUnits = -2;
       mat.depthWrite = false;
     }
+    return mat;
+  }
+
+  /**
+   * Water (water.js). The pack's `normal` slot on a water material is its
+   * wave map. The 3D skybox's water is drawn in its own pass at its own
+   * scale, so it does not read the frame under it: it is deep water.
+   */
+  _buildWater(m, waves) {
+    const screen = !m.sky && !!this.renderer?.backend?.isWebGPUBackend;
+    // One reflection probe per water vmat (water.js captureWaterProbes),
+    // shared by name with its 3D skybox copy: Anubis' sea is the coast's
+    // material drawn again out to the horizon, and should reflect the same.
+    this.waterProbes ??= new Map();
+    let probe = this.waterProbes.get(m.name);
+    if (!probe) {
+      probe = Object.assign(makeWaterProbe(), { ids: new Set(), hide: new Set() });
+      this.waterProbes.set(m.name, probe);
+    }
+    probe.hide.add(m.id);
+    if (!m.sky) probe.ids.add(m.id);
+    const mat = createWaterMaterial({ fx: m.waterFx || {}, waves, time: this.time, sun: this.sun, screen, probe });
+    mat.name = `m${m.id}`;
+    mat.userData = { id: m.id, decal: false, alphaMode: m.alphaMode, lightmapped: false, water: true };
+    if (m.doubleSided || m.sky) mat.side = THREE.DoubleSide;
     return mat;
   }
 
@@ -1403,19 +1750,58 @@ export class MaterialLibrary {
    */
   _correct(mat, layer, rgb, cc, avg) {
     if (!cc) return rgb;
-    // The game's MatrixColorCorrect2, in order: contrast about the TEXTURE'S
-    // AVERAGE colour (not mid grey), then brightness, then saturation about
-    // the luminance axis. `avg` is the pack's per-texture mean, sRGB bytes.
-    //
-    // All three always run, with the material's numbers as uniforms (see
-    // _param): an identity step costs a multiply-add, and skipping the ones a
-    // vmat leaves at 1 is what split one shape into a program per combination.
-    const pivot = avg ? new THREE.Vector3(...avg.map((v) => Math.pow(v / 255, 2.2))) : new THREE.Vector3(0.18, 0.18, 0.18);
-    const p = this._param(mat, `${layer}Pivot`, pivot, 'vec3');
-    let c = rgb.sub(p).mul(this._param(mat, `${layer}Con`, cc.con ?? 1, 'float')).add(p);
-    c = c.mul(this._param(mat, `${layer}Bri`, cc.bri ?? 1, 'float'));
-    c = mix(vec3(luminance(c)), c, this._param(mat, `${layer}Sat`, cc.sat ?? 1, 'float'));
-    return clamp(c, 0, 1);
+    // The game's MatrixColorCorrect2 (src/cs3d/colorMatrix.js), built on the
+    // CPU and applied as three rows and an offset: contrast about the
+    // TEXTURE'S AVERAGE colour, then brightness, then Valve's saturation.
+    // `avg` is the pack's per-texture mean, sRGB bytes. The matrix entries are
+    // uniforms (see _param), so every correction shares one program.
+    const { adjust } = layerColorMatrices(cc, pivotOf(avg));
+    return clamp(this._applyRows(rgb, this._rowParams(mat, `${layer}A`, adjust)), 0, 1);
+  }
+
+  /** A { rows, off } colour transform as four vec3 uniforms. */
+  _rowParams(mat, name, t) {
+    const v = (a) => new THREE.Vector3(a[0], a[1], a[2]);
+    return {
+      r0: this._param(mat, `${name}0`, v(t.rows[0]), 'vec3'),
+      r1: this._param(mat, `${name}1`, v(t.rows[1]), 'vec3'),
+      r2: this._param(mat, `${name}2`, v(t.rows[2]), 'vec3'),
+      o: this._param(mat, `${name}O`, v(t.off), 'vec3')
+    };
+  }
+
+  _applyRows(rgb, R) {
+    return vec3(dot(R.r0, rgb), dot(R.r1, rgb), dot(R.r2, rgb)).add(R.o);
+  }
+
+  /**
+   * One csgo_environment layer's albedo from its texel, as SampleHeightLayer
+   * does it (see ccOf in cs3d-pack):
+   *
+   *   corrected = mode 1 ? adjust(texel) : texel
+   *   tinted    = colorAdjust(texel), or the texel when the shader's adjust is the identity
+   *   albedo    = saturate(mix(corrected, tinted, tintMask))
+   *
+   * adjust is MatrixColorCorrect2, colorAdjust the same followed by
+   * MatrixColorTint2 (colorMatrix.js). A pack from before the modes (no
+   * `cc.mode`) only ever carried mode 1 and no tint, and drew the correction
+   * everywhere; that stays as it was.
+   */
+  _layerAlbedo(mat, layer, raw, cc, avg, mask) {
+    if (!cc) return raw;
+    if (cc.mode === undefined || !mask) return this._correct(mat, layer, raw, cc, avg);
+    const tint = cc.tint ? cc.tint.map((x) => 1 + (x - 1) * CC_TINT) : undefined;
+    const M = layerColorMatrices({ ...cc, tint }, pivotOf(avg));
+    const corrected = cc.mode === 1 ? this._applyRows(raw, this._rowParams(mat, `${layer}A`, M.adjust)) : raw;
+    const tinted = cc.adj === false ? raw : this._applyRows(raw, this._rowParams(mat, `${layer}T`, M.colorAdjust));
+    return clamp(mix(corrected, tinted, mask), 0, 1);
+  }
+
+  /** The csgo_environment tint mask, ContrastBrightness(height.g); the constant stands in for a missing map. */
+  _tintMaskOf(mat, name, layer, maskNode) {
+    const P = (k, v) => this._param(mat, `${name}${k}`, v, 'float');
+    const raw = maskNode ?? P('Const', layer.const ?? 0.5);
+    return clamp(raw.sub(0.5).mul(P('Contrast', layer.contrast ?? 1)).add(0.5).mul(P('Bright', layer.bright ?? 1)), 0, 1);
   }
 
   /**
@@ -1458,13 +1844,319 @@ export class MaterialLibrary {
   _wireEnvSingle(mat, base, m, mask1) {
     if (!base) return;
     const src = this._slot(mat, 'base', base, uv(0));
-    let rgb = this._correct(mat, 'cc1', src.rgb, m.cc1, m.avg);
     const et = m.envTint;
-    if (et) {
-      const maskNode = mask1 ? this._slot(mat, 'tintMask', mask1, uv(0)).r : null;
-      rgb = this._envTintLayer(mat, 'et1', rgb, vertexColor().gba, et.l1, maskNode, et.amount);
-    }
+    const maskNode = et && mask1 ? this._slot(mat, 'tintMask', mask1, uv(0)).r : null;
+    let rgb = this._layerAlbedo(mat, 'cc1', src.rgb, m.cc1, m.avg, et?.l1 ? this._tintMaskOf(mat, 'et1', et.l1, maskNode) : null);
+    if (et) rgb = this._envTintLayer(mat, 'et1', rgb, vertexColor().gba, et.l1, maskNode, et.amount);
     mat.colorNode = vec4(rgb.mul(materialReference('color', 'color')), src.a);
+  }
+
+  /**
+   * `csgo_environment_blend`, as the game runs it — VRF's
+   * csgo_environment_blend.frag, surface_height_blend.slang and
+   * surface_height_layers.slang, step for step where it shows:
+   *
+   *   - up to three layers, each on its own UV set (mesh UV, second UV, or
+   *     projected on the world axes) and its own rotate/scale/offset;
+   *   - layer 2 (and 3) let through by the vertex paint where its HEIGHT,
+   *     scaled and zeroed per layer, beats what is below — the "old" band
+   *     overlap or, with F_USE_NEW_BLENDING (all of Cache), the height-band
+   *     carry — with a per-material softness the old reader never found;
+   *   - paint faded by how much the surface faces a direction (moss on tops);
+   *   - normals combined or replaced per layer, not lerped;
+   *   - a tinted band along each seam (F_BLEND_EFFECTS).
+   *
+   *   - the shared colour overlay over the finished stack (stains, patches,
+   *     Ancient's murals), and each layer's colour correction and texture tint
+   *     through its tint mask.
+   *
+   * Left out on purpose: wetness, bevels, detail normals, the vertex colour
+   * (ApplyVertexColor), and the projected layers' normal maps (they keep the
+   * surface's own). Layers 2-3 have no AO or roughness texture of their own
+   * here — the pack ships their means.
+   *
+   * Heights ride in each layer's normal map, in B; Z is rebuilt from X and Y.
+   */
+  _wireEnvBlend(mat, m, base1, normal1, orm) {
+    const eb = m.envBlend;
+    const L = eb.layers;
+    const three = L.length === 3;
+    const P = (k, v, t = 'float') => this._param(mat, `eb${k}`, v, t);
+    const paint = attribute('_paint', 'vec4');
+    const up = vec3(0, 0, 1);
+    const geoN = normalize(normalWorld);
+    // --- per-layer sampling ------------------------------------------------
+    const uvOf = (i) => {
+      const l = L[i];
+      if (l.uvSet === 0) return null;
+      const src = l.uvSet === 2 ? attribute('_uv2', 'vec2') : uv(0);
+      const x0 = P(`X0_${i}`, new THREE.Vector3(...l.x0), 'vec3');
+      const x1 = P(`X1_${i}`, new THREE.Vector3(...l.x1), 'vec3');
+      return vec2(dot(x0.xy, src).add(x0.z), dot(x1.xy, src).add(x1.z));
+    };
+    // World-axis projection (SampleMaterialTexture with uvSet 0): Source
+    // position × (-1, 1, -1) / 64 on the planes the normal faces most. Source
+    // is (x, -z, y) of this world. Weights as GetPlanarWeights: a plane counts
+    // once the normal is within ~55° of its axis, so at most two do.
+    const plane = (() => {
+      const p = positionWorld.mul(1 / 64);
+      const sx = p.x.negate();
+      const sy = p.z;
+      const sz = p.y.negate();
+      const an = abs(vec3(geoN.x, geoN.z, geoN.y));
+      const w = clamp(an.sub(0.5773).mul(2.3657441), 0, 1);
+      const sum = w.x.add(w.y).add(w.z).add(1e-5);
+      return { uvX: vec2(sy, sz), uvY: vec2(sx, sz), uvZ: vec2(sx, sy), w: w.div(sum) };
+    })();
+    const planarAt = (slot, tex, sc) =>
+      this._slot(mat, slot, tex, plane.uvX.mul(sc))
+        .mul(plane.w.x)
+        .add(this._slot(mat, slot, tex, plane.uvY.mul(sc)).mul(plane.w.y))
+        .add(this._slot(mat, slot, tex, plane.uvZ.mul(sc)).mul(plane.w.z));
+    const sampleAt = (i, slot, tex) => {
+      const uvN = layerUv[i];
+      if (uvN) return this._slot(mat, slot, tex, uvN);
+      return planarAt(slot, tex, P(`Sc_${i}`, new THREE.Vector2(...L[i].scale), 'vec2'));
+    };
+    const layerUv = L.map((_, i) => uvOf(i));
+    const texs = [
+      { base: base1, normal: normal1, slots: ['base', 'normal'] },
+      { base: this.textures[m.blend.base], normal: this.textures[m.blend.normal], slots: ['blendBase', 'blendNormal'] },
+      three ? { base: this.textures[eb.l3?.base], normal: this.textures[eb.l3?.normal], slots: ['l3Base', 'l3Normal'] } : null
+    ];
+    const layers = L.map((l, i) => {
+      const t = texs[i];
+      const c = t.base ? sampleAt(i, t.slots[0], t.base) : vec4(0.5, 0.5, 0.5, 1);
+      // Projected layers keep the surface's own normal (their texel is in the
+      // plane's frame, not the mesh's); their height still drives the blend.
+      const nh = t.normal ? sampleAt(i, t.slots[1], t.normal) : vec4(0.5, 0.5, 0.5, 1);
+      const xy = nh.xy.mul(2).sub(1);
+      let n = layerUv[i] ? vec3(xy, sqrt(clamp(float(1).sub(dot(xy, xy)), 0, 1))) : up;
+      if (layerUv[i] && l.nContrast !== 1) n = normalize(mix(up, n, P(`NC_${i}`, l.nContrast)));
+      return { c, n, h: nh.z, l };
+    });
+    // --- colour, per layer: correction, then the instance tint -------------
+    const tint = vertexColor().gba;
+    const et = m.envTint;
+    const ccs = [m.cc1, m.cc2, L[2]?.cc];
+    const avgs = [m.avg, this.manifest.tex?.dir?.[m.blend.base]?.avg, L[2]?.avg];
+    const maskTex = [
+      et && m.tintMask !== undefined ? this.textures[m.tintMask] : null,
+      et && m.blend.tintMask !== undefined ? this.textures[m.blend.tintMask] : null,
+      et && eb.l3?.tintMask !== undefined ? this.textures[eb.l3.tintMask] : null
+    ];
+    const maskSlots = ['tintMask', 'blendTintMask', 'l3TintMask'];
+    const tintCfg = [et?.l1, et?.l2, et?.l3 ? { ...et.l3, const: eb.l3?.maskConst ?? et.l3.const } : null];
+    const tintMasks = [];
+    const cols = layers.map((ly, i) => {
+      const mt = maskTex[i] ? sampleAt(i, maskSlots[i], maskTex[i]).r : null;
+      const cfg = tintCfg[i];
+      // The tint mask after its contrast/brightness: the colour correction's
+      // mix, the seam borders and the shared overlay all read it.
+      const tm = cfg ? this._tintMaskOf(mat, `et${i + 1}`, cfg, mt) : float(1);
+      tintMasks.push(tm);
+      let rgb = this._layerAlbedo(mat, `cc${i + 1}`, ly.c.rgb, ccs[i], avgs[i], cfg ? tm : null);
+      if (et && cfg) rgb = this._envTintLayer(mat, `et${i + 1}`, rgb, tint, cfg, mt, et.amount);
+      return rgb;
+    });
+    // --- weights -------------------------------------------------------------
+    const h1 = layers[0].h;
+    const s1 = P('S_0', L[0].hScale);
+    const z1 = P('Z_0', L[0].hZero);
+    const facingMask = (l, i) => {
+      if (!l.facing) return float(1);
+      const dir = normalize(P(`FD_${i}`, new THREE.Vector3(...l.facing.dir), 'vec3'));
+      const facing = dot(dir, geoN);
+      const spread = P(`FS_${i}`, l.facing.spread);
+      const soft = P(`FK_${i}`, Math.max(1e-3, l.facing.soft));
+      return clamp(facing.sub(1).add(spread.mul(2)).div(soft.mul(2)).add(0.5), 0, 1);
+    };
+    const bf2 = clamp(paint.x.mul(1.1).sub(0.05), 0, 1).mul(facingMask(L[1], 1));
+    const p2 = max(min(paint.w.add(P('K_1', L[1].soft)), 1), 1e-4);
+    const h2 = layers[1].h;
+    const s2 = P('S_1', L[1].hScale);
+    const z2 = P('Z_1', L[1].hZero);
+    const mwh2 = mix(float(0.5), h2, P('M_1', L[1].maskH));
+    let W2;
+    let gate2 = float(1);
+    let old2 = null;
+    let new2 = null;
+    if (!eb.newBlending) {
+      const SB = s1.add(p2);
+      const SA = s2.add(p2);
+      const SD = s2.sub(p2);
+      const below = h1.sub(z1).mul(SB);
+      const aboveOff = mix(z1.negate().mul(SB).sub(float(1).sub(z2).mul(SA)).sub(p2), float(1).sub(z1).mul(SB).add(z2.mul(SA)), bf2);
+      const above = h2.sub(z2).mul(SD).add(aboveOff);
+      const mm = max(below, above);
+      const wx = max(below.sub(mm).add(p2), 0);
+      const wy = max(above.sub(mm).add(p2), 0);
+      W2 = clamp(wy.div(wx.add(1e-4).add(wy)).mul(mwh2).mul(2), 0, 1);
+      gate2 = clamp(h2.sub(z2).mul(SD).add(aboveOff).add(z2).sub(below), 0, 1);
+      old2 = { below, SB, SD, aboveOff, p: p2, mwh: mwh2 };
+    } else {
+      const under1 = h1.sub(z1).mul(s1);
+      const signed2 = bf2.mul(2).sub(1);
+      const hps = h2.sub(z2).mul(s2).add(signed2);
+      const diff = hps.sub(under1.mul(P('U_1', L[1].under)));
+      W2 = select(bf2.greaterThan(0), bandWeight(diff, bf2, h2, p2, P('M_1', L[1].maskH)), float(0));
+      const on = W2.greaterThan(0.05);
+      new2 = {
+        diff,
+        signedRaw: select(bf2.greaterThan(0), signed2, float(0)),
+        signedCarry: select(on, signed2.mul(W2), float(0)),
+        under: select(on, mix(under1, max(under1, hps), W2), under1),
+        p: p2,
+        mwh: mwh2
+      };
+    }
+    const cw2 = select(W2.greaterThan(0.05), W2, float(0));
+    let W3 = null;
+    let cw3 = null;
+    let gate3 = float(1);
+    let old3 = null;
+    let new3 = null;
+    if (three) {
+      const bf3 = clamp(paint.y.mul(1.1).sub(0.05), 0, 1).mul(facingMask(L[2], 2));
+      const p3 = max(min(paint.w.add(P('K_2', L[2].soft)), 1), 1e-4);
+      const h3 = layers[2].h;
+      const s3 = P('S_2', L[2].hScale);
+      const z3 = P('Z_2', L[2].hZero);
+      const mwh3 = mix(float(0.5), h3, P('M_2', L[2].maskH));
+      if (!eb.newBlending) {
+        const SA3 = s3.add(p3);
+        const SD3 = s3.sub(p3);
+        const off3 = mix(z1.negate().mul(old2.SB).sub(float(1).sub(z3).mul(SA3)).sub(p3), float(1).sub(z1).mul(old2.SB).add(z3.mul(SA3)), bf3);
+        const above3 = h3.sub(z3).mul(SD3).add(off3);
+        const height1 = old2.below;
+        const height2 = h2.sub(z2).mul(old2.SD);
+        const hLower = select(W2.greaterThan(0.05), mix(height1, height2, W2), height1);
+        const mm = max(hLower, above3);
+        const wx = max(height1.sub(mm).add(p3), 0);
+        const wy = max(height2.add(old2.aboveOff).sub(mm).add(p3), 0);
+        const wz = max(above3.sub(mm).add(p3), 0);
+        W3 = clamp(wz.div(wx.add(1e-4).add(wy).add(wz)).mul(mwh3).mul(2), 0, 1);
+        gate3 = clamp(h3.sub(z3).mul(SD3).add(off3).add(z3).sub(hLower), 0, 1);
+        old3 = {
+          below: mix(h1.sub(z1), h2.sub(z2), W2),
+          belowScale: mix(old2.SB, old2.SD, W2),
+          belowOff: select(W2.greaterThan(0.05), old2.aboveOff.mul(W2), float(0)),
+          aboveDelta: h3.sub(z3),
+          SD: SD3,
+          aboveOff: off3,
+          p: p3,
+          mwh: mwh3
+        };
+      } else {
+        const signed3 = bf3.mul(2).sub(1);
+        const hps3 = h3.sub(z3).mul(s3).add(signed3).add(max(new2.signedRaw, 0));
+        const diff3 = hps3.sub(mix(new2.signedCarry, new2.under, P('U_2', L[2].under)));
+        W3 = select(bf3.greaterThan(0), bandWeight(diff3, bf3, h3, p3, P('M_2', L[2].maskH)), float(0));
+        new3 = { diff: diff3, hScale: max(abs(mix(s1, s2, W2)), abs(s3)), p: p3, mwh: mwh3 };
+      }
+      cw3 = select(W3.greaterThan(0.05), W3, float(0));
+      new3 && (new3.bf = bf3);
+      old3 && (old3.bf = bf3);
+    }
+    // --- seam borders (F_BLEND_EFFECTS), then the composite ------------------
+    let below = cols[0];
+    let upper2 = cols[1];
+    const tm12 = mix(tintMasks[0], tintMasks[1], W2);
+    if (L[1].border) {
+      const b = L[1].border;
+      const amount = eb.newBlending
+        ? newBorderAmount(P, 1, b, new2.diff, bf2, float(0.5).add(max(abs(s1), abs(s2)).mul(0.5)), new2.p, W2, new2.mwh)
+        : oldBorderAmount(P, 1, b, {
+            below: h1.sub(z1),
+            belowScale: old2.SB,
+            belowOff: float(0),
+            aboveDelta: h2.sub(z2),
+            SD: old2.SD,
+            aboveOff: old2.aboveOff,
+            p: old2.p,
+            mwh: old2.mwh,
+            bf: bf2
+          });
+      [below, upper2] = borderSides(P, 1, b, below, upper2, amount, b.tintMask ? tm12 : float(1));
+    }
+    let col = combineColor(P, 1, below, upper2, cw2, L[1]);
+    let nTs = combineNormal(P, 1, layers[0].n, layers[1].n, cw2, L[1], gate2);
+    if (three) {
+      let upper3 = cols[2];
+      if (L[2].border) {
+        const b = L[2].border;
+        const amount = eb.newBlending
+          ? newBorderAmount(P, 2, b, new3.diff, new3.bf, float(0.5).add(new3.hScale.mul(0.5)), new3.p, W3, new3.mwh)
+          : oldBorderAmount(P, 2, b, old3);
+        [col, upper3] = borderSides(P, 2, b, col, upper3, amount, b.tintMask ? mix(tm12, tintMasks[2], W3) : float(1));
+      }
+      col = combineColor(P, 2, col, upper3, cw3, L[2]);
+      nTs = combineNormal(P, 2, nTs, layers[2].n, cw3, L[2], gate3);
+    }
+    // --- the shared colour overlay (F_SHARED_COLOR_OVERLAY) --------------------
+    // Over the finished stack, each layer taking it by its share of the surface.
+    let ovMix = null;
+    const ov = eb.overlay;
+    const ovTex = ov ? this.textures[ov.tex] : null;
+    if (ovTex) {
+      const w3 = cw3 || float(0);
+      const share2 = cw2.mul(float(1).sub(w3));
+      const shares = [clamp(float(1).sub(share2).sub(w3), 0, 1), share2, w3];
+      let amount = null;
+      for (let i = 0; i < L.length; i++) {
+        let a;
+        if (eb.newBlending) {
+          // OverlayLayerAmount: a signed pull toward the tint mask (or its inverse), times the layer's strength.
+          const ts = ov.ts?.[i] ?? 0;
+          const mask = ts > 0 ? tintMasks[i] : float(1).sub(tintMasks[i]);
+          a = mix(float(1), mask, P(`OT_${i}`, Math.abs(ts))).mul(P(`OL_${i}`, ov.ls?.[i] ?? 1)).mul(shares[i]);
+        } else {
+          // OldOverlayLayerAmount: a layer pick, and a pick of which layers' tint masks gate it.
+          if (ov.mode !== 0 && ov.mode !== i + 1) continue;
+          a = ov.tmMode === 0 || ov.tmMode === i + 1 ? tintMasks[i].mul(shares[i]) : shares[i];
+        }
+        amount = amount ? amount.add(a) : a;
+      }
+      if (amount) {
+        let texel;
+        if (ov.uvSet === 0) {
+          texel = planarAt('overlay', ovTex, P('OSc', new THREE.Vector2(...ov.scale), 'vec2'));
+        } else {
+          const src = ov.uvSet === 2 ? attribute('_uv2', 'vec2') : uv(0);
+          const x0 = P('OX0', new THREE.Vector3(...ov.x0), 'vec3');
+          const x1 = P('OX1', new THREE.Vector3(...ov.x1), 'vec3');
+          texel = this._slot(mat, 'overlay', ovTex, vec2(dot(x0.xy, src).add(x0.z), dot(x1.xy, src).add(x1.z)));
+        }
+        ovMix = mix(vec3(1), overlayFactor(texel.rgb, P('OB', ov.bc), P('OD', ov.dc)), amount);
+        col = col.mul(ovMix);
+      }
+    }
+    mat.colorNode =
+      EB_WEIGHTS === 8
+        ? vec4((ovMix || vec3(1)).mul(0.5), 1)
+        : EB_WEIGHTS === 1
+        ? vec4(cw2, cw3 || float(0), 0, 1)
+        : EB_WEIGHTS >= 2 && EB_WEIGHTS <= 4
+          ? vec4(cols[EB_WEIGHTS - 2] || vec3(1, 0, 1), 1)
+          : EB_WEIGHTS >= 5 && EB_WEIGHTS <= 7
+            ? vec4(layers[EB_WEIGHTS - 5]?.c.rgb || vec3(1, 0, 1), 1)
+            : vec4(col.mul(materialReference('color', 'color')), 1);
+    const enc = normalize(nTs).mul(0.5).add(0.5);
+    mat.normalNode = normalMap(enc);
+    // --- AO and roughness: layer 1's from the ORM, the others' means ----------
+    const o = orm ? this._slot(mat, 'orm', orm, layerUv[0] || uv(0)) : null;
+    let ao = o ? o.r : float(1);
+    let rough = o ? o.g : float(0.86);
+    ao = mix(ao, P('AO_1', L[1].ao ?? 1), cw2);
+    rough = mix(rough, P('R_1', L[1].rough ?? 0.86), cw2);
+    if (three) {
+      ao = mix(ao, P('AO_2', L[2].ao ?? 1), cw3);
+      rough = mix(rough, P('R_2', L[2].rough ?? 0.86), cw3);
+    }
+    mat.roughnessNode = rough;
+    mat.metalnessNode = o ? o.b : float(0);
+    mat.cs3d.ao = ao;
+    mat._cs3dBlend = { w: cw2, uv2: layerUv[1], normalTS: enc };
   }
 
   _wireBlend(mat, base1, normal1, blend) {
@@ -1473,7 +2165,15 @@ export class MaterialLibrary {
     const paint = vertexColor().r;
     const soft = this._param(mat, 'blendSoft', Math.max(0.02, Math.min(0.95, blend.softness)), 'float');
     let w = paint;
-    if (blend.mod) {
+    let modTex = null;
+    if (blend.mod && blend.mode !== undefined) {
+      // csgo_lightmappedgeneric as the game runs it (VRF GetBlendFactor /
+      // ApplyBlendModulation): R is the threshold, the softness is the vmat's
+      // (F_FANCY_BLENDING 2/3) or per texel in G (mode 1), unclamped below.
+      modTex = this._slot(mat, 'blendMod', blend.mod, uv0);
+      const s = blend.mode === 1 ? modTex.g : this._param(mat, 'blendSoftRaw', blend.softness, 'float');
+      w = smoothstep(max(modTex.r.sub(s), 0), min(modTex.r.add(s), 1), paint);
+    } else if (blend.mod) {
       const m = this._slot(mat, 'blendMod', blend.mod, uv0);
       // G widens the transition where the artist wanted it soft; at its default
       // (1) this is just the vmat's own softness.
@@ -1494,6 +2194,18 @@ export class MaterialLibrary {
     // that is fully tinted, exactly where the paint reveals it.
     let l1 = this._correct(mat, 'cc1', c1.rgb, blend.cc1, blend.avg1);
     let l2 = this._correct(mat, 'cc2', c2.rgb, blend.cc2, blend.avg2);
+    if (blend.tint1) l1 = l1.mul(this._param(mat, 'layerTint1', new THREE.Vector3(...blend.tint1), 'vec3'));
+    if (blend.tint2) l2 = l2.mul(this._param(mat, 'layerTint2', new THREE.Vector3(...blend.tint2), 'vec3'));
+    // F_FANCY_BLENDING 2+: a tinted band along the transition, on layer 1
+    // (VRF ApplyLayerBorder), centred where the paint crosses the threshold.
+    if (modTex && blend.border) {
+      const b = blend.border;
+      const bb = clamp(paint.add(this._param(mat, 'borderOff', b.offset, 'float')), 0, 1);
+      const bs = this._param(mat, 'borderSoft', b.soft, 'float');
+      const edge = smoothstep(max(modTex.r.sub(bs), 0), min(modTex.r.add(bs), 1), bb);
+      const amount = float(1).sub(abs(edge.mul(2).sub(1))).mul(this._param(mat, 'borderStrength', b.strength, 'float'));
+      l1 = l1.mul(mix(vec3(1), this._param(mat, 'borderTint', new THREE.Vector3(...b.tint), 'vec3'), amount));
+    }
     const et = blend.envTint;
     if (et) {
       const tint = vertexColor().gba;

@@ -8,45 +8,11 @@
 
 // site.css is linked from the HTML entries directly (no JS import: the build
 // treats a dual link+import reference as two different modules).
-import accountIcon from '../icons/icon_account.svg?raw';
 import logoGoogle from '../icons/logo_google.svg?raw';
 import logoSteam from '../icons/logo_steam.svg?raw';
 import logoDiscord from '../icons/logo_discord.svg?raw';
 import logoX from '../icons/logo_x.svg?raw';
-import footballIcon from '../icons/webmode_football.svg?raw';
-import toolsIcon from '../icons/webmode_tools.svg?raw';
-import trainingIcon from '../icons/webmode_training.svg?raw';
-import replaysIcon from '../icons/webmode_replays.svg?raw';
-import pfPlayers from '../icons/patternfinder/patternfinder_players.svg?raw';
-import pfAntistrat from '../icons/patternfinder/patternfinder_antistrat.svg?raw';
-import pfExplore from '../icons/patternfinder/patternfinder_explore.svg?raw';
-import pfMeta from '../icons/patternfinder/patternfinder_meta.svg?raw';
-import pfSearch from '../icons/patternfinder/patternfinder_search.svg?raw';
-import sideDemoManager from '../icons/sideicons/sideicon_replays.svg?raw';
-import sideBookmarks from '../icons/bookmark_check_24dp_E3E3E3_FILL0_wght200_GRAD-25_opsz24.svg?raw';
-import sideDatabase from '../icons/sideicons/sideicon_database.svg?raw';
-import sideCharts from '../icons/sideicons/sideicon_charts.svg?raw';
-import sideInspector from '../icons/sideicons/sideicon_inspector.svg?raw';
-import sideUpload from '../icons/sideicons/sideicon_upload.svg?raw';
-import sideEye from '../icons/sideicons/sideicon_eye.svg?raw';
-import sidePerformance from '../icons/sideicons/sideicon_performance.svg?raw';
-import sideGamemodes from '../icons/sideicons/sideicon_gamemodes.svg?raw';
-import sideLeaderboards from '../icons/sideicons/sideicon_leaderboards.svg?raw';
-import sideReplayViewer from '../icons/sideicons/sideicon_replayviewer.svg?raw';
-import sideRoutines from '../icons/sideicons/sideicon_routines.svg?raw';
-import sideAchievements from '../icons/sideicons/sideicon_achievements.svg?raw';
-import sideMapPractice from '../icons/sideicons/sideicon_map_practice.svg?raw';
-import sideTeam from '../icons/sideicons/sideicon_team.svg?raw';
-import sideTeamDocs from '../icons/sideicons/sideicon_docs.svg?raw';
-import sideTeamPositions from '../icons/sideicons/sideicon_positions.svg?raw';
-import sideTeamStratbook from '../icons/sideicons/sideicon_stratbook.svg?raw';
-import sideTeamStrategies from '../icons/sideicons/sideicon_my_strategies.svg?raw';
-import sideTeamDrawingBoard from '../icons/sideicons/sideicon_drawing_board.svg?raw';
-import sideTeamUtilityArchive from '../icons/sideicons/sideicon_utility_archive.svg?raw';
-import sideTeamCoach from '../icons/sideicons/sideicon_teamreplays.svg?raw';
-import sideTeamComms from '../icons/sideicons/sideicon_comms.svg?raw';
-import sideTeamCreator from '../icons/sideicons/sideicon_2d_creator.svg?raw';
-import sideInsights from '../icons/sideicons/sideicon_insights.svg?raw';
+import { hydrateIcons } from '../ui/icons.js';
 import logoFullUrl from '../icons/aim4logos/logocolor.png';
 import logoMarkUrl from '../icons/aim4logos/logo1x1.png';
 import { sharedSettings } from '../core/SettingsManager.js';
@@ -167,50 +133,9 @@ function escapeHtml(s) {
 }
 
 // ---- Icons -----------------------------------------------------------------
-// Inlined so CSS can tint them (fill: currentColor / var(--accent)).
-const ICONS = {
-  account: accountIcon,
-  football: footballIcon,
-  tools: toolsIcon,
-  training: trainingIcon,
-  replays: replaysIcon,
-  // Sidebar (sideicon_*.svg)
-  'demo-manager': sideDemoManager,
-  bookmarks: sideBookmarks,
-  database: sideDatabase,
-  charts: sideCharts,
-  eye: sideEye,
-  performance: sidePerformance,
-  'pattern-inspector': sideInspector,
-  'pf-players': pfPlayers,
-  'pf-antistrat': pfAntistrat,
-  'pf-explore': pfExplore,
-  'pf-meta': pfMeta,
-  'pf-search': pfSearch,
-  uploads: sideUpload,
-  gamemodes: sideGamemodes,
-  leaderboards: sideLeaderboards,
-  'replay-viewer': sideReplayViewer,
-  routines: sideRoutines,
-  achievements: sideAchievements,
-  'map-practice': sideMapPractice,
-  team: sideTeam,
-  'team-docs': sideTeamDocs,
-  'team-positions': sideTeamPositions,
-  'team-stratbook': sideTeamStratbook,
-  'team-strategies': sideTeamStrategies,
-  'team-drawing-board': sideTeamDrawingBoard,
-  'team-utility-archive': sideTeamUtilityArchive,
-  'team-autocoach': sideTeamCoach,
-  'team-comms': sideTeamComms,
-  'team-creator': sideTeamCreator,
-  insights: sideInsights
-};
-
-document.querySelectorAll('[data-icon]').forEach((el) => {
-  const svg = ICONS[el.dataset.icon];
-  if (svg) el.innerHTML = svg;
-});
+// Every [data-icon] / [data-ds-icon] slot in the shell takes its glyph from the
+// design library (src/ui/icons.js), inline so CSS can tint it.
+hydrateIcons(document, { legacy: true });
 
 // ---- Collapsible sidebar ----------------------------------------------------
 const shell = document.getElementById('site-shell');
@@ -746,12 +671,6 @@ const ROUTES = {
     page: 'team-comms',
     requires: 'team.comms'
   },
-  'team-creator': {
-    title: '2D Strategy Creator',
-    path: '/team/creator',
-    shell: 'strategy-creator',
-    requires: 'team.strategy_creator_2d'
-  },
   training: { title: 'Play', path: '/training', shell: 'training' },
   leaderboards: { title: 'Leaderboards', path: '/leaderboards', shell: 'leaderboards' },
   'replay-viewer': { title: 'Replay Viewer', path: '/replay-viewer', shell: 'replay-viewer' },
@@ -829,7 +748,11 @@ const LEGACY_PATHS = {
   '/replays/charts': '/patterns?chapter=charts',
   '/replays/analytics': '/patterns',
   '/replays/upload': '/uploads',
-  '/team/autocoach': '/team/replays'
+  '/team/autocoach': '/team/replays',
+  // The 2D Strategy Creator is archived (2026-12-05). Its code stays in
+  // src/site/strategyCreatorView.js and src/replays/creator/; old links land
+  // on the team overview.
+  '/team/creator': '/team'
 };
 
 function legacyPathOnly(dest) {
@@ -908,21 +831,11 @@ let inviteCode = '';
 }
 
 /**
- * A shared 2D round lands on aim4.io/s2/<code>. Keep the code in the query
- * string after rewriting so a refresh / auth race cannot lose it — the creator
- * view reads `?share=` the same way onShow gets it from setView.
+ * Shared 2D rounds (aim4.io/s2/<code>) belonged to the archived 2D Strategy
+ * Creator. An old share link lands on the team overview.
  */
-let sharedRoundCode = '';
-{
-  const m = cleanPath().match(/^\/s2\/([A-Za-z0-9_-]{6,32})$/);
-  if (m) {
-    sharedRoundCode = m[1];
-    window.history.replaceState(
-      null,
-      '',
-      `/team/creator?share=${encodeURIComponent(sharedRoundCode)}`
-    );
-  }
+if (/^\/s2\/[A-Za-z0-9_-]{6,32}$/.test(cleanPath())) {
+  window.history.replaceState(null, '', '/team');
 }
 
 /**
@@ -1150,10 +1063,6 @@ viewControllers.team = lazyController(async () => {
   const { initTeamView } = await import('./teamView.js');
   return initTeamView({ auth, escapeHtml });
 });
-viewControllers['strategy-creator'] = lazyController(async () => {
-  const { initStrategyCreatorView } = await import('./strategyCreatorView.js');
-  return initStrategyCreatorView({ auth, escapeHtml });
-});
 viewControllers.pitchdeck = lazyController(async () => {
   const { initPitchDeckView } = await import('./pitchDeckView.js');
   // The deck switch (full ↔ talking) is a route change, not a reload: both
@@ -1306,10 +1215,7 @@ auth.onChange(() => {
 
 window.addEventListener('popstate', () => setView(routeFromPath(), false, searchParams()));
 
-if (sharedRoundCode) {
-  viewControllers['strategy-creator']?.setShare?.(sharedRoundCode);
-  setView('team-creator', false, { share: sharedRoundCode });
-} else if (sharedDocCode) {
+if (sharedDocCode) {
   viewControllers.team?.setShare?.(sharedDocCode);
   setView('team-documents', false, { share: sharedDocCode });
 } else if (inviteCode) {

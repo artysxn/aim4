@@ -21,7 +21,8 @@ import {
   recorderDownloadUrl,
   setCommsIdentity
 } from '../../replays/api.js';
-import { ECONOMIES, MAPS } from '../../replays/shared/roundId.js';
+import { ECONOMIES, MAPS, mapIcon } from '../../replays/shared/roundId.js';
+import { mapMenuHtml, bindMapMenus } from '../../ui/controls.js';
 import { getEntitlements } from '../../lib/entitlements.js';
 import { upgradePrompt } from '../upgradeGate.js';
 import { CAP } from '../../../shared/entitlements/keys.js';
@@ -371,6 +372,7 @@ export function mountTeamComms({ host, team, getTeamDemos }) {
     </table>`;
   }
 
+  bindMapMenus(host);
   host.addEventListener('change', (e) => {
     const link = e.target.closest?.('[data-link-uid]');
     if (link) {
@@ -400,17 +402,33 @@ export function mountTeamComms({ host, team, getTeamDemos }) {
     const box = el('[data-filters]');
     if (!box) return;
     const maps = [...new Set(sessions.flatMap((s) => (s.rounds[0] ? [s.rounds[0].map] : [])))];
+    // Recordings on each map, for the menu's counts.
+    const counts = new Map([['', 0]]);
+    for (const s of sessions) {
+      const map = s.rounds[0]?.map;
+      if (!map) continue;
+      counts.set('', counts.get('') + 1);
+      counts.set(map, (counts.get(map) || 0) + 1);
+    }
     const maxRound = Math.max(0, ...sessions.flatMap((s) => s.rounds.map((r) => r.round)));
+    // The kind is the empty option's text (Map, Side, ...), as in the other filter bars.
     const sel = (key, label, opts) => `
-      <label class="tm-comms-filter">
-        <span>${esc(label)}</span>
-        <select class="site-select" data-filter="${key}">
-          <option value="">All</option>
-          ${opts.map(([v, t]) => `<option value="${esc(String(v))}">${esc(t)}</option>`).join('')}
-        </select>
-      </label>`;
+      <select class="site-select tm-comms-filter" data-filter="${key}" aria-label="${esc(label)}">
+        <option value="">${esc(label)}</option>
+        ${opts
+          .map(([v, t]) => `<option value="${esc(String(v))}"${String(v) === String(filter[key]) ? ' selected' : ''}>${esc(t)}</option>`)
+          .join('')}
+      </select>`;
     box.innerHTML = [
-      sel('map', 'Map', maps.map((m) => [m, MAPS[m]?.name || m])),
+      mapMenuHtml({
+        value: filter.map,
+        maps: maps.map((m) => ({ code: m, name: MAPS[m]?.name || m, logo: mapIcon(m) })),
+        inputAttrs: 'data-filter="map"',
+        placeholder: 'Map',
+        clearLabel: 'All maps',
+        cls: 'tm-comms-map',
+        counts
+      }),
       sel('side', 'Side', [['T', 'T'], ['CT', 'CT']]),
       sel('result', 'Result', [['win', 'Won'], ['loss', 'Lost']]),
       sel('buy', 'Buy', Object.entries(ECONOMIES).map(([k, v]) => [k, v.label])),
@@ -424,7 +442,7 @@ export function mountTeamComms({ host, team, getTeamDemos }) {
         `${s.demo.team1?.name} vs ${s.demo.team2?.name} (${MAPS[s.demo.map]?.name || s.demo.map})`
       ]))
     ].join('');
-    box.hidden = false;
+    box.hidden = !sessions.length;
   }
 
   // ---- graph + totals ------------------------------------------------------

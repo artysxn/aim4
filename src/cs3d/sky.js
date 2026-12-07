@@ -26,6 +26,10 @@ import { RGBELoader } from 'three/examples/jsm/loaders/RGBELoader.js';
 import { MapFog } from './fog.js';
 import { loadWithRetry } from './packFetch.js';
 import { markStaticUniformsDirty } from './threePatches.js';
+import { INDOOR } from './sunlight.js';
+import { CS2_LOOK, setTonemap } from './grade.js';
+import { BAKE_TINT } from './materials.js';
+import { WATER_ENV, setWaterSky } from './water.js';
 
 /** Half-width, in units, of the region the sun's shadow map covers. */
 const SHADOW_EXTENT = 2200;
@@ -160,6 +164,48 @@ function saturate(c, amount) {
   return c.setHSL(hsl.h, Math.min(1, hsl.s * amount), hsl.l);
 }
 
+/**
+ * The exposure Source 2's auto-exposure settles on outdoors: it aims the frame's
+ * average luminance at 0.18 (PostProcessRenderer.AutoAdjustExposure), which in
+ * daylight is far below 1, so it rests on the post volume's minimum. Nuke's
+ * volume lists a maximum under its minimum; the game's clamp then still lands
+ * on the minimum for a bright frame.
+ * @param {object} [post]  manifest.post
+ */
+function cs2Exposure(post) {
+  const e = post?.exposure;
+  if (!e || e.enabled === false) return 1;
+  const lo = Number.isFinite(e.min) ? e.min : 1;
+  return Math.min(4, Math.max(0.05, lo));
+}
+
+/**
+ * What is left between this pipeline and the game after the display gamma
+ * (grade.js DISPLAY_GAMMA), measured against the user's CS2 screenshots at one
+ * spot per map. Dust 2, Mirage and Nuke need nothing: their skies and their
+ * worlds both land within 4%. The rest:
+ *   exposure  everything, sky included. Anubis and Ancient sit at 0.83 and
+ *             0.84 of the authored exposure in the game; the game adapts its
+ *             exposure to the frame and this pipeline holds it at the
+ *             volume's minimum.
+ *   sky       the sky alone. Cache and Inferno's skies read 1.5x and 1.75x
+ *             brighter in the game than their env_sky brightness gives.
+ */
+const CS2_SPOT_FIT = {
+  anubis: { exposure: 0.83 },
+  ancient: { exposure: 0.84 },
+  cache: { sky: 1.5 },
+  inferno: { sky: 1.75 }
+};
+
+/**
+ * The bake's colour balance in the game's pipeline (materials.js BAKE_TINT).
+ * Fitting the baked light alone against the same screenshots, the game's is
+ * warmer than this atlas on five maps of seven: red 1.07x and blue 0.91x of
+ * green at the median. Luminance is unchanged (1.008).
+ */
+const CS2_BAKE_BALANCE = [1.07, 1, 0.91];
+
 /** Relative luminance of a linear RGB triple. */
 const lum = (r, g, b) => 0.2126 * r + 0.7152 * g + 0.0722 * b;
 
@@ -283,9 +329,18 @@ export class MapLighting {
     this.camera = camera;
     this.renderer = opts.renderer || null;
     this.manifest = manifest || {};
+    /** This map's leftover against the game (CS2_SPOT_FIT), or nothing. */
+    this.spotFit = CS2_SPOT_FIT[this.manifest.map?.slug] || {};
     const sun = this.manifest.sun;
 
-    const sunColor = new THREE.Color(...(sun?.color || [1, 0.94, 0.85]));
+    // light_environment's colour is an sRGB picker value (0-255 over 255).
+    // The game linearises it before it multiplies by brightness
+    // (WorldLightingInfo.StoreSunLight); read raw, Dust 2's (255, 222, 189)
+    // was a pale cream where the game's sun is plainly orange.
+    const sunRgb = sun?.color || [1, 0.94, 0.85];
+    const sunColor = CS2_LOOK
+      ? new THREE.Color().setRGB(sunRgb[0], sunRgb[1], sunRgb[2], THREE.SRGBColorSpace)
+      : new THREE.Color(...sunRgb);
     const skyRaw = new THREE.Color(...(sun?.skyColor || [0.51, 0.8, 1.0]));
     const dir = new THREE.Vector3(...(sun?.dir || [0.4, -0.7, 0.5])).normalize();
     // A sun that points up (a bad export could) still has to light something.
@@ -332,6 +387,7 @@ export class MapLighting {
     this.skyAmbient = lm?.mean
       ? new THREE.Color(lm.mean[0], lm.mean[1], lm.mean[2]).multiplyScalar(LIGHTMAP_SCALE)
       : new THREE.Color(this.ambientLum, this.ambientLum, this.ambientLum);
+    WATER_ENV.ambient.value.copy(this.skyAmbient);
     /**
      * Whether the pack ships the sun's baked shadow mask. With it, the world
      * is lit the way the game lights it — the atlas is indirect, the sun is
@@ -367,6 +423,15 @@ export class MapLighting {
           ? lm.p98
           : sunBase / Math.PI + this.ambientLum;
     this.exposure = Math.min(4, Math.max(0.15, EXPOSURE_TARGET / (0.9 * brightLum)));
+    if (CS2_LOOK) {
+      // The game's units, end to end: the bake as baked, the sun as
+      // colour x brightness (x pi only because three's Lambert divides by it
+      // and Source 2's does not), the map's own exposure and tone curve.
+      this.exposure = cs2Exposure(this.manifest.post) * (this.spotFit.exposure ?? 1);
+      this.lightmapIntensity = 1;
+      setTonemap(this.manifest.post?.tonemap);
+    }
+    BAKE_TINT.value.setRGB(...(CS2_LOOK ? CS2_BAKE_BALANCE : [1, 1, 1]));
     // The sun that actually lights the world is boosted past what the map
     // authored, and deliberately AFTER exposure is worked out, not before.
     // Exposure is calibrated against the map's own numbers — feeding it the
@@ -374,7 +439,7 @@ export class MapLighting {
     // change out. Applying it only to the lights widens the gap between what
     // the sun reaches and what it does not, which is the contrast the maps were
     // missing outdoors. This is exactly what the `sun ×` slider does.
-    this.sunIntensity = sunBase * SUN_BOOST;
+    this.sunIntensity = CS2_LOOK && this.bakedSun ? Math.PI * this.brightness : sunBase * SUN_BOOST;
     if (this.renderer) this.renderer.toneMappingExposure = this.exposure;
     // Until the real sky is measured, the probe carries the same ambient
     // level as the bake (the procedural dome's zenith is roughly 1.0).
@@ -386,7 +451,8 @@ export class MapLighting {
     // (Inferno authors 0.5 over a texture that is already dim).
     this.bgIntensity =
       (Number.isFinite(this.manifest.skyBrightness) ? this.manifest.skyBrightness : 1) *
-      Math.pow(2, Number.isFinite(this.manifest.sky?.exposureBias) ? this.manifest.sky.exposureBias : 0);
+      Math.pow(2, Number.isFinite(this.manifest.sky?.exposureBias) ? this.manifest.sky.exposureBias : 0) *
+      (CS2_LOOK ? (this.spotFit.sky ?? 1) : 1);
     /** env_sky's yaw, in radians about scene up. */
     this.skyYaw = ((Number.isFinite(this.manifest.skyYaw) ? this.manifest.skyYaw : 0) * Math.PI) / 180;
 
@@ -423,6 +489,11 @@ export class MapLighting {
       s.camera.far = 2 * SHADOW_EXTENT + 6000;
       s.bias = -0.0006;
       s.normalBias = 2.5; // units
+      // A player in the map's shadow keeps the share of the sun the gun in hand
+      // keeps there (sunlight.js INDOOR): the ambient cubes alone are well under
+      // what the lightmap gives a shaded wall, and a body lit by them only
+      // stood in a doorway as a black cut-out.
+      s.intensity = 1 - INDOOR;
       s.camera.updateProjectionMatrix();
       // The map is static and the sun does not move: the shadow pass only
       // has to run again when the shadow volume has moved with the player or
@@ -510,7 +581,9 @@ export class MapLighting {
       // Anubis.
       const visible = Math.max(1e-3, measured.p75 || skyLum);
       const onScreen = Math.max(1e-4, this.exposure * this.bgIntensity * visible);
-      const gain = Math.min(SKY_GAIN_MAX, Math.max(SKY_GAIN_MIN, SKY_TARGET / onScreen));
+      // The game draws the sky as authored (env_sky brightnessscale and the
+      // sky material's exposure bias, both already in bgIntensity).
+      const gain = CS2_LOOK ? 1 : Math.min(SKY_GAIN_MAX, Math.max(SKY_GAIN_MIN, SKY_TARGET / onScreen));
       this.bgIntensity *= gain;
       // Only when there is no bake to take it from: the sky alone misses the
       // ground bounce (see skyAmbient in the constructor), so it is the
@@ -542,6 +615,8 @@ export class MapLighting {
 
     this.scene.background = tex;
     this.scene.backgroundIntensity = this.bgIntensity;
+    // The water reflects this same sky at this same brightness.
+    setWaterSky(tex, this.bgIntensity, measured?.mean);
     this.dome.visible = false;
     this.hemi?.removeFromParent();
     this.hemi = null;

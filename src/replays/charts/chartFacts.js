@@ -55,6 +55,8 @@ export function buildFacts(payload) {
   const matches = new Map();
   /** @type {Map<string, number>} */
   const maps = new Map();
+  /** Matches per map, for the map menu's counts. */
+  const mapMatches = {};
   /** @type {Map<string, number>} */
   const weapons = new Map();
 
@@ -65,6 +67,8 @@ export function buildFacts(payload) {
     const name1 = String(demo.name1 || demo.t1 || 'Team 1').trim();
     const name2 = String(demo.name2 || demo.t2 || 'Team 2').trim();
     const matchLabel = `${name1} vs ${name2}`;
+    const demoMap = demo.map || demo.rounds?.[0]?.m || '';
+    if (demoMap) mapMatches[demoMap] = (mapMatches[demoMap] || 0) + 1;
 
     for (const row of demo.rounds || []) {
       const map = row.m || demo.map || '';
@@ -379,6 +383,7 @@ export function buildFacts(payload) {
     players: [...players.values()].sort((a, b) => b.rounds - a.rounds),
     matches: [...matches.values()].sort((a, b) => a.label.localeCompare(b.label)),
     maps: [...maps.keys()].sort(),
+    mapMatches,
     weapons: [...weapons.entries()].sort((a, b) => b[1] - a[1]).map(([w]) => w),
     hasKillTimes: killFacts.some((k) => k.t !== null)
   };

@@ -5,6 +5,8 @@
 // every unranked team, empty = all.
 // ---------------------------------------------------------------------------
 
+import { icon } from '../../ui/icons.js';
+
 /** Must match statsMath.teamNameKey for named orgs (placeholders stay unranked). */
 export function rankNameKey(name) {
   const norm = String(name || '')
@@ -192,9 +194,8 @@ function escapeHtml(s) {
     .replace(/"/g, '&quot;');
 }
 
-/** Charts sidebar glyph, inline so Rank stays usable from Node tests. */
-const CHARTS_ICON =
-  '<svg class="mb-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 -960 960 960" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M147.27-147.27v-665.46h665.46v665.46H147.27Zm55.96-154.19v98.23h553.54v-360.66L525.85-306.46 367.04-465.27 203.23-301.46Z"/></svg>';
+/** The rank glyph from the design library (plain JS, so Node tests can still import this). */
+const CHARTS_ICON = icon('rank', { size: 18, cls: 'mb-icon' });
 
 /**
  * Dropdown with two text fields (Own / Enemy). `scope` prefixes data-rank so

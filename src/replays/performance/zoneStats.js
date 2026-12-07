@@ -60,7 +60,7 @@ let endpointMissing = false;
 /**
  * Fetch the records for `jobs` that `cache` does not hold yet.
  *
- * @param {Array<{ file: string, ids: string[] }>} jobs
+ * @param {Array<{ file: string, ids: string[]|null }>} jobs  ids null: every player
  * @param {Map<string, object|null>} cache  file -> record (null: no positions)
  * @param {{ onProgress?: (p: { done: number, total: number }) => void,
  *           isStale?: () => boolean }} [opts]
@@ -90,7 +90,7 @@ export async function loadZoneRecords(jobs, cache, { onProgress = null, isStale 
         const pack = packs?.get(file);
         let record = null;
         try {
-          record = pack?.meta ? roundZoneEvents(pack.meta, pack.ticks, want.get(file)) : null;
+          record = pack?.meta ? roundZoneEvents(pack.meta, pack.ticks, want.get(file) || null) : null;
         } catch {
           record = null;
         }
@@ -107,7 +107,8 @@ export async function loadZoneRecords(jobs, cache, { onProgress = null, isStale 
       if (isStale?.()) return;
       const chunk = chunks[next++];
       if (!endpointMissing) {
-        const ids = [...new Set(chunk.flatMap((j) => j.ids))];
+        // A job without ids wants every player, so the batch asks for all.
+        const ids = chunk.some((j) => !j.ids) ? null : [...new Set(chunk.flatMap((j) => j.ids))];
         let got;
         try {
           got = await fetchRoundZoneEvents(

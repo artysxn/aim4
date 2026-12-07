@@ -82,13 +82,13 @@ const opt = (name, dflt) => {
 const force = flag('--force');
 const only = opt('--map', '');
 const TEX_BASE = Number(opt('--tex', 1024));
-// 384, not 512: normal maps are encoded near-lossless (see TextureBundle.normal
-// — lossy webp's chroma subsampling destroys them), which costs about 3x the
-// bytes at a given size. Normals are low-frequency next to an albedo, so
-// spending that budget on resolution buys much less than spending it on
-// getting the channels right; 384 near-lossless is ~40% over 512 lossy rather
-// than ~180% over it, and looks better.
-const TEX_NORMAL = Number(opt('--normal', 384));
+// Normal maps are encoded near-lossless (see TextureBundle.normal — lossy
+// webp's chroma subsampling destroys them), which costs about 3x the bytes at
+// a given size. 384 was the old compromise; side by side with the game at the
+// same spots the walls read flat, and the two-layer blends now carry their
+// height in the normal's B, so the normal's size is also the blend edge's
+// sharpness. 512 for the big third (by area or triangles), 256 for the rest.
+const TEX_NORMAL = Number(opt('--normal', 512));
 const TEX_ORM = Number(opt('--orm', 512));
 const TEX_LIGHTMAP = Number(opt('--lightmap', 4096));
 /**
@@ -358,6 +358,40 @@ function selfIllumOf(vmat) {
 }
 
 /**
+ * Where `csgo_complex` gets its metalness (VRF csgo_complex.frag GetMaterial):
+ *
+ *   F_METALNESS_TEXTURE 0            g_flMetalness (default 0)
+ *   F_METALNESS_TEXTURE 1            the colour map's ALPHA
+ *     ... with alpha test/translucency  g_tMetalness.g (the alpha is opacity then)
+ *
+ * The pack read none of it: metalness came only from a g_tMetalness slot, in R.
+ * Nuke has 25 vmats at g_flMetalness 1 with no texture (every chain-link
+ * fence, railing, grating, drain cover, catwalk support) and 53 more with
+ * their metal mask in the colour alpha (pipes, vents, window frames). All of
+ * them drew as bright dielectrics: white plastic where the game shows metal.
+ * Other shaders keep the slot reading as it was.
+ */
+/**
+ * `csgo_foliage` that lets the light through the leaf from behind with its own
+ * albedo as the colour (F_TRANSMISSIVE_BACKFACE_NDOTL + F_USE_ALBEDO_FOR_TRANSMISSIVE).
+ * The client takes the sun at |N·L| for these, and the probe ambient baked
+ * onto them is the light from both sides (see bakeProbeAmbient).
+ */
+function isTransmissiveFoliage(vmat) {
+  const ints = vmat?.IntParams || {};
+  return /csgo_foliage/.test(String(vmat?.ShaderName || '')) && ints.F_TRANSMISSIVE_BACKFACE_NDOTL === 1 && ints.F_USE_ALBEDO_FOR_TRANSMISSIVE === 1;
+}
+
+function metalOf(shader, ints, floats) {
+  if (!/csgo_complex/.test(shader)) return undefined;
+  if (ints.F_METALNESS_TEXTURE === 1) {
+    return ints.F_ALPHA_TEST === 1 || ints.F_TRANSLUCENT === 1 ? { channel: 1 } : { fromColorAlpha: true };
+  }
+  const v = Number.isFinite(floats.g_flMetalness) ? floats.g_flMetalness : 0;
+  return v > 0 ? { value: v } : undefined;
+}
+
+/**
  * Classify a VRF material from its extras.vmat; null → do not render at all.
  *
  * Everything here reads the Source 2 material's own parameters rather than
@@ -365,6 +399,117 @@ function selfIllumOf(vmat) {
  * that matter: it reports OPAQUE for overlay decals, never marks foliage
  * two-sided, and (see cs3d-import.mjs) loses the alpha channel entirely.
  */
+/**
+ * `csgo_environment_blend` as the game draws it: up to three layers, each on
+ * its own UV set and transform, layer 2 (and 3) let through by the vertex paint
+ * where their height beats what is below. Read from the vmat with the shader's
+ * own defaults (ValveResourceFormat's csgo_environment_blend.frag), because
+ * almost nothing here is set explicitly: Ancient's walls name a softness of
+ * 0.015 under `g_flBlendSoftness2`, and the old reader looked for
+ * `g_flBlendSoftness`, found nothing and used 0.5, which cross-faded every
+ * stone wall into its plaster.
+ *
+ * Coordinates: Source is Z-up and the pack is Y-up, so a facing direction
+ * (x, y, z) arrives as (x, z, -y).
+ */
+function envBlendOf(ints, floats, vecs, tex) {
+  const f = (k, d) => (Number.isFinite(floats[k]) ? floats[k] : d);
+  const v = (k, d) => (Array.isArray(vecs[k]) ? vecs[k] : d);
+  const srgbLin = (c) => c.map((x) => (x <= 0.04045 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4)));
+  const r3 = (x) => Math.round(x * 1e5) / 1e5;
+  // TexCoordXform0/1: rows that scale about the origin and rotate about the
+  // centre, from a `<prefix>Rotation` (degrees) / Scale / Center / Offset set.
+  const xform = (rotKey, scaleKey, centerKey, offsetKey) => {
+    const rot = (f(rotKey, 0) * Math.PI) / 180;
+    const [sx, sy] = v(scaleKey, [1, 1]);
+    const [cx, cy] = v(centerKey, [0.5, 0.5]);
+    const [ox, oy] = v(offsetKey, [0, 0]);
+    const c = Math.cos(rot);
+    const s = Math.sin(rot);
+    return {
+      x0: [r3(c * sx), r3(-s * sy), r3(cx + ox + s * cy - c * cx)],
+      x1: [r3(s * sx), r3(c * sy), r3(cy + oy - (s * cx + c * cy))],
+      // The biplanar projection takes the scale alone.
+      scale: [sx, sy]
+    };
+  };
+  const layer = (n) => {
+    const xf = xform(`g_flTexCoordRotation${n}`, `g_vTexCoordScale${n}`, `g_vTexCoordCenter${n}`, `g_vTexCoordOffset${n}`);
+    const L = {
+      // 0 = projected on the world axes (biplanar), 1 = the mesh UV, 2 = its second UV.
+      uvSet: Number.isFinite(ints[`g_nUVSet${n}`]) ? ints[`g_nUVSet${n}`] : 1,
+      x0: xf.x0,
+      x1: xf.x1,
+      scale: xf.scale,
+      hScale: f(`g_flHeightMapScale${n}`, 1),
+      hZero: f(`g_flHeightMapZeroPoint${n}`, 0.5),
+      nContrast: f(`g_fTextureNormalContrast${n}`, 1)
+    };
+    if (n === 1) return L;
+    L.soft = f(`g_flBlendSoftness${n}`, 0.01);
+    L.under = f(`g_flUnderlyingHeightMapInfluence${n}`, 1);
+    L.maskH = f(`g_flMaskWithHeight${n}`, 0);
+    L.nCombine = f(`g_flNormalCombine${n}`, 0);
+    L.nReplace = f(`g_flNormalReplace${n}`, 1);
+    L.cOverlay = f(`g_flColorOverlay${n}`, 0);
+    L.cReplace = f(`g_flColorReplace${n}`, 1);
+    if (ints[`F_BLEND_BY_FACING_DIRECTION_${n}`]) {
+      const d = v(`g_vFacingDirection${n}`, [0, 0, 1]);
+      L.facing = {
+        dir: [d[0], d[2], -d[1]],
+        spread: f(`g_flFacingDirectionMaskSpread${n}`, 0.5),
+        soft: f(`g_vFacingDirectionMaskSoftness${n}`, 0.1),
+        nStrength: f(`g_vFacingDirectionMaskNormalMapStrength${n}`, 1)
+      };
+    }
+    const spread = f(`g_flBorderSpread${n}`, 0.1);
+    if (ints[`F_BLEND_EFFECTS_${n}`] === 1 && spread > 0) {
+      L.border = {
+        spread,
+        soft: f(`g_flBorderSoftness${n}`, 0.1),
+        offset: f(`g_flBorderOffset${n}`, 0),
+        tint: srgbLin(v(`g_vBorderTint${n}`, [1, 1, 1]).slice(0, 3)),
+        amount: v(`g_vBorderLayerAmount${n}`, [1, 0]).slice(0, 2),
+        tintMask: ints[`g_bBorderTintMask${n}`] === 1,
+        // 0 multiply, 1 replace, 2 mod2x, 3 colorize
+        mode: Number.isFinite(ints[`F_BORDER_BLEND_MODE_${n}`]) ? ints[`F_BORDER_BLEND_MODE_${n}`] : 0
+      };
+    }
+    return L;
+  };
+  const three = ints.F_ENABLE_LAYER_3 === 1 && !!tex.g_tColor3;
+  /**
+   * F_SHARED_COLOR_OVERLAY (VRF ApplySharedColorOverlay): one detail texture
+   * over the finished layer stack, read as a signed offset (linear texel × 2 − 1,
+   * so 0.5 is neutral) and turned into a brighten/darken factor with separate
+   * contrasts for each side. How much each layer takes it: with the new
+   * blending, per-layer strengths and a signed pull toward its tint mask (or
+   * away from it); with the old one, a layer pick (0 all, 1-3 one) and a
+   * tint-mask pick (0 all, 1-3 one, 4 none). This is where Cache's concrete
+   * and asphalt get their stains and patches and Ancient's plaster its murals;
+   * without it, every one of those surfaces was its base texture tiled clean.
+   */
+  const overlay =
+    ints.F_SHARED_COLOR_OVERLAY === 1 && tex.g_tSharedColorOverlay && !isDefaultTex(tex.g_tSharedColorOverlay)
+      ? {
+          // The overlay's own default is the second UV set.
+          uvSet: Number.isFinite(ints.g_nColorOverlayUVSet) ? ints.g_nColorOverlayUVSet : 2,
+          ...xform('g_flOverlayTexCoordRotation', 'g_vOverlayTexCoordScale', 'g_vOverlayTexCoordCenter', 'g_vOverlayTexCoordOffset'),
+          bc: f('g_flOverlayBrightnessContrast', 1),
+          dc: f('g_flOverlayDarknessContrast', 1),
+          mode: Number.isFinite(ints.g_nColorOverlayMode) ? ints.g_nColorOverlayMode : 0,
+          tmMode: Number.isFinite(ints.g_nColorOverlayTintMask) ? ints.g_nColorOverlayTintMask : 0,
+          ls: v('g_vColorOverlayLayerStrengths', [1, 1, 1]).slice(0, 3),
+          ts: v('g_vColorOverlayTintMaskStrengths', [0, 0, 0]).slice(0, 3)
+        }
+      : undefined;
+  return {
+    newBlending: ints.F_USE_NEW_BLENDING === 1,
+    layers: three ? [layer(1), layer(2), layer(3)] : [layer(1), layer(2)],
+    overlay
+  };
+}
+
 function classifyMaterial(mat) {
   const vmat = mat.getExtras()?.vmat || {};
   const name = String(vmat.Name || mat.getName() || '');
@@ -416,6 +561,46 @@ function classifyMaterial(mat) {
   // reflects the sky probe. Its g_tColor is a low-res map-space tint, not an
   // albedo, so it is skipped.
   const water = /csgo_water/.test(shader);
+  /**
+   * What src/cs3d/water.js draws the surface from, read off the vmat as is.
+   * The colours stay sRGB picker values (the shader linearises them); depths
+   * and scales are in Source units.
+   *   decay        g_vWaterDecayColor: what light keeps per depth through the
+   *                water (cyan on Anubis: red dies first), at decayStrength
+   *   fog          g_vWaterFogColor: the silt colour deep water turns, at
+   *                fogStrength, never past maxDepth's worth of it
+   *   fresnelExp   g_flFresnelExponent and g_flReflectance, the reflection's
+   *   reflectance  rise toward grazing
+   *   waveScale    g_vWaveScale: world units per tile of g_tWavesNormalHeight,
+   *                swept at waveSpeed along waveDir (radians), iterations
+   *                octaves weighted low / med / high
+   *   rough        g_flWaterRoughnessMin / Max
+   *   edge         g_flEdgeHardness: how fast the shore line fades in
+   */
+  const fv = (k, d) => (Number.isFinite(floats[k]) ? floats[k] : d);
+  const vv = (k, d) => (Array.isArray(vecs[k]) ? vecs[k].slice(0, d.length) : d);
+  const waterFx = water
+    ? {
+        decay: vv('g_vWaterDecayColor', [0.44, 0.88, 0.96]),
+        decayStrength: fv('g_flWaterDecayStrength', 4),
+        fog: vv('g_vWaterFogColor', [0.25, 0.4, 0.45]),
+        fogStrength: fv('g_flWaterFogStrength', 1),
+        maxDepth: fv('g_flWaterMaxDepth', 100),
+        fresnelExp: fv('g_flFresnelExponent', 5),
+        reflectance: fv('g_flReflectance', 0.02),
+        waveScale: vv('g_vWaveScale', [20, 20]),
+        waveSpeed: fv('g_flWavesSpeed', 1),
+        waveDir: fv('g_flWaterInitialDirection', 0),
+        wavePhase: fv('g_flWavesPhaseOffset', 0.5),
+        waveStrength: fv('g_flWavesNormalStrength', 1),
+        iterations: Number.isFinite(ints.g_nWaveIterations) ? ints.g_nWaveIterations : 3,
+        weights: [fv('g_flLowFreqWeight', 0.2), fv('g_flMedFreqWeight', 0.4), fv('g_flHighFreqWeight', 0.3)],
+        rough: [fv('g_flWaterRoughnessMin', 0.1), fv('g_flWaterRoughnessMax', 0.6)],
+        edge: fv('g_flEdgeHardness', 100),
+        refraction: fv('g_flRefractionLimit', 0.1),
+        specPower: fv('g_flSpecularPower', 300)
+      }
+    : undefined;
   /**
    * Glass. `csgo_glass` has no `g_tColor` at all — the sheet is defined by
    * parameters, not an albedo, and its textures are `g_tGlassDust`,
@@ -516,6 +701,27 @@ function classifyMaterial(mat) {
         !!(tex.g_tColor2 || tex.g_tColorB || tex.g_tLayer2Color)));
   const scale1 = Array.isArray(vecs.g_vTexCoordScale1) ? vecs.g_vTexCoordScale1 : Array.isArray(vecs.g_vTexCoordScale) ? vecs.g_vTexCoordScale : [1, 1];
   const scale2 = Array.isArray(vecs.g_vTexCoordScale2) ? vecs.g_vTexCoordScale2 : scale1;
+  // The environment blend has a model of its own (envBlendOf); everything
+  // below about `blend` is the generic two-layer path the other shaders take.
+  const envBlend = blend && /csgo_environment_blend/.test(shader) ? envBlendOf(ints, floats, vecs, tex) : undefined;
+  // csgo_lightmappedgeneric's blend (VRF csgo_lightmappedgeneric.frag):
+  //   threshold = F_FANCY_BLENDING 3 ? mod.a : mod.g
+  //   softness  = F_FANCY_BLENDING 1 ? mod.r : g_flBlendSoftness
+  //   factor    = smoothstep(threshold - softness, threshold + softness, paint)
+  // and with F_FANCY_BLENDING 2+, a tinted band along the edge on layer 1.
+  const fancy = Number.isFinite(ints.F_FANCY_BLENDING) ? ints.F_FANCY_BLENDING : tex.g_tBlendModulation ? 1 : 0;
+  const srgbLin = (c) => c.map((x) => (x <= 0.04045 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4)));
+  const modBorder =
+    blend && !envBlend && fancy > 1 && Number.isFinite(floats.g_flLayerBorderStrength) && floats.g_flLayerBorderStrength > 0
+      ? {
+          // Stored negated in the vmat (VRF: "the offset is stored negated").
+          offset: Number.isFinite(floats.g_flLayerBorderOffset) ? floats.g_flLayerBorderOffset : 0,
+          soft: Number.isFinite(floats.g_flLayerBorderSoftness) ? floats.g_flLayerBorderSoftness : 0.5,
+          strength: floats.g_flLayerBorderStrength,
+          tint: srgbLin(Array.isArray(vecs.g_vLayerBorderTint) ? vecs.g_vLayerBorderTint.slice(0, 3) : [1, 1, 1])
+        }
+      : undefined;
+  const layerTintVec = (k) => (Array.isArray(vecs[k]) && vecs[k].slice(0, 3).some((x) => x !== 1) ? srgbLin(vecs[k].slice(0, 3)) : undefined);
   /**
    * Per-layer colour correction, the `csgo_environment` family only.
    *
@@ -531,9 +737,26 @@ function classifyMaterial(mat) {
    * the same pack code, the same render path, a different shader vocabulary in.
    *
    * Read per layer; layer 2's values only matter on a blend.
+   *
+   * The mode is not an on/off switch. VRF's SampleHeightLayer:
+   *
+   *   corrected = mode == 1 ? cc(texel) : texel
+   *   tinted    = tint(cc(texel))           (TextureColorAdjust: correct, then tint)
+   *   albedo    = mix(corrected, tinted, tintMask)
+   *
+   * (the tint is Valve's MatrixColorTint2, a pull toward the tint colour by
+   * its saturation, not a multiply; src/cs3d/colorMatrix.js has both matrices)
+   *
+   * so with mode 0 the correction and `g_vTextureColorTint` still land, only
+   * through the tint mask (height.g). Reading mode 0 as "off" dropped them on
+   * 497 of Cache's blend instances and 289 of Inferno's; Nuke's asphalt gets
+   * its lighter patches exactly that way (layer 2 at brightness 1.45). On the
+   * single-layer shader the tinted term is the identity unless
+   * F_MATERIAL_REFERENCE is set; `adj: false` says so.
    */
+  const envShader = /csgo_environment/.test(shader);
   const ccOf = (n) => {
-    if (Number(ints[`g_nColorCorrectionMode${n}`]) !== 1) return null;
+    const mode = Number(ints[`g_nColorCorrectionMode${n}`]) === 1 ? 1 : 0;
     const sat = floats[`g_fTextureColorSaturation${n}`];
     const con = floats[`g_fTextureColorContrast${n}`];
     const bri = floats[`g_fTextureColorBrightness${n}`];
@@ -542,10 +765,24 @@ function classifyMaterial(mat) {
       con: Number.isFinite(con) ? con : 1,
       bri: Number.isFinite(bri) ? bri : 1
     };
-    return out.sat === 1 && out.con === 1 && out.bri === 1 ? null : out;
+    const identity = out.sat === 1 && out.con === 1 && out.bri === 1;
+    if (!envShader) return mode === 1 && !identity ? out : null;
+    const adj = !!envBlend || ints.F_MATERIAL_REFERENCE === 1;
+    const tv = vecs[`g_vTextureColorTint${n}`];
+    // Raw, as the material expression reads it: MatrixColorTint2 takes the
+    // vmat's numbers straight (see src/cs3d/colorMatrix.js).
+    const tint = Array.isArray(tv) ? tv.slice(0, 3).map((x) => Math.round(x * 1e4) / 1e4) : [1, 1, 1];
+    const white = tint.every((x) => Math.abs(x - 1) < 1e-3);
+    // Nothing to do: the masked term equals the unmasked one and both are the texel.
+    if (mode === 1 ? identity && (white || !adj) : !adj || (identity && white)) return null;
+    out.mode = mode;
+    if (adj && !white) out.tint = tint;
+    if (!adj) out.adj = false;
+    return out;
   };
   const cc1 = ccOf(1);
   const cc2 = blend ? ccOf(2) : null;
+  if (envBlend?.layers.length === 3) envBlend.layers[2].cc = ccOf(3) || undefined;
   const tintMaskBright = floats.g_fTintMaskBrightness1;
   /**
    * How `csgo_environment` applies its per-instance tint. Read off the game's
@@ -581,7 +818,8 @@ function classifyMaterial(mat) {
     ? {
         amount: Number.isFinite(floats.g_flModelTintAmount) ? floats.g_flModelTintAmount : 1,
         l1: layerTint(1),
-        l2: blend ? layerTint(2) : undefined
+        l2: blend ? layerTint(2) : undefined,
+        l3: envBlend?.layers.length === 3 ? layerTint(3) : undefined
       }
     : undefined;
   return {
@@ -590,6 +828,7 @@ function classifyMaterial(mat) {
     decal: overlay,
     unlit: /unlit|black_unlit/.test(shader),
     water,
+    waterFx,
     alphaMode,
     alphaCutoff: alphaTest ? (floats.g_flAlphaTestReference ?? 0.5) : undefined,
     // Foliage cards and fences are single-sided geometry meant to be seen
@@ -610,6 +849,8 @@ function classifyMaterial(mat) {
         }
       : undefined,
     tintMask: ints.F_TINT_MASK === 1 || !!tex.g_tTintMask,
+    metal: metalOf(shader, ints, floats),
+    transmissive: isTransmissiveFoliage(vmat),
     envTint,
     glass,
     glassOpacity,
@@ -620,6 +861,19 @@ function classifyMaterial(mat) {
     // Layer 2's texture scale relative to layer 1 (both tile the same UV set).
     blendScale2: blend ? [scale2[0] / (scale1[0] || 1) || 1, scale2[1] / (scale1[1] || 1) || 1] : undefined,
     blendSoftness: Number.isFinite(floats.g_flBlendSoftness) ? floats.g_flBlendSoftness : 0.5,
+    blendMode: blend && !envBlend ? fancy : undefined,
+    aoSecondaryUv: /csgo_complex/.test(shader) && Number(ints.g_bUseSecondaryUvForAmbientOcclusion ?? 1) !== 0,
+    // Which materials need the mesh's second UV set on their vertices.
+    needUv2:
+      !!envBlend?.layers.some((l) => l.uvSet === 2) ||
+      envBlend?.overlay?.uvSet === 2 ||
+      (/csgo_complex/.test(shader) &&
+        Number(ints.g_bUseSecondaryUvForAmbientOcclusion ?? 1) !== 0 &&
+        SLOT_AO.some((k) => tex[k] && !isDefaultTex(tex[k]))),
+    blendBorder: modBorder,
+    layerTint1: blend && !envBlend ? layerTintVec('g_vLayer1Tint') : undefined,
+    layerTint2: blend && !envBlend ? layerTintVec('g_vLayer2Tint') : undefined,
+    envBlend,
     cc1: cc1 || undefined,
     cc2: cc2 || undefined,
     tintMaskBright:
@@ -824,7 +1078,60 @@ class TextureBundle {
     });
   }
 
-  /** A single-channel mask (self-illum), packed into the red channel. */
+  /**
+   * A normal map with its layer's HEIGHT in B instead of the normal's Z.
+   *
+   * `csgo_environment_blend` decides which layer shows from per-texel height,
+   * and the old 256² heights texture blurred every stone edge on Ancient into
+   * the plaster around it. Z is redundant (unit length gives it back from X and
+   * Y), so the height rides in its place at the normal's own resolution, on the
+   * layer's own UVs, for no extra texture. Near-lossless at 40, not 20: the
+   * blend compares heights against softnesses of 0.01-0.05, and level 20 moves
+   * texels by up to 8/255.
+   */
+  normalHeight(png, heightPng, maxSize) {
+    if (!png && !heightPng) return Promise.resolve(null);
+    return this._add(`normalh|${png || '-'}|${heightPng || '-'}|${maxSize}`, 'normal', async () => {
+      const ref = path.join(this.rawDir, png || heightPng);
+      const meta = await sharp(ref, { limitInputPixels: false }).metadata();
+      const scale = Math.min(1, maxSize / Math.max(meta.width || 1, meta.height || 1, 1));
+      const w = Math.max(1, Math.round((meta.width || 1) * scale));
+      const h = Math.max(1, Math.round((meta.height || 1) * scale));
+      const rgb = png
+        ? await (await this._rgbOf(path.join(this.rawDir, png))).resize(w, h, { kernel: 'lanczos3', fit: 'fill' }).raw().toBuffer()
+        : Buffer.alloc(w * h * 3, 128);
+      const hgt = heightPng ? await this._channelAtWH(heightPng, 0, w, h, 128) : null;
+      for (let i = 0; i < w * h; i++) rgb[i * 3 + 2] = hgt ? hgt[i] : 128;
+      const buf = await sharp(rgb, { raw: { width: w, height: h, channels: 3 } })
+        .webp({ nearLossless: true, quality: 40, effort: 4 })
+        .toBuffer();
+      return { buf, w, h };
+    });
+  }
+
+  /** One channel at an exact w × h (see _channelAt, which is square). */
+  async _channelAtWH(png, channel, w, h, fallback) {
+    try {
+      const file = path.join(this.rawDir, png);
+      const src = channel === 3 ? sharp(file, { limitInputPixels: false }) : await this._rgbOf(file);
+      return await src.extractChannel(channel).resize(w, h, { kernel: 'lanczos3', fit: 'fill' }).raw().toBuffer();
+    } catch {
+      return Buffer.alloc(w * h, fallback);
+    }
+  }
+
+  /** Mean of one channel, 0..1, or null when the file has no such channel. */
+  async channelMean(png, channel) {
+    if (!png) return null;
+    try {
+      const st = await sharp(path.join(this.rawDir, png), { limitInputPixels: false }).stats();
+      const c = st.channels[channel];
+      return c ? Math.round((c.mean / 255) * 1000) / 1000 : null;
+    } catch {
+      return null;
+    }
+  }
+
   /**
    * A single-channel mask. `channel` defaults to R, which is where a dedicated
    * mask texture keeps it; `csgo_environment` has no dedicated tint-mask slot
@@ -900,8 +1207,8 @@ class TextureBundle {
    * B = metalness. Null when all three would be constant defaults, in which
    * case the material's scalar roughness/metalness factors are enough.
    */
-  orm({ ao, normal, metal }, maxSize) {
-    if (!ao && !normal && !metal) return Promise.resolve(null);
+  orm({ ao, aoChannel = 0, normal, metal, metalChannel = 0, metalConst = 0 }, maxSize) {
+    if (!ao && !normal && !metal && !metalConst) return Promise.resolve(null);
     // One square size for all three so the channels line up. This is the map
     // where lossy webp does real damage: the three channels are unrelated
     // quantities packed into R/G/B, and 4:2:0 chroma subsampling smears
@@ -911,11 +1218,15 @@ class TextureBundle {
     // a black one. So: lossless, and small enough that lossless is cheap.
     // ORM detail matters far less than colour.
     const size = Math.min(maxSize, 256);
-    return this._add(`orm|${ao || '-'}|${normal || '-'}|${metal || '-'}|${size}`, 'orm', async () => {
+    const mc = Math.round(Math.min(1, Math.max(0, metalConst)) * 255);
+    return this._add(`orm|${ao || '-'}|${aoChannel}|${normal || '-'}|${metal || '-'}|${metalChannel}|${mc}|${size}`, 'orm', async () => {
       const [r, g, b] = await Promise.all([
-        this._channelAt(ao, 0, size, 255), // no AO map → unoccluded
+        // No AO map → unoccluded. csgo_environment keeps its AO in the colour
+        // map's alpha (aoChannel 3), not in a texture of its own.
+        this._channelAt(ao, aoChannel, size, 255),
         this._channelAt(normal, 3, size, 220), // roughness rides in the normal map's ALPHA
-        this._channelAt(metal, 0, size, 0) // no map → dielectric
+        // No map → the vmat's constant (csgo_complex g_flMetalness), else dielectric.
+        this._channelAt(metal, metalChannel, size, mc)
       ]);
       const rgb = Buffer.alloc(size * size * 3);
       for (let i = 0, o = 0; i < size * size; i++, o += 3) {
@@ -935,16 +1246,27 @@ class TextureBundle {
    * G = how wide the transition is there. Lossless and small — it is a control
    * signal, and a smeared threshold puts a ragged edge on every road.
    */
-  blendMod(png) {
-    if (!png) return Promise.resolve(null);
-    const size = 256;
-    return this._add(`bmod|${png}|${size}`, 'blend', async () => {
-      const [r, g] = await Promise.all([this._channelAt(png, 0, size, 128), this._channelAt(png, 1, size, 255)]);
+  blendMod(png, mode = 2, maxSize = 256) {
+    if (!png || !mode) return Promise.resolve(null);
+    // `csgo_lightmappedgeneric` (F_FANCY_BLENDING) reads the threshold the paint
+    // is compared against from G (mode 1 and 2) or A (mode 3), and only mode 1
+    // takes a per-texel softness, from R. The old pack read the threshold from
+    // R: on Anubis R is a constant 128 while the pattern sits in G, so every
+    // painted transition there was a flat 50% cross-fade.
+    //
+    // Out: R = threshold, G = mode 1's softness (else unused). Lossless — a
+    // smeared threshold puts a ragged edge on every road.
+    const size = maxSize;
+    return this._add(`bmod|${png}|${mode}|${size}`, 'blend', async () => {
+      const [r, g] = await Promise.all([
+        this._channelAt(png, mode === 3 ? 3 : 1, size, 128),
+        mode === 1 ? this._channelAt(png, 0, size, 128) : Promise.resolve(null)
+      ]);
       const rgb = Buffer.alloc(size * size * 3);
       for (let i = 0, o = 0; i < size * size; i++, o += 3) {
         rgb[o] = r[i];
-        rgb[o + 1] = g[i];
-        rgb[o + 2] = 0;
+        rgb[o + 1] = g ? g[i] : r[i];
+        rgb[o + 2] = g ? 0 : r[i];
       }
       const buf = await sharp(rgb, { raw: { width: size, height: size, channels: 3 } })
         .webp({ lossless: true, effort: 4 })
@@ -1600,12 +1922,23 @@ function bakeProbeAmbient(doc, lmByMat, probes) {
       const amb = new Float32Array(n * 3);
       const p = [];
       const q = [0, 1, 0];
+      // Leaves that pass light through take the probe from behind as well
+      // (VRF lighting.slang: SampleLightProbeIrradiance(pos, -N) × the albedo,
+      // added to the front's). Either face then gets the same sum.
+      const through = isTransmissiveFoliage(prim.getMaterial()?.getExtras()?.vmat);
+      const back = new Float64Array(3);
       for (let i = 0; i < n; i++) {
         pos.getElement(i, p);
         if (nrm) nrm.getElement(i, q);
         // scene (x, y, z) -> source (x, -z, y); see shared/sim3d/units.js.
-        if (probes.sample(p[0], -p[2], p[1], q[0], -q[2], q[1], out)) baked++;
-        else {
+        if (probes.sample(p[0], -p[2], p[1], q[0], -q[2], q[1], out)) {
+          baked++;
+          if (through && probes.sample(p[0], -p[2], p[1], -q[0], q[2], -q[1], back)) {
+            out[0] += back[0];
+            out[1] += back[1];
+            out[2] += back[2];
+          }
+        } else {
           out[0] = out[1] = out[2] = 0;
           missed++;
         }
@@ -1912,6 +2245,31 @@ function normalizePrims(doc, matInfo, { lmScale, lightmapped }) {
           color[i * 4 + 3] = 1;
         }
       }
+      // csgo_environment_blend reads all four paint channels: x = layer 2,
+      // y = layer 3, z = wetness, w = extra softness (VRF vColorBlendValues).
+      let paint4 = null;
+      if (info.envBlend) {
+        paint4 = new Float32Array(count * 4);
+        const src = prim.getAttribute('_TEXCOORD_4') || prim.getAttribute('TEXCOORD_4');
+        const el = [];
+        for (let i = 0; i < count; i++) {
+          if (!src) continue;
+          src.getElement(i, el);
+          for (let k = 0; k < 4; k++) paint4[i * 4 + k] = Number.isFinite(el[k]) ? Math.min(1, Math.max(0, el[k])) : 0;
+        }
+      }
+      // The mesh's second UV set, for layers on g_nUVSet 2 and csgo_complex AO.
+      let uv2 = null;
+      if (info.needUv2) {
+        uv2 = new Float32Array(count * 2);
+        const src = prim.getAttribute('TEXCOORD_1') || prim.getAttribute('TEXCOORD_0');
+        const el = [];
+        if (src) for (let i = 0; i < count; i++) {
+          src.getElement(i, el);
+          uv2[i * 2] = el[0];
+          uv2[i * 2 + 1] = el[1];
+        }
+      }
 
       for (const sem of prim.listSemantics()) {
         if (sem !== 'POSITION' && sem !== 'NORMAL' && sem !== 'TEXCOORD_0') prim.setAttribute(sem, null);
@@ -1926,6 +2284,8 @@ function normalizePrims(doc, matInfo, { lmScale, lightmapped }) {
       }
       prim.setAttribute('TEXCOORD_1', doc.createAccessor().setType('VEC2').setArray(lmUv));
       if (color) prim.setAttribute('COLOR_0', doc.createAccessor().setType('VEC4').setArray(color));
+      if (paint4) prim.setAttribute('_PAINT', doc.createAccessor().setType('VEC4').setArray(paint4));
+      if (uv2) prim.setAttribute('_UV2', doc.createAccessor().setType('VEC2').setArray(uv2));
       for (const t of prim.listTargets()) t.dispose();
       compactPrimitive(prim);
     }
@@ -2007,6 +2367,28 @@ function primStats(prim) {
   const tris = idx ? idx.getCount() / 3 : pos ? pos.getCount() / 3 : 0;
   const verts = pos ? pos.getCount() : 0;
   return { tris, verts, idx: idx ? idx.getCount() : verts };
+}
+
+/** World-space surface area of a primitive (positions are in scene space by now). */
+function primArea(prim) {
+  const pos = prim.getAttribute('POSITION');
+  if (!pos) return 0;
+  const idx = prim.getIndices();
+  const n = idx ? idx.getCount() : pos.getCount();
+  const a = [0, 0, 0];
+  const b = [0, 0, 0];
+  const c = [0, 0, 0];
+  let area = 0;
+  for (let i = 0; i + 2 < n; i += 3) {
+    pos.getElement(idx ? idx.getScalar(i) : i, a);
+    pos.getElement(idx ? idx.getScalar(i + 1) : i + 1, b);
+    pos.getElement(idx ? idx.getScalar(i + 2) : i + 2, c);
+    const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+    const vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+    const cx = uy * vz - uz * vy, cy = uz * vx - ux * vz, cz = ux * vy - uy * vx;
+    area += Math.sqrt(cx * cx + cy * cy + cz * cz) * 0.5;
+  }
+  return area;
 }
 
 /** Rough uncompressed byte weight of a primitive (for grouping). */
@@ -2214,24 +2596,34 @@ async function packWorld({ io, worldGlb, bundle, idBase, lmScale, lightmapped, l
   const matById = new Map();
   // Request in triangle order so the bundle streams big surfaces first.
   const trisById = new Map();
+  const areaById = new Map();
   for (const mesh of root.listMeshes()) for (const p of mesh.listPrimitives()) {
     const info = matInfo.get(p.getMaterial());
-    if (info) trisById.set(info.id, (trisById.get(info.id) || 0) + primStats(p).tris);
+    if (!info) continue;
+    trisById.set(info.id, (trisById.get(info.id) || 0) + primStats(p).tris);
+    areaById.set(info.id, (areaById.get(info.id) || 0) + primArea(p));
   }
-  materials.sort((a, b) => (trisById.get(b.id) || 0) - (trisById.get(a.id) || 0));
-  // Texture budget by importance: the third of materials carrying the most
-  // triangles (and anything over 20k) get the full sizes; the long tail of
-  // small props gets half. Inferno's bundle drops from 93 MB to ~55 MB and
-  // nothing you can walk up to loses detail.
+  // Texture budget by importance. Triangles alone measure how detailed a
+  // material's MESHES are, not how much of the screen it covers: Ancient's
+  // main stone wall is 3270 triangles of big flat quads, ranked into the long
+  // tail, and shipped a 512 albedo and a 192 normal from 2048² sources — the
+  // flat, smeared look next to the game. So a material is big if it is in the
+  // top third by world-space area OR by triangles (or carries 20k+).
+  const byTris = [...materials].sort((a, b) => (trisById.get(b.id) || 0) - (trisById.get(a.id) || 0));
+  const byArea = [...materials].sort((a, b) => (areaById.get(b.id) || 0) - (areaById.get(a.id) || 0));
   const bigCut = Math.max(1, Math.floor(materials.length * 0.34));
-  materials.forEach((m, i) => (m.big = i < bigCut || (trisById.get(m.id) || 0) >= 20000));
+  const big = new Set([...byTris.slice(0, bigCut), ...byArea.slice(0, bigCut)].map((m) => m.id));
+  for (const m of materials) m.big = big.has(m.id) || (trisById.get(m.id) || 0) >= 20000;
+  // Stream order: what covers the most of the map first.
+  materials.sort((a, b) => (areaById.get(b.id) || 0) - (areaById.get(a.id) || 0));
   for (const { id, mats, cls, big } of materials) {
     const texBase = big ? TEX_BASE : Math.max(256, TEX_BASE >> 1);
     const texNormal = big ? TEX_NORMAL : Math.max(128, TEX_NORMAL >> 1);
     const texOrm = big ? TEX_ORM : Math.max(128, TEX_ORM >> 1);
     const tp = cls.tex || {};
     const colorPng = cls.water ? null : pickTex(rawTexDir, tp, SLOT_COLOR, { allowDefault: true });
-    const normalPng = WANT_NORMAL ? pickTex(rawTexDir, tp, SLOT_NORMAL) : null;
+    // Water has no g_tNormal: its surface is the wave normal map, swept.
+    const normalPng = WANT_NORMAL ? pickTex(rawTexDir, tp, cls.water ? ['g_tWavesNormalHeight'] : SLOT_NORMAL) : null;
     const aoPng = pickTex(rawTexDir, tp, SLOT_AO);
     const metalPng = pickTex(rawTexDir, tp, SLOT_METAL);
     // Roughness rides in the normal map's alpha, so the ORM needs the normal
@@ -2251,13 +2643,63 @@ async function packWorld({ io, worldGlb, bundle, idBase, lmScale, lightmapped, l
     // for everything else the channel is a mask we do not use, and shipping it
     // costs the RGB underneath it (see TextureBundle.color).
     const wantAlpha = cls.alphaMode !== 'OPAQUE';
+    const eb = cls.envBlend;
+    // csgo_environment keeps its AO in the colour map's alpha (VRF
+    // SampleHeightLayer: Occlusion = color.a) unless that alpha is a cut-out.
+    const envAo = !!cls.envTint && !wantAlpha;
+    // csgo_complex bakes its AO onto the mesh's SECOND UV set by default
+    // (g_bUseSecondaryUvForAmbientOcclusion). Read through the first, the map
+    // landed on the wrong texels: the blotchy, muddy corners that had AO
+    // switched off on everything lightmapped. It ships on its own, with the
+    // second UV set riding on the vertices.
+    const aoOnUv2 = !!aoPng && !envAo && cls.aoSecondaryUv;
     const b = await texBundle.color(colorPng, texBase, wantAlpha);
-    const n = await texBundle.normal(normalPng, texNormal);
-    const o = WANT_ORM ? await texBundle.orm({ ao: aoPng, normal: roughSrc, metal: metalPng }, texOrm) : null;
+    // Two-layer environment blends carry each layer's height in its normal's B.
+    const n = eb ? await texBundle.normalHeight(normalPng, h1, texNormal) : await texBundle.normal(normalPng, texNormal);
+    // csgo_complex's metalness (see metalOf in classifyMaterial): the colour
+    // map's alpha, a g_tMetalness texture's G, or the vmat's constant.
+    const mo = cls.metal;
+    const metalSrc = mo?.fromColorAlpha ? colorPng : metalPng;
+    const metalArgs = { metal: metalSrc, metalChannel: mo?.fromColorAlpha ? 3 : (mo?.channel ?? 0), metalConst: mo?.value ?? 0 };
+    const o = WANT_ORM
+      ? await texBundle.orm(
+          envAo ? { ao: colorPng, aoChannel: 3, normal: roughSrc, ...metalArgs } : { ao: aoOnUv2 ? null : aoPng, normal: roughSrc, ...metalArgs },
+          texOrm
+        )
+      : null;
+    const aoTex = aoOnUv2 ? await texBundle.mask(aoPng, texOrm) : null;
     const b2 = color2Png ? await texBundle.color(color2Png, texBase, wantAlpha) : null;
-    const n2 = normal2Png ? await texBundle.normal(normal2Png, texNormal) : null;
-    const hb = cls.blend && (h1 || h2) ? await texBundle.heights({ h1, h2 }) : null;
-    const bm = await texBundle.blendMod(modPng);
+    const n2 = eb ? await texBundle.normalHeight(normal2Png, h2, texNormal) : normal2Png ? await texBundle.normal(normal2Png, texNormal) : null;
+    const hb = cls.blend && !eb && (h1 || h2) ? await texBundle.heights({ h1, h2 }) : null;
+    const bm = eb ? null : await texBundle.blendMod(modPng, cls.blendMode ?? 1, big ? 512 : 256);
+    // Layer 3, and what the shader cannot afford a texture for on layers 2-3:
+    // their AO and roughness, as the texture's mean.
+    let l3 = null;
+    if (eb) {
+      const c3 = eb.layers.length === 3 ? pickTex(rawTexDir, tp, ['g_tColor3']) : null;
+      const nm3 = eb.layers.length === 3 && WANT_NORMAL ? pickTex(rawTexDir, tp, ['g_tNormal3']) : null;
+      const h3 = eb.layers.length === 3 ? pickTex(rawTexDir, tp, ['g_tHeight3']) : null;
+      const r2 = pickTex(rawTexDir, tp, SLOT_NORMAL2, { allowDefault: true });
+      const r3n = eb.layers.length === 3 ? pickTex(rawTexDir, tp, ['g_tNormal3'], { allowDefault: true }) : null;
+      eb.layers[1].ao = (await texBundle.channelMean(color2Png, 3)) ?? 1;
+      eb.layers[1].rough = (await texBundle.channelMean(r2, 3)) ?? 0.86;
+      if (eb.layers.length === 3) {
+        eb.layers[2].ao = (await texBundle.channelMean(c3, 3)) ?? 1;
+        eb.layers[2].rough = (await texBundle.channelMean(r3n, 3)) ?? 0.86;
+        l3 = {
+          base: c3 ? await texBundle.color(c3, texBase, false) : null,
+          normal: await texBundle.normalHeight(nm3, h3, texNormal),
+          // Wanted with the model tint off too: the colour correction and the
+          // shared overlay read the same mask.
+          tintMask: cls.envTint?.l3 && h3 ? await texBundle.mask(h3, texOrm, 1) : null,
+          hasHeight: !!h3
+        };
+        if (l3.base !== null) eb.layers[2].avg = bundle.entry(l3.base)?.avg;
+      }
+    }
+    // The shared colour overlay's texture: a colour map, sRGB like the albedo.
+    const ovPng = eb?.overlay ? pickTex(rawTexDir, tp, ['g_tSharedColorOverlay']) : null;
+    const ov = ovPng ? await texBundle.color(ovPng, texBase, false) : null;
     const si = illumPng ? await texBundle.mask(illumPng, texOrm) : null;
     // csgo_environment: the tint mask is the HEIGHT map's green channel, per
     // layer (see envTint in classifyMaterial). Everything else has a dedicated
@@ -2294,13 +2736,16 @@ async function packWorld({ io, worldGlb, bundle, idBase, lmScale, lightmapped, l
       decal: cls.decal || undefined,
       unlit: cls.unlit || undefined,
       water: cls.water || undefined,
+      waterFx: cls.waterFx,
       glass: cls.glass || undefined,
       color: cls.tint || [1, 1, 1],
       // Shallow water/puddles are a wet sheen over the ground; canals and
       // rivers hide their bed.
       opacity: cls.water ? (/shallow|puddle/i.test(cls.name) ? 0.25 : 0.5) : cls.glass ? cls.glassOpacity : 1,
       roughness: cls.water ? 0.08 : cls.glass ? cls.glassRoughness : 1,
-      metalness: o !== null ? 1 : 0,
+      metalness: o !== null ? 1 : (cls.metal?.value ?? 0),
+      // csgo_foliage passing the sun through the leaf (isTransmissiveFoliage).
+      transmissive: cls.transmissive || undefined,
       // Self-illumination, as the vmat authored it: which parts glow (mask),
       // in what colour (tint, and whether the albedo shows through), how hard.
       // The first pass emitted a flat white [1,1,1] here for anything with
@@ -2338,9 +2783,40 @@ async function packWorld({ io, worldGlb, bundle, idBase, lmScale, lightmapped, l
             scale2: cls.blendScale2,
             softness: cls.blendSoftness,
             // Layer 2's own tint mask (csgo_environment keeps one per layer).
-            tintMask: tm2 ?? undefined
+            tintMask: tm2 ?? undefined,
+            // csgo_lightmappedgeneric: F_FANCY_BLENDING, the edge band, the layer tints.
+            mode: cls.blendMode,
+            border: cls.blendBorder,
+            tint1: cls.layerTint1,
+            tint2: cls.layerTint2
           }
         : undefined,
+      // csgo_environment_blend in full (see envBlendOf): the per-layer numbers,
+      // and layer 3's textures. Layers 1 and 2 keep theirs in base/normal and
+      // blend.base/blend.normal; every normal here carries its height in B.
+      envBlend: eb
+        ? {
+            ...eb,
+            overlay: eb.overlay && ov !== null ? { ...eb.overlay, tex: ov } : undefined,
+            l3: l3
+              ? {
+                  base: l3.base ?? undefined,
+                  normal: l3.normal ?? undefined,
+                  tintMask: l3.tintMask ?? undefined,
+                  // As layers 1-2: a constant-white height.g is 1, no height map the default grey.
+                  maskConst: l3.tintMask === null && cls.envTint?.l3 ? (l3.hasHeight ? 1 : 0.5) : undefined
+                }
+              : undefined
+          }
+        : undefined,
+      // csgo_complex's AO map, read through the second UV set (`_uv2`).
+      ao: aoTex ?? undefined,
+      // The ORM's R is real AO on the mesh UV (an AO map that is not on the
+      // second UV set, or csgo_environment's colour alpha). Packs before this
+      // field read csgo_complex AO through the wrong UVs; the loader only
+      // trusts the channel when it is set.
+      aoOrm: (o !== null && (envAo || (!!aoPng && !aoOnUv2))) || undefined,
+      uv2: cls.needUv2 || undefined,
       // Materials whose geometry carries lightmap charts get the baked
       // irradiance instead of the sky probe. A material split between world
       // brushes and props takes the majority's word.

@@ -23,23 +23,42 @@
 /** "For the best results" list, the same shape in every section. */
 const best = (items) => `<h3>For the best results</h3><ul>${items.map((i) => `<li>${i}</li>`).join('')}</ul>`;
 
+/**
+ * The viewer's default keys (replays/viewer/viewerKeys.js). Every one of them
+ * can be changed on the Keys page of the 3D settings.
+ */
 export const KEYS = [
   ['Space', 'Play / pause'],
   ['← / →', 'Step 2 seconds (hold Shift for 10)'],
-  ['O / P', 'Jump 15 seconds back / forward'],
-  ['J / K', 'Previous / next round'],
+  ['O / P', 'Jump 10 seconds back / forward'],
+  ['[ (hold)', 'Play at 0.25x while held'],
+  ['] (hold)', 'Play at 8x while held'],
   ['M', 'Cycle playback speed'],
-  ['1 to 0', 'Spectate a player by seat'],
-  ['V', 'Toggle POV'],
+  ['J / K', 'Previous / next round'],
+  ['F1', 'Show or hide the key list'],
+  ['V', '2D: only what the spectated player could see. 3D: hide or show the sidebars'],
   ['Tab (hold)', 'Stats board'],
-  ['F', '3D: follow the spectated player'],
-  ['G', '3D: free camera'],
-  ['T', 'Visual note: take a Camera shot'],
-  ['X', '3D: x-ray through walls'],
-  ['Q (hold)', '3D: radar overview'],
-  ['Scroll', '3D: cycle cameras'],
+  ['B', 'Pencil'],
   ['E', 'Clear your drawings'],
-  ['S', 'Copy a setpos for the hovered player']
+  ['S (hover)', 'Copy a setpos for the hovered player'],
+  ['Q (hover)', '2D: mark a visual note on the hovered player'],
+  ['T', 'Visual note: take a Camera shot'],
+  ['1 to 0', '3D: spectate a player by seat'],
+  ['Y', '3D: next camera (first person, third person, fly, walk)'],
+  ['F', '3D: first person / third person'],
+  ['G', '3D: fly / walk'],
+  ['R (hold)', '3D: play backwards'],
+  ['Q (hold)', '3D: radar overview'],
+  ['X', '3D: x-ray through walls'],
+  ['U', '3D: flat view'],
+  ['N', '3D: sound on / off'],
+  ['I', '3D: aim analysis'],
+  ['H', '3D: keypresses'],
+  ['Scroll', '3D: zoom (first person), distance (third person), field of view (free camera)'],
+  ['W A S D', '3D free camera, while holding the right mouse button: move'],
+  ['Space / C', '3D free camera: up / down when flying, Space jumps when walking'],
+  ['Ctrl', '3D free camera: crouch when walking'],
+  ['Shift', '3D free camera: walk quietly, or fly fast']
 ];
 
 /**
@@ -63,7 +82,7 @@ export const DOC_GROUPS = [
           <p>The sidebar has three groups:</p>
           <ul>
             <li><strong>Analytics</strong>: your demos and everything that reads them. Demo Manager, Database, Pattern Finder, aim4 eye, Performance, Bookmarks, My Uploads.</li>
-            <li><strong>Team</strong>: what a team works on together. Overview, Documents, Roles &amp; Positions, Stratbook Editor, My Strategies, Drawing Board, Utility Archive, Matches, Communication, 2D Strategy Creator.</li>
+            <li><strong>Team</strong>: what a team works on together. Overview, Documents, Roles &amp; Positions, Stratbook Editor, My Strategies, Drawing Board, Utility Archive, Matches, Communication.</li>
             <li><strong>Training</strong>: practice. Play (the aim trainer), Map Practice, Routines, Achievements, Leaderboards, Replay Viewer.</li>
           </ul>
           <p>Signed in, the home page shows where you left off, the demos that landed since your last visit, and how your training is going.</p>
@@ -124,11 +143,11 @@ export const DOC_GROUPS = [
           <h3>The filters</h3>
           <ul>
             <li><strong>Search teams</strong> and <strong>Any map</strong>: pick one or more teams and maps.</li>
-            <li><strong>Team 1's buy</strong> and <strong>Team 2's buy</strong> (pistol, eco, half buy, force buy, full buy), each with an <strong>AWP</strong> switch.</li>
+            <li><strong>Team 1's buy</strong> and <strong>Team 2's buy</strong> (pistol, eco, half buy, force buy, full buy, hero), each with an <strong>AWP</strong> switch. A hero buy is one or two players with an AWP, AK or M4 and everyone else on pistols; demos uploaded before it existed file those rounds as force or half buys.</li>
             <li><strong>Side</strong> (T or CT): with one team picked, the side that team played.</li>
             <li><strong>Won</strong> / <strong>Lost</strong>: rounds the team you picked won, or lost. Click the lit button again to turn it off.</li>
             <li><strong>T won</strong> / <strong>CT won</strong>: the side that won, read from the round's own result.</li>
-            <li><strong>Dominance</strong>: a slider with two handles. Keep rounds whose dominance is between them, from clean wins (90 to 100) to scrappy rounds (0 to 40). See <a href="#dominance">Dominance</a>.</li>
+            <li><strong>Dominance</strong>: a slider with two handles. Keep rounds whose dominance is between them, from the cleanest wins (75 to 100) to scrappy ones (5 to 35). See <a href="#dominance">Dominance</a>.</li>
             <li><strong>Round type</strong> and <strong>vs round type</strong>: the kind of round a side played on that map, and what the other side played against it. Pick one map and a side first.</li>
             <li><strong>Rank</strong>: the world ranking of each team at the time.</li>
             <li><strong>Decided Midround</strong> / <strong>Decided Lateround</strong>: when the round was really decided.</li>
@@ -141,6 +160,7 @@ export const DOC_GROUPS = [
             <li>Click rounds to select them, or <strong>Select all</strong>, then <strong>Load rounds</strong> to watch them back to back in the viewer.</li>
             <li><strong>Analyzer</strong> lays every selected round over one radar. See <a href="#analyzer">Analyzer</a>.</li>
             <li><strong>Database</strong> opens the stats for the selection. On each match, the chart button opens the Database for that match only.</li>
+            <li>The <strong>skull</strong> on each match plays one player's kills or deaths. See <a href="#kill-cuts">One player's kills or deaths</a>.</li>
             <li>A note icon on a round means it has notes; a bookmark icon means it is in a playlist.</li>
           </ul>
           ${best([
@@ -153,15 +173,17 @@ export const DOC_GROUPS = [
         id: 'dominance',
         title: 'Dominance',
         html: `
-          <p>Dominance says how cleanly a side won a round: how little of its chance to win it gave up on the way. It runs from 0 to 100, and a side that lost the round reads 0.</p>
+          <p>Dominance says how cleanly a side won a round, compared with every other win. A win reads 1 to 100, and a side that lost the round reads 0.</p>
+          <p>Underneath is how much of its chance to win the side gave up on the way. A side that was in control from the first second to the last gave up nothing; a player down for good costs about 25 points. That is then ranked against thousands of won rounds and spread on a bell curve, so the number says how rare a win like that is:</p>
           <ul>
-            <li><strong>100</strong>: the side's win chance never dropped. It was in control from the first second to the last.</li>
-            <li><strong>90</strong>: it won and gave up 10 points of win chance in total along the way, about what its own thrown utility and a few hits cost.</li>
-            <li><strong>About 75</strong>: one fight lost before taking the round anyway. A player down for good costs about 25 points.</li>
-            <li><strong>50 or less</strong>: a scrappy win.</li>
-            <li><strong>0</strong>: a round the side lost, or a win with so many swings that it gave up 100 points or more.</li>
+            <li><strong>50</strong>: a typical win. Half of all wins are cleaner.</li>
+            <li><strong>67</strong>: cleaner than about 5 wins in 6.</li>
+            <li><strong>80 or more</strong>: about the cleanest 1 win in 20.</li>
+            <li><strong>90 or more</strong>: the cleanest 1 win in 100.</li>
+            <li><strong>33 or less</strong>: scrappier than 5 wins in 6.</li>
+            <li><strong>0</strong>: a round the side lost.</li>
           </ul>
-          <p>A side that starts at 5% and climbs to the win scores 100: it never lost ground. A side that starts at 50%, dips to 40% and wins scores 90. A kill traded straight away does not count as a drop: the side was only down a player for a moment.</p>
+          <p>When two wins gave up the same, the one the side was more likely to win all the way through ranks higher. A kill traded straight away does not count as a drop: the side was only down a player for a moment.</p>
           <p>The win chance comes from aim4's round model: players alive and their health, equipment, the bomb, the clock and the economy, read through the whole round.</p>
           <h3>Where you find it</h3>
           <ul>
@@ -170,8 +192,8 @@ export const DOC_GROUPS = [
             <li><strong>Database</strong>: two columns for players and teams. <strong>Dom</strong> is the average over every round, with a lost round counting as 0. <strong>Dom W</strong> is the average over the rounds won: how clean the wins were, whatever the win rate. A player reads their side's dominance in the rounds they played.</li>
           </ul>
           ${best([
-            'To study how a team wins cleanly, pick the team and the map, then drag Dominance to 90 to 100. Those rounds are the ones worth copying.',
-            'To find the rounds a team nearly threw, pick the team and Won, then drag Dominance down to 0 to 40. Without Won, that range also lists every round the team lost.',
+            'To study how a team wins cleanly, pick the team and the map, then drag Dominance to 75 to 100. Those rounds are the ones worth copying.',
+            'To find the rounds a team nearly threw, pick the team and Won, then drag Dominance down to 5 to 35. Without Won, a range starting at 0 also lists every round the team lost.',
             'To find a team\'s best rounds on one side, set Side as well: Dominance then reads that side.',
             'The first time you filter a large library it takes a moment to read every round; after that it is instant.'
           ])}`
@@ -187,40 +209,96 @@ export const DOC_GROUPS = [
         html: `
           <p>Open any round from Demo Manager, the Database, a playlist or a shared link. The viewer starts on the 2D radar; the <strong>3D button</strong> rebuilds the same moment inside the real map, in your browser. Both views share one clock, so switching mid-round moves nothing.</p>
           <ul>
-            <li><strong>Playback</strong>: play/pause, 10-second jumps back and forward, and the speed button in the bottom-left corner.</li>
-            <li><strong>The timeline</strong> under the map: drag it anywhere in the round. Buy time, the plant and the defuse are coloured on it, and kills are marked. Dropping into the buy keeps you there; otherwise playing into a round skips straight to the first live second.</li>
+            <li><strong>Playback</strong>: the round buttons under the map, each with its key printed faintly on it. Rewind and forward jump 10 seconds; hold the buttons beside them (or <kbd>[</kbd> and <kbd>]</kbd>) to watch at 0.25x or 8x until you let go. The speed button cycles the speed.</li>
+            <li><strong>The timeline</strong> under the map: drag it anywhere in the round. Buy time, the plant and the defuse are coloured on it, and kills are marked. Dropping into the buy keeps you there; otherwise playing into a round skips straight to the first live second. Dragging it in 3D plays the sound quietly.</li>
             <li><strong>Round chips</strong> above the timeline switch between the rounds you loaded.</li>
-            <li><strong>The clock</strong> at the top: click it to copy a link to this exact moment. Links work for people without an account.</li>
+            <li><strong>The clock</strong> at the top: click it to copy a link to this exact moment. Links work for people without an account. A link with <code>?r=</code> opens one round, and one with <code>?d=</code> the whole match from that round.</li>
             <li><strong>The scoreboard and kill feed</strong> follow the clock. Hold <kbd>Tab</kbd> for the full stats board.</li>
             <li><strong>The side panel</strong> shows the predicted win rate of each side and map control in percent, live.</li>
             <li>Click a player's number to spectate them; <kbd>V</kbd> shows only what they could see.</li>
+            <li>The <strong>skull</strong> in the tools plays only one player's kills or deaths. See <a href="#kill-cuts">One player's kills or deaths</a>.</li>
           </ul>
           ${best([
             'Learn the keys (next section). Stepping 2 seconds with the arrows is the fastest way to study a fight.',
+            'Hold ] to fly through the quiet part of a round, and [ to see a fight frame by frame.',
             'Copy the link to a moment instead of describing it: whoever opens it lands on the same tick.',
             'Load several rounds at once from Demo Manager and step through them with J and K.'
           ])}`
       },
       {
+        id: 'kill-cuts',
+        title: "One player's kills or deaths",
+        html: `
+          <p>The <strong>skull button</strong> plays one player's kills, or their deaths, and nothing else. Each moment plays from 4 seconds before the first kill of a run to 3 seconds after the last, then the viewer jumps straight to the next one. Two moments less than a second apart play as one.</p>
+          <p>Two places have it:</p>
+          <ul>
+            <li><strong>Demo Manager</strong>: the skull on a match, beside the Database button. Pick <strong>Kills</strong> or <strong>Deaths</strong>, then the player. The match opens and starts at the first moment.</li>
+            <li><strong>The viewer</strong>: the skull in the tools opens the same picker on the side, so you can change player or switch between kills and deaths without leaving the match.</li>
+          </ul>
+          <p>While it is on:</p>
+          <ul>
+            <li>Rounds where it never happened are hidden from the round chips, and <kbd>J</kbd> and <kbd>K</kbd> skip them.</li>
+            <li>The moments that play are marked on the timeline.</li>
+            <li>In 3D, every moment starts on that player, in first person (or third person, if that is the camera you use). Pick someone else during a moment and the camera stays with them until the next one.</li>
+            <li>Drag the timeline outside a moment and it plays on normally from there, until it reaches a moment or the next round.</li>
+            <li>After the last moment, playback stops. Press play to start again from the first.</li>
+          </ul>
+          <p>Pick the same player again, or press <strong>All rounds</strong>, to get the whole match back. Kills leave out teamkills and suicides; deaths count every death, whoever caused it.</p>
+          ${best([
+            'Use Deaths on your own players to review what keeps going wrong; a whole match of deaths takes a couple of minutes to watch.',
+            "Use Kills on an opponent's star player to see where and how they take their fights, then open 3D in first person for the crosshair placement."
+          ])}`
+      },
+      {
         id: 'keys',
         title: 'Keyboard shortcuts',
-        html: '' // the table is rendered from KEYS by docsView
+        // docsView adds the table from KEYS after this.
+        html: `
+          <p>These are the keys the viewer starts with. Every one can be changed: in the 3D view, open the gear in the bottom right and step to <strong>Keys</strong>, click an action and press the new key. If another action already had that key, the two swap, so no key ever does two things. <strong>Reset keys</strong> puts them all back. <kbd>F1</kbd> shows the list in the viewer, with your own keys.</p>`
       },
       {
         id: '3d',
         title: 'The 3D view',
         html: `
-          <p>The 3D view rebuilds the round inside the real map: bodies, guns, grenades, smokes, fire, flashes, dropped weapons and shots.</p>
-          <p>Camera modes, cycled with the mouse wheel:</p>
+          <p>The 3D view rebuilds the round inside the real map, built from CS2's own materials: bodies, guns, grenades, smokes, fire, flashes, dropped weapons and shots. Smokes are 3D clouds lit by the sun, players fall as ragdolls, and a scoped player shows the scope in first person.</p>
+          <h3>Cameras</h3>
+          <p>The camera button (<kbd>Y</kbd>) steps through four cameras:</p>
           <ul>
-            <li><strong>Walk</strong> and <strong>fly</strong>: move around freely, like Map Practice. <kbd>G</kbd> switches to these.</li>
-            <li><strong>First person</strong>: through the spectated player's eyes, as recorded. <kbd>F</kbd> switches to the follow cameras; click a roster number to change player.</li>
-            <li><strong>Third person</strong>: just behind that same player.</li>
+            <li><strong>First person</strong>: through the spectated player's eyes, as recorded. Click a roster number, or press <kbd>1</kbd> to <kbd>0</kbd>, to change player.</li>
+            <li><strong>Third person</strong>: just behind that same player. <kbd>F</kbd> switches between these two.</li>
+            <li><strong>Fly</strong> and <strong>walk</strong>: move around freely, like Map Practice. <kbd>G</kbd> switches between these two. Hold the right mouse button to look around, and move with <kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd>; the pointer comes back when you let go.</li>
           </ul>
-          <p><kbd>X</kbd> turns on x-ray through walls, and holding <kbd>Q</kbd> shows the radar overview. Right click (or the free-look button) looks around without moving.</p>
+          <p>The mouse wheel zooms towards the pointer in first person; drag with the middle button to move around while zoomed in. In third person it moves the camera closer or further, and in fly and walk it changes the field of view.</p>
+          <h3>The buttons under the map</h3>
+          <ul>
+            <li><strong>Pencil</strong> (<kbd>B</kbd>): draw over the 3D view. A line stays on its spot in the map when the camera moves. Drag with the right button to erase, and <kbd>E</kbd> clears everything.</li>
+            <li><strong>Keypresses</strong> (<kbd>H</kbd>): the keys the player was holding.</li>
+            <li><strong>Aim analysis</strong> (<kbd>I</kbd>): see below.</li>
+            <li><strong>Flat view</strong> (<kbd>U</kbd>): the map in plain colours without textures, so the players stand out.</li>
+            <li><strong>X-ray</strong> (<kbd>X</kbd>): players through walls. It is on when 3D opens.</li>
+            <li><strong>Sidebars</strong> (<kbd>V</kbd>): hide the rosters on both sides for a wider view.</li>
+            <li><strong>Volume</strong> (<kbd>N</kbd> turns sound on or off): hover it for the volume slider.</li>
+          </ul>
+          <p>Holding <kbd>Q</kbd> shows the radar overview, and holding <kbd>R</kbd> plays the round backwards.</p>
+          <h3>Sound</h3>
+          <p>The 3D view plays CS2's own sounds: every gun, footsteps, grenades bouncing, jumps, landings, throws and weapons being drawn. They come from where they happen, louder up close, duller far away and muffled through walls. The volume also follows <strong>3D replays</strong> on the Audio tab of the settings.</p>
+          <h3>Aim analysis</h3>
+          <p><kbd>I</kbd> runs the aim trainer's own analysis on the player you watch in first person: the optimal path to the enemy, flick adjustments, the crosshair's trajectory, tension, click timing, flick speed and flick accuracy, with a strip of numbers under the clock. In third person only the strip shows. Each part can be turned off on the Aim analysis page of the settings. It is part of the plans with advanced analytics.</p>
+          <h3>Settings (the gear)</h3>
+          <p>The gear in the bottom right opens the 3D settings. The arrows at the bottom step through the pages:</p>
+          <ul>
+            <li><strong>View</strong>: the camera, and the resolution (the same one the aim trainer uses).</li>
+            <li><strong>Video</strong>: anti-aliasing (Off or MSAA), texture quality (Low, Medium, High), brightness and an FPS cap. Changing anti-aliasing or textures rebuilds the view where you are. With MSAA on, smokes are drawn flat.</li>
+            <li><strong>Crosshair</strong> and <strong>Viewmodel</strong>: the same settings as the aim trainer, for the first-person view.</li>
+            <li><strong>Aim analysis</strong>: which parts to show.</li>
+            <li><strong>Keys</strong>: change any key of the viewer. See <a href="#keys">Keyboard shortcuts</a>.</li>
+          </ul>
+          <p>If 3D cannot load, a panel over the radar says which step failed and the likely cause, with <strong>Try again</strong> and <strong>Copy details</strong>. Paste the details into a <a href="/contact">ticket</a>.</p>
           ${best([
-            'Use first person to judge a peek or a flash: you see what the player saw.',
+            'Use first person to judge a peek or a flash: you see what the player saw. Zoom in with the wheel to check exactly where the crosshair was.',
             'Use x-ray with the free camera to check who was holding which angle at the moment of a fight.',
+            'Turn on flat view when you care about positions, not looks: players stand out against plain walls.',
+            'On a slower PC, set Textures to Low or Medium and an FPS cap before you turn anti-aliasing on.',
             'Large maps take a few seconds the first time; switching between 2D and 3D after that is instant.'
           ])}`
       },
@@ -236,7 +314,7 @@ export const DOC_GROUPS = [
             <li><strong>Team POV</strong>: the round as one team knew it. Enemies show only while someone on that team can see them, and only that team's own map control is painted.</li>
             <li><strong>Keypresses</strong>: which keys a player was holding (W, A, S, D, crouch, jump, scope, shoot), worked out from how they moved.</li>
             <li><strong>Coach</strong>: mistake notes for one team, sorted into Carelessness, Mechanical error, Quality, Synchronization and Well played. Each note sits at the tick it happened and can be accepted or dismissed.</li>
-            <li><strong>Drawing</strong>: pens in several colours, including a T and a CT pen, and an eraser that removes a line you drag over. Right click always draws. <kbd>E</kbd> clears your drawings.</li>
+            <li><strong>Drawing</strong> (<kbd>B</kbd>): pens in several colours, including a T and a CT pen, and an eraser that removes a line you drag over. Right click always draws on the 2D map. <kbd>E</kbd> clears your drawings. In 3D the pencil draws over the view, and lines stay on their spot in the map.</li>
             <li><strong>Notes</strong>: write a note at any moment of a round; it appears when playback reaches it, and the round shows a note icon in Demo Manager.</li>
             <li><strong>Voice comms</strong>: attach a recorded TeamSpeak session to the demo. See <a href="#comms">Voice comms</a>.</li>
           </ul>
@@ -377,15 +455,23 @@ export const DOC_GROUPS = [
         html: `
           <p>The <a href="/database">Database</a> is every parsed round in two tables: <strong>players</strong> and <strong>teams</strong>.</p>
           <ul>
-            <li>Filter by map, side, your buy and the enemy's buy, result, team, dates, both teams' ranks, and a minimum number of rounds.</li>
+            <li>Filter by map (one or several), side, your buy and the enemy's buy, result, team, dates, both teams' ranks, and a minimum number of rounds.</li>
             <li>The <strong>Columns</strong> picker adds or removes columns, each with a plain description of what it measures (rating, KAST, ADR, opening kills, utility damage, AWP accuracy and many more).</li>
             <li>Sort by any column. Turning a column off also makes the page lighter to load.</li>
           </ul>
-          <p>Click a player's name to open their <a href="#player-pages">player page</a>.</p>
+          <h3>Advanced Filters: one part of the map, one part of the round</h3>
+          <p>With one map picked, <strong>Advanced Filters</strong> counts only what players did where and when you choose:</p>
+          <ul>
+            <li><strong>Zones</strong>: click the map's named positions to pick them. <strong>Rectangle</strong> and <strong>Polygon</strong> draw your own shape. On maps with two floors, <strong>Upper</strong> and <strong>Lower</strong> switch between them.</li>
+            <li>The slider under the map keeps a window of the round clock, for example only the first 30 seconds after the buy. Taken to the end, it keeps the time after the plant too. The window works on its own as well, over the whole map.</li>
+            <li>What you picked is listed under the map; click a name to take it off.</li>
+          </ul>
+          <p>A round counts for a player when they got a kill, an assist or a hit from inside the selection, died inside it, or were alive inside it when the round ended. A round also fought somewhere else counts in part: half for two places, a third for three. The rating is worked out from those rounds alone. Aim, utility and the other whole-round columns stay empty, because they cannot be split by place.</p>
           ${best([
             'Always set a minimum number of rounds. A player with 12 rounds at a 1.80 rating tells you nothing.',
             'Compare like with like: full buys against full buys, one map at a time.',
-            'Use the buy filters to see who wins anti-ecos and forces, not just full buys.'
+            'Use the buy filters to see who wins anti-ecos and forces, not just full buys.',
+            "Use Advanced Filters to find who to put on a spot: pick a site's positions and sort by rating to see who wins fights there."
           ])}`
       },
       {
@@ -558,12 +644,12 @@ export const DOC_GROUPS = [
         id: 'stratbook',
         title: 'Stratbook Editor and My Strategies',
         html: `
-          <p>The <a href="/team/stratbook">Stratbook Editor</a> is your team's book: strategies per map and side, each with a column per position saying what that player does. Each strategy can be shown to the whole team or only to chosen members.</p>
+          <p>The <a href="/team/stratbook">Stratbook Editor</a> is your team's book: strategies per map and side, each with a column per position saying what that player does. It shows one map at a time: pick it from the map logos at the top. Each strategy can be shown to the whole team or only to chosen members.</p>
           <ul>
             <li>File each strategy by call type (pistol, set call, default, opener, midround, lateround, cheap execute on T; setup and retake on CT) and economy (pistol, full buy, full buy with AWP, anti-force, force, eco).</li>
             <li>Write grenades as links: <code>&lt;Window smoke&gt;&lt;!ab12&gt;</code> shows "Window smoke" and copies the setpos of throw ab12 from the Utility Archive on click. <code>&lt;URL=https://...&gt;</code> opens a page. Placeholders and links can be added from the buttons.</li>
             <li>Each strategy keeps links to the rounds and demos that prove it.</li>
-            <li><strong>Copy</strong> one map or <strong>Copy all</strong> as rows that paste straight into Google Sheets or Excel.</li>
+            <li><strong>Copy map</strong> or <strong>Copy all</strong> copies the strategies as rows that paste straight into Google Sheets or Excel.</li>
           </ul>
           <p><a href="/team/strategies">My Strategies</a> lists the strategies you made yourself, ready to copy.</p>
           ${best([
@@ -575,8 +661,15 @@ export const DOC_GROUPS = [
         id: 'drawing-board',
         title: 'Drawing Board',
         html: `
-          <p>The <a href="/team/drawing-board">Drawing Board</a> is a shared tactics board on the map radar: paint, drag players and utility onto the map, and save boards by name to load later. Zoom and pan work like the viewer.</p>
-          ${best(['Save one board per strat with the strat\'s name, so it can be opened in the middle of a practice.'])}`
+          <p>The <a href="/team/drawing-board">Drawing Board</a> is a shared tactics board on the map radar: paint, drag players and utility onto the map, and save boards by name to load later. Zoom and pan work like the viewer. It opens on the last map you used.</p>
+          <ul>
+            <li>Left click draws. Right click erases a line, a player or a grenade.</li>
+            <li>Click a player or a grenade to select it and drag it where you want. A selected player shows a ring with a handle: drag the handle to turn them.</li>
+            <li>Type while something is selected to give it a label, such as a name over a player or a call under a smoke. <kbd>Esc</kbd> lets go of it.</li>
+            <li>A colour swatch recolours what is selected.</li>
+            <li><kbd>Ctrl</kbd>+<kbd>Z</kbd> undoes and <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd> redoes.</li>
+          </ul>
+          ${best(['Save one board per strat with the strat\'s name, so it can be opened in the middle of a practice.', 'Label each player with who plays it and each grenade with its call: the board then reads on its own in a timeout.'])}`
       },
       {
         id: 'utility-archive',
@@ -608,13 +701,6 @@ export const DOC_GROUPS = [
             'Do the sync every time, in round 1. It takes three seconds and is what lines every word up with the round.',
             'Compare talk time in won and lost rounds: teams that lose often go quiet mid-round.'
           ])}`
-      },
-      {
-        id: 'creator',
-        title: '2D Strategy Creator',
-        html: `
-          <p>The <a href="/team/creator">2D Strategy Creator</a> builds a round that never happened: you play each player on the 2D radar one at a time, and every player you already recorded plays back alongside, the way a team walks a strat. Movement accelerates and stops like the game, and walls block you (hold the noclip key to pass one). Rounds are filed by map and side, and a share link opens one read-only for anyone.</p>
-          ${best(['Record the player who sets the timing first (usually the entry), then everyone else around them.'])}`
       }
     ]
   },
@@ -632,6 +718,8 @@ export const DOC_GROUPS = [
             <li><strong>Adaptive</strong>: competitive rules, set to your level.</li>
           </ul>
           <p>Each mode also has a shortcut to its leaderboard. Everything runs in the browser. For something lighter, <a href="/football">Football</a> is a multiplayer minigame with public lobbies or a code to join friends.</p>
+          <h3>Settings</h3>
+          <p>The trainer's settings are one set for the whole site: sensitivity, crosshair, resolution and viewmodel also apply in Map Practice and the 3D replay viewer. A change shows straight away in every open tab, and when you are signed in it follows you to your other devices, the newest change winning. The <strong>Audio</strong> tab has a master volume and separate volumes for the aim trainer and for 3D replays.</p>
           ${best([
             'Warm up with a short Training run before a Competitive one.',
             'Use Adaptive for the mechanic you are worst at: it keeps you at the edge of what you can do.',

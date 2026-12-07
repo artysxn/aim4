@@ -1,7 +1,7 @@
 // ---------------------------------------------------------------------------
 // site/mapPracticeView.js
-// Map Practice: the front door to the 3D map explorer. One card per map on the
-// roster; opening one navigates to /<slug>, which is a separate document
+// Map Practice: the front door to the 3D map explorer. One column per map on
+// the roster; opening one navigates to /<slug>, which is a separate document
 // (cs3d.html) rather than a view in this shell — the explorer owns the whole
 // window, its own pointer lock and its own WebGPU context, so it is a real
 // navigation and not a data-nav swap.
@@ -17,6 +17,7 @@ import { getEntitlements } from '../lib/entitlements.js';
 import { lock } from './upgradeGate.js';
 import { CAP } from '../../shared/entitlements/keys.js';
 import { PLAN_NAMES } from '../../shared/entitlements/catalogue.js';
+import { icon as dsIcon } from '../ui/icons.js';
 
 /** The explorer answers to /de_<name> for every map; bare /<slug> is opt-out. */
 function hrefFor(map) {
@@ -28,17 +29,55 @@ export function initMapPracticeView({ escapeHtml }) {
   if (!listEl) return { onShow() {}, onHide() {} };
 
   let painted = false;
+  /** The column that is open (widened). Set from real pointer movement only. */
+  let activeCol = null;
+
+  function setActive(col) {
+    if (col === activeCol) return;
+    activeCol?.classList.remove('is-active');
+    activeCol = col;
+    activeCol?.classList.add('is-active');
+    listEl.classList.toggle('has-active', Boolean(activeCol));
+  }
+
+  // Columns change width as one opens, so the edge under a still or slightly
+  // shaking pointer moves. :hover would flip back and forth there. Instead the
+  // open column only changes on real pointer movement, and only once the
+  // pointer is a few pixels inside the next column.
+  const EDGE_SLACK = 14;
+  listEl.addEventListener('pointermove', (e) => {
+    if (e.pointerType === 'touch') return;
+    const col = e.target.closest?.('.mp-col');
+    if (!col || col === activeCol) return;
+    if (activeCol) {
+      const r = col.getBoundingClientRect();
+      if (e.clientX < r.left + EDGE_SLACK || e.clientX > r.right - EDGE_SLACK) return;
+    }
+    setActive(col);
+  });
+  listEl.addEventListener('pointerleave', () => setActive(null));
+  listEl.addEventListener('focusin', (e) => setActive(e.target.closest?.('.mp-col') || null));
+  listEl.addEventListener('focusout', (e) => {
+    if (!listEl.contains(e.relatedTarget)) setActive(null);
+  });
   /** Undoes the lock from the last visit, or null when the list was open. */
   let unlock = null;
 
   function render() {
+    // One tall column per map: its loading shot behind, logo and name at the
+    // bottom. The column under the pointer widens, brightens and shows Play.
     listEl.innerHTML = CS3D_MAPS.map((m) => {
       const href = escapeHtml(hrefFor(m));
       const name = escapeHtml(m.name);
-      return `<div class="mp-row">
-        <span class="mp-row-title">${name}</span>
-        <a class="btn btn-sm mp-play" href="${href}">Play</a>
-      </div>`;
+      const shot = `/maps/loading/${encodeURIComponent(m.slug)}.jpg`;
+      return `<a class="mp-col" href="${href}" aria-label="${name}" style="--mp-shot:url('${shot}')">
+        <span class="mp-col-bg" aria-hidden="true"></span>
+        <span class="mp-col-body">
+          <img class="mp-col-logo" src="/maps/icons/${escapeHtml(m.file)}.png" alt="" width="72" height="72" draggable="false" />
+          <span class="mp-col-name">${name}</span>
+          <span class="mp-col-play">${dsIcon('play-circle', { size: 20 })}<span>Play</span></span>
+        </span>
+      </a>`;
     }).join('');
   }
 
@@ -71,6 +110,7 @@ export function initMapPracticeView({ escapeHtml }) {
         painted = true;
         render();
       }
+      setActive(null);
       applyGate();
       void getEntitlements()
         ?.ready()

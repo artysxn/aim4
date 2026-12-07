@@ -6,7 +6,8 @@
 //
 // Players sit in a dropdown, since ten names take the whole panel. A name turns
 // that player on or off; 1st and 3rd beside it choose the view, so one note can
-// hold one player's eyes and another's shoulder.
+// hold one player's eyes and another's shoulder. The other cameras are a second
+// dropdown under it (Views), picked rows tinted, several at once.
 //
 // Camera goes into 3D and flies. Each shot keeps where the camera is, and a
 // screenshot to tell them apart; the note is then filmed from each of them.
@@ -14,14 +15,15 @@
 
 import { MAX_PERSPECTIVES } from './gifMeta.js';
 import { throwsInPart } from './perspectives.js';
+import { icon as dsIcon } from '../../ui/icons.js';
 
-/** The buttons under the players. `camera` only shows where there is a 3D view to fly it in. */
+/** The Views dropdown. `camera` only shows where there is a 3D view to fly it in. */
 const OTHERS = [
-  { key: 'map', label: '2D map' },
-  { key: 'overview', label: 'Overview' },
-  { key: 'camera', label: 'Camera', title: 'Fly to a spot in 3D and film from there' },
-  { key: 'landing3d', label: 'Landing 3D', title: 'Where each grenade comes down, in 3D' },
-  { key: 'landing2d', label: 'Landing 2D', title: 'Where each grenade comes down, on the map' }
+  { key: 'map', label: '2D map', icon: '2d' },
+  { key: 'overview', label: 'Overview', icon: 'map' },
+  { key: 'camera', label: 'Camera', icon: 'camera', title: 'Fly to a spot in 3D and film from there' },
+  { key: 'landing3d', label: 'Landing 3D', icon: '3d', title: 'Where each grenade comes down, in 3D' },
+  { key: 'landing2d', label: 'Landing 2D', icon: 'team-utility-archive', title: 'Where each grenade comes down, on the map' }
 ];
 
 const VIEWS = [
@@ -47,8 +49,8 @@ export function createPerspectivePicker({ host, escapeHtml, onChange = () => {},
   let shots = [];
   let roster = [];
   let meta = null;
-  /** Paints rebuild the dropdown, so whether it is open lives here. */
-  let menuOpen = false;
+  /** Paints rebuild the dropdowns, so which one is open ('players', 'views' or '') lives here. */
+  let openDd = '';
 
   /** The closed dropdown: the one player and their view, or how many. */
   function playersLabel(picked) {
@@ -73,16 +75,38 @@ export function createPerspectivePicker({ host, escapeHtml, onChange = () => {},
         .join('')}</div>`;
     };
     const names = picked.map((p) => `${p.name} ${viewTag(players.get(p.slot))}`).join(', ');
-    return `<details class="rv-pp-dd"${menuOpen ? ' open' : ''}>
-      <summary class="rv-pp-summary${picked.length ? ' has-picks' : ''}" aria-label="Players"${names ? ` title="${escapeHtml(names)}"` : ''}><span class="rv-pp-name">${escapeHtml(playersLabel(picked))}</span></summary>
+    return `<details class="rv-pp-dd" data-pp-dd="players"${openDd === 'players' ? ' open' : ''}>
+      <summary class="rv-pp-summary${picked.length ? ' has-picks' : ''}" aria-label="Players"${names ? ` title="${escapeHtml(names)}"` : ''}>${dsIcon('person', { size: 18 })}<span class="rv-pp-name">${escapeHtml(playersLabel(picked))}</span></summary>
       <div class="rv-pp-menu" role="group" aria-label="Players">${group('T')}${group('CT')}</div>
+    </details>`;
+  }
+
+  /** The other cameras: one dropdown, each row turned on or off, the picked ones tinted. */
+  function paintViews(list) {
+    const picked = list.filter((o) => others.has(o.key));
+    const label = !picked.length
+      ? 'Views'
+      : picked.length <= 2
+        ? picked.map((o) => o.label).join(', ')
+        : `${picked.length} views`;
+    const rows = list
+      .map((o) => {
+        const on = others.has(o.key);
+        return `<button type="button" class="rv-pp-item${on ? ' active' : ''}" data-pp-other="${o.key}" aria-pressed="${on ? 'true' : 'false'}"${o.title ? ` title="${escapeHtml(o.title)}"` : ''}>${dsIcon(o.icon, { size: 18 })}<span class="rv-pp-name">${o.label}</span></button>`;
+      })
+      .join('');
+    const names = picked.map((o) => o.label).join(', ');
+    return `<details class="rv-pp-dd" data-pp-dd="views"${openDd === 'views' ? ' open' : ''}>
+      <summary class="rv-pp-summary${picked.length ? ' has-picks' : ''}" aria-label="Views"${names ? ` title="${escapeHtml(names)}"` : ''}>${dsIcon('eye', { size: 18 })}<span class="rv-pp-name">${escapeHtml(label)}</span></summary>
+      <div class="rv-pp-menu" role="group" aria-label="Views">${rows}</div>
     </details>`;
   }
 
   /** Fixed, so the panel's own scrolling cannot clip it. Opens upward when there is no room below. */
   function placeMenu() {
-    const menu = host.querySelector('.rv-pp-menu');
-    const summary = host.querySelector('.rv-pp-summary');
+    const dd = host.querySelector('.rv-pp-dd[open]');
+    const menu = dd?.querySelector('.rv-pp-menu');
+    const summary = dd?.querySelector('.rv-pp-summary');
     if (!menu || !summary) return;
     const box = summary.getBoundingClientRect();
     menu.style.width = `${Math.round(box.width)}px`;
@@ -97,14 +121,15 @@ export function createPerspectivePicker({ host, escapeHtml, onChange = () => {},
   }
 
   function closeMenu() {
-    menuOpen = false;
-    const dd = host.querySelector('.rv-pp-dd');
-    if (dd) dd.open = false;
+    openDd = '';
+    host.querySelectorAll('.rv-pp-dd[open]').forEach((dd) => {
+      dd.open = false;
+    });
     listenWhileOpen(false);
   }
 
   const closeIfOutside = (e) => {
-    if (!host.querySelector('.rv-pp-dd')?.contains(e.target)) closeMenu();
+    if (!host.querySelector('.rv-pp-dd[open]')?.contains(e.target)) closeMenu();
   };
   const closeOnEscape = (e) => {
     if (e.key !== 'Escape') return;
@@ -112,7 +137,7 @@ export function createPerspectivePicker({ host, escapeHtml, onChange = () => {},
     closeMenu();
   };
   const followSummary = (e) => {
-    if (!host.querySelector('.rv-pp-menu')?.contains(e.target)) placeMenu();
+    if (!host.querySelector('.rv-pp-dd[open] .rv-pp-menu')?.contains(e.target)) placeMenu();
   };
 
   /** Only while open, so a picker that is gone leaves nothing behind: the next click outside takes them off. */
@@ -124,29 +149,35 @@ export function createPerspectivePicker({ host, escapeHtml, onChange = () => {},
     window[method]('resize', placeMenu);
   }
 
+  // One open at a time. Closing the other one fires its own toggle, which
+  // changes nothing here since it is no longer the open one.
   host.addEventListener('toggle', (e) => {
-    if (!e.target.matches?.('.rv-pp-dd')) return;
-    menuOpen = e.target.open;
-    listenWhileOpen(menuOpen);
-    if (menuOpen) placeMenu();
+    const dd = e.target;
+    if (!dd.matches?.('.rv-pp-dd')) return;
+    const key = dd.dataset.ppDd || '';
+    if (dd.open) {
+      openDd = key;
+      host.querySelectorAll('.rv-pp-dd[open]').forEach((other) => {
+        if (other !== dd) other.open = false;
+      });
+    } else if (openDd === key) {
+      openDd = '';
+    }
+    listenWhileOpen(Boolean(openDd));
+    if (openDd) placeMenu();
   }, true);
 
   function paint() {
     const hasCamera = Boolean(camera?.available());
     if (!hasCamera) others.delete('camera');
-    const other = OTHERS.filter((o) => o.key !== 'camera' || hasCamera)
-      .map((o) => {
-        const on = others.has(o.key);
-        return `<button type="button" class="rv-pp-chip${on ? ' active' : ''}" data-pp-other="${o.key}" aria-pressed="${on ? 'true' : 'false'}"${o.title ? ` title="${escapeHtml(o.title)}"` : ''}><span class="rv-pp-name">${o.label}</span></button>`;
-      })
-      .join('');
+    const list = OTHERS.filter((o) => o.key !== 'camera' || hasCamera);
     const shotRow = others.has('camera')
-      ? `<div class="rv-pp-shots" role="group" aria-label="Camera shots"><button type="button" class="rv-pp-chip rv-pp-shoot" data-pp-shoot title="Keep where the camera is now">Take shot<span class="rv-pp-key">T</span></button>${shots
-          .map((s, i) => `<span class="rv-pp-shot"><img src="${s.image}" alt="Shot ${i + 1}" draggable="false" /><button type="button" data-pp-unshoot="${i}" aria-label="Remove shot ${i + 1}" title="Remove">×</button></span>`)
+      ? `<div class="rv-pp-shots" role="group" aria-label="Camera shots"><button type="button" class="rv-pop-btn is-inline rv-pp-shoot" data-pp-shoot title="Keep where the camera is now">${dsIcon('camera', { size: 18 })}<span>Take shot</span><kbd class="rv-pp-key">T</kbd></button>${shots
+          .map((s, i) => `<span class="rv-pp-shot"><img src="${s.image}" alt="Shot ${i + 1}" draggable="false" /><button type="button" data-pp-unshoot="${i}" aria-label="Remove shot ${i + 1}" title="Remove">${dsIcon('close', { size: 14 })}</button></span>`)
           .join('')}</div>`
       : '';
-    host.innerHTML = `${roster.length ? paintPlayers() : ''}<div class="rv-pp-row" role="group" aria-label="Other cameras">${other}</div>${shotRow}`;
-    if (menuOpen) placeMenu();
+    host.innerHTML = `${roster.length ? paintPlayers() : ''}${paintViews(list)}${shotRow}`;
+    if (openDd) placeMenu();
   }
 
   /** Keep where the camera is now. False when there is no 3D view on screen to take it from. */
@@ -192,13 +223,17 @@ export function createPerspectivePicker({ host, escapeHtml, onChange = () => {},
       if (others.has(key)) others.delete(key);
       else {
         others.add(key);
-        if (key === 'camera') void openCamera();
+        if (key === 'camera') {
+          // Off into 3D to fly: the menu would sit over the view being framed.
+          closeMenu();
+          void openCamera();
+        }
       }
     }
     paint();
     onChange();
     // onChange can change the panel's height, which moves the dropdown.
-    if (menuOpen) placeMenu();
+    if (openDd) placeMenu();
   });
 
   /** The player ids picked: whose grenades the landings and setpos lines are about. */
@@ -222,6 +257,8 @@ export function createPerspectivePicker({ host, escapeHtml, onChange = () => {},
       paint();
     },
     repaint: paint,
+    /** Close whichever dropdown is open (the creator going busy, say). */
+    closeMenus: closeMenu,
     /** Set one up in code: the first choice when the creator opens, say. */
     choose({ slot, mode = 'pov', other } = {}) {
       if (Number.isInteger(slot)) players.set(slot, mode);

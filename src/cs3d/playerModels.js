@@ -33,12 +33,35 @@ import * as THREE from 'three/webgpu';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
-import { IrradianceNode, PhysicalLightingModel, float, texture, uniform, transformedNormalWorld, vec3 } from 'three/webgpu';
+import {
+  BRDF_GGX,
+  IrradianceNode,
+  PhysicalLightingModel,
+  cameraViewMatrix,
+  float,
+  positionViewDirection,
+  pmremTexture,
+  positionWorld,
+  property,
+  roughness,
+  sheen,
+  sheenRoughness,
+  specularColor,
+  texture,
+  transformedNormalView,
+  transformedNormalWorld,
+  uniform,
+  vec3,
+  vec4
+} from 'three/webgpu';
 import { WEAPON_SPEED, DEFAULT_WEAPON_SPEED } from '../../shared/sim/constants.js';
 import { WALK_SPEED_SCALE } from '../../shared/sim3d/constants.js';
 import { assetBase } from './mapLoader.js';
 import { packFetch } from './packFetch.js';
 import { SpecularOnlyEnvironmentNode } from './materials.js';
+import { ambientShareAlpha } from './ambientOcclusion.js';
+import { refreshBodyShadowLayers } from './bodyShadows.js';
+import { gripFallbackOffset, GRIP_BONE, GRIP_TARGET } from '../../shared/sim3d/gripPlacement.js';
 import { markXrayObject } from './xray.js';
 import { createBoneRagdoll } from './ragdoll.js';
 import { PUNCH_DECAY_EXP, PUNCH_DECAY_LIN } from '../../shared/sim3d/recoil.js';
@@ -198,38 +221,219 @@ function channelStats(tex) {
 
 const pct = (v) => (v === undefined ? '?' : Math.round(v * 100));
 
-/** Drops whatever is accumulated into it (see DiffuseSunLightingModel). */
+/** Drops whatever is accumulated into it (see BodySunLightingModel). */
 const DISCARD_ACCUMULATOR = { addAssign() {} };
 
 /**
- * The physical BRDF with the sun's mirror lobe removed.
+ * Floor under the sheen lobe's visibility denominator, 4·(N·L + N·V − N·L·N·V).
  *
- * Every other surface in these maps takes the sun as an `IrradianceNode` —
- * world geometry, props, the 3D skybox (materials.js setupLightMap) — which
- * three accumulates as indirect DIFFUSE. That is forced by the bake: CS2 ships
- * the sun's visibility as a mask, not as anything view dependent, so no
- * lightmapped surface in the map can show a specular highlight at all.
- *
- * A body was the one exception, because it is lit by the real DirectionalLight
- * (which it needs, for the dynamic shadow the bake cannot give a moving
- * player). So a player standing beside a crate got a GGX highlight the crate
- * could not have, at an intensity tuned for diffuse — which is most of what
- * "they look like they are from another dimension" was.
- *
- * Only the mirror lobe goes. The sheen accumulates into `sheenSpecularDirect`,
- * a different variable, so cloth keeps reading as cloth; reflections still
- * arrive from the sky probe through `indirectSpecular`, exactly as they do for
- * every prop in the map.
+ * three's `V_Neubelt` has none, and the denominator is exactly zero wherever a
+ * surface faces away from the sun and from the camera at once: the inside of a
+ * fold, an armpit, every silhouette on the shaded side. One over zero times the
+ * N·L of zero beside it is NaN, and a NaN pixel is black whatever the light is.
+ * Those were the hard black blobs on the T's shirt and the black line round
+ * the balaclava. With the floor the term goes to zero there, as N·L does.
  */
-class DiffuseSunLightingModel extends PhysicalLightingModel {
+const SHEEN_DENOM_MIN = 1e-3;
+
+/**
+ * The sun's cloth sheen: three's `BRDF_Sheen` (Charlie distribution, Neubelt
+ * visibility) with the two divisions that can be by zero made safe.
+ */
+function sheenDirect(lightDirection, lightColor) {
+  const n = transformedNormalView;
+  const nl = n.dot(lightDirection);
+  const nv = n.dot(positionViewDirection);
+  const dotNL = nl.clamp();
+  const dotNV = nv.clamp();
+  // N·H without normalising L + V, which is the zero vector looking straight up the light.
+  const dotNH = nl.add(nv).div(lightDirection.add(positionViewDirection).length().max(float(1e-4))).clamp();
+  const invAlpha = float(1).div(sheenRoughness.mul(sheenRoughness));
+  const sin2h = dotNH.mul(dotNH).oneMinus().max(float(0.0078125));
+  const D = float(2).add(invAlpha).mul(sin2h.pow(invAlpha.mul(0.5))).div(float(2 * Math.PI));
+  const V = float(1).div(float(4).mul(dotNL.add(dotNV).sub(dotNL.mul(dotNV))).max(float(SHEEN_DENOM_MIN)));
+  return lightColor.mul(dotNL).mul(sheen).mul(D).mul(V);
+}
+
+/**
+ * An ambient cube (six colours: +x −x +y −y +z −z) read along a direction:
+ * Σ dᵢ² · cube[the axis dᵢ points down]. Written with max() rather than a
+ * branch — max(d,0)² and max(−d,0)² are the same selection, and one of the pair
+ * is always zero — because it is the same expression on both backends and needs
+ * no conditional node.
+ */
+function ambientCubeAt(amb, d) {
+  const sq = (v) => {
+    const c = v.max(float(0));
+    return c.mul(c);
+  };
+  return amb[0]
+    .mul(sq(d.x))
+    .add(amb[1].mul(sq(d.x.negate())))
+    .add(amb[2].mul(sq(d.y)))
+    .add(amb[3].mul(sq(d.y.negate())))
+    .add(amb[4].mul(sq(d.z)))
+    .add(amb[5].mul(sq(d.z.negate())));
+}
+
+/**
+ * How much of the ambient cube a reflection takes (BodyEnvironmentNode).
+ *
+ * The cube is the light of an open hemisphere. A gun's receiver or a mask's
+ * lens has the body, the hands and the gun's own furniture in half of what it
+ * mirrors, none of which is in the bake. At the full value (measured side by
+ * side, first person, sunlit yard) steel and paint both came out a milky
+ * grey; at half a rifle is dark steel with light on its top faces.
+ */
+const AMBIENT_REFLECTION = 0.5;
+
+/** A reflection of the sky's picture is held to this many times the local light, so the sun's disc is a glint and not a white hole. */
+const SKY_PICTURE_MAX = 6;
+
+/** Rec. 709 luminance. */
+const LUMA = vec3(0.2126, 0.7152, 0.0722);
+
+/**
+ * A body's reflections: the sky probe's picture, at the level and colour of the
+ * map's own light where the body stands.
+ *
+ * The sky probe alone is a tenth of a global sky (sky.js SKY_PROBE_SCALE), the
+ * same in a cellar as in the yard. That is nearly nothing, so anything on a
+ * body that is metal, which has no diffuse at all, drew as a black shape: the
+ * receiver of a rifle, a magazine, the SAS mask's mirror lenses. What a mirror
+ * shows is the light arriving along the reflected ray, and the ambient cube is
+ * exactly that light, per direction, measured by the bake at the body's chest:
+ * a gun is bright steel in the yard and dark in a tunnel, and tints toward the
+ * wall it faces.
+ *
+ * The cube is six lobes though, so on its own it carries no picture, and a
+ * polished surface mirroring it is one flat grey: a scope lens, a bolt handle
+ * and a chrome slide lost every highlight they had. The probe has the picture
+ * and the wrong level; the cube has the level and no picture. So the probe is
+ * read twice along the same ray, once at the surface's roughness and once
+ * fully blurred, and the first over the second is the picture alone: one
+ * where the sky is as bright as its surroundings, more on a cloud edge or the
+ * sun, less on a roofline. That multiplies the cube. A rough surface gets one
+ * over one, the cube as it was; a smooth one gets the sky's detail, dimmed and
+ * tinted by where the body stands.
+ *
+ * Divided by the blurred probe and not by the probe's mean: the sky is far
+ * brighter overhead than at the horizon, the cube's upward lobe already says
+ * so, and a picture that said it again made every upward face chalk white.
+ * Luminance only, for the same reason: the cube has the sky's blue.
+ *
+ * The probe is read by this node, not by three's, for the ray. three takes
+ * the scene being drawn to be the world, and the first-person pass's scene is
+ * the camera (`viewMaterial`), so there the sky was glued to the player's head
+ * (`Scene.environmentRotation` is declared and r169's WebGPU renderer never
+ * reads it).
+ *
+ * No π here, unlike the diffuse: the cube holds radiance, and radiance is what
+ * a reflection wants. A white wall and a mirror beside it then come out of one
+ * bake at one brightness.
+ */
+class BodyEnvironmentNode extends SpecularOnlyEnvironmentNode {
+  /** @param space  where the scene being drawn is not the map's (`viewMaterial`), how to get from one to the other */
+  constructor(envNode, ambient, space = null) {
+    super(envNode);
+    this.cs3dAmbient = ambient;
+    this.cs3dSpace = space;
+  }
+
+  setup(builder) {
+    const n = transformedNormalView;
+    // three's own choice of ray (EnvironmentNode): the mirror direction, bent
+    // toward the normal as the surface roughens.
+    const seen = roughness.mul(roughness).mix(positionViewDirection.negate().reflect(n), n).normalize().transformDirection(cameraViewMatrix);
+    const ray = this.cs3dSpace ? this.cs3dSpace.direction(seen) : seen;
+    let light = ambientCubeAt(this.cs3dAmbient, ray).mul(float(AMBIENT_REFLECTION));
+    const probe = this.envNode?.isTextureNode ? this.envNode.value : null;
+    if (probe) {
+      const sharp = pmremTexture(probe, ray, roughness).dot(LUMA);
+      const blurred = pmremTexture(probe, ray, float(1)).dot(LUMA);
+      light = light.mul(sharp.div(blurred.max(float(1e-4))).clamp(0, SKY_PICTURE_MAX));
+    }
+    builder.context.radiance.addAssign(light);
+  }
+}
+
+/**
+ * The narrowest roughness the sun's highlight on a body is drawn with, as
+ * materials.js SUN_LOBE_MIN_ROUGHNESS is for the world: the sun is a disc,
+ * and a near-mirror lobe on a normal-mapped receiver is single-pixel sparkle.
+ */
+const SUN_LOBE_MIN_ROUGHNESS = 0.2;
+
+/**
+ * Scale on the sun's highlight over bodies and what they hold; the look's
+ * `spec` knob writes it, with the world's (look.js).
+ */
+export const BODY_SUN_SPECULAR = uniform(1);
+
+/**
+ * The physical BRDF, with the sun's mirror lobe drawn by hand.
+ *
+ * For a long time a body had no sun highlight at all. The lobe was removed
+ * when no lightmapped surface in the map could show one (the world took the
+ * sun as plain irradiance), so a player beside a crate was the only thing in
+ * the yard that glinted. The world has had the sun's highlight since
+ * materials.js SunLobeLightingModel, and from then on it was the bodies that
+ * were wrong the other way: a rifle's steel, a helmet, a wet-look glove and
+ * skin all drew with light on them and nothing coming back off, which is most
+ * of what "flat renders showcasing shadows" was.
+ *
+ * three's own lobe is still dropped and this one put in its place, for the
+ * roughness floor (SUN_LOBE_MIN_ROUGHNESS) and the look's scale. The same
+ * sun, the same N.L and the same shade as the diffuse term beside it.
+ *
+ * The sheen accumulates into `sheenSpecularDirect`, a different variable, so
+ * cloth keeps reading as cloth; reflections still arrive through
+ * `indirectSpecular` (BodyEnvironmentNode).
+ */
+class BodySunLightingModel extends PhysicalLightingModel {
+  /**
+   * @param shade  TSL float, the sun's visibility past the other bodies and this one (bodyShadows.js), or null
+   * @param track  vec3 variable that collects the direct light's irradiance, or null (BodyMaterial's ambient share)
+   */
+  constructor(shade, track, ...flags) {
+    super(...flags);
+    this.shade = shade || null;
+    this.track = track || null;
+  }
+
+  start(...args) {
+    // Set, not assumed: a GLSL local starts undefined.
+    if (this.track) this.track.assign(vec3(0));
+    return super.start(...args);
+  }
+
   direct(input, ...rest) {
     const rl = input.reflectedLight;
     const real = rl.directSpecular;
     rl.directSpecular = DISCARD_ACCUMULATOR;
+    // The scene's sun arrives already shaded by the map (three's own shadow
+    // map holds the world); the bodies' shadows are a separate, finer map.
+    const lit = this.shade ? { ...input, lightColor: input.lightColor.mul(this.shade) } : input;
+    const dotNL = transformedNormalView.dot(input.lightDirection).clamp();
+    if (this.track) this.track.addAssign(lit.lightColor.mul(dotNL));
+    const lobe = BRDF_GGX({
+      lightDirection: input.lightDirection,
+      f0: specularColor,
+      f90: float(1),
+      roughness: roughness.max(SUN_LOBE_MIN_ROUGHNESS)
+    });
+    real.addAssign(lit.lightColor.mul(dotNL).mul(lobe).mul(BODY_SUN_SPECULAR));
+    // The sheen is added here and three's own is skipped: see SHEEN_DENOM_MIN.
+    const cloth = this.sheen === true;
+    if (cloth) {
+      this.sheenSpecularDirect.addAssign(sheenDirect(lit.lightDirection, lit.lightColor));
+      this.sheen = false;
+    }
     try {
-      return super.direct(input, ...rest);
+      return super.direct(lit, ...rest);
     } finally {
       rl.directSpecular = real;
+      if (cloth) this.sheen = true;
     }
   }
 }
@@ -261,7 +465,7 @@ class DiffuseSunLightingModel extends PhysicalLightingModel {
  * it takes a roughness floor instead, which at least stops it shining.
  */
 class BodyMaterial extends THREE.MeshPhysicalNodeMaterial {
-  /** @param {{ambient: import('three/webgpu').UniformNode[]}} lighting shared by one body's materials */
+  /** @param {{ambient: import('three/webgpu').UniformNode[], shade?: object, aoShare?: object, lights?: object}} lighting shared by one body's materials */
   constructor(lighting) {
     super();
     this.cs3dLighting = lighting;
@@ -270,40 +474,55 @@ class BodyMaterial extends THREE.MeshPhysicalNodeMaterial {
   }
 
   setupLightMap() {
+    this._sunTrack = null;
+    this._aoShare = null;
     const amb = this.cs3dLighting?.ambient;
     if (!amb) return null;
-    // Ambient cube: Σ nᵢ² · cube[the axis nᵢ points down]. Written with max()
-    // rather than a branch — max(n,0)² and max(−n,0)² are the same selection,
-    // and one of the pair is always zero — because it is the same expression on
-    // both backends and needs no conditional node.
+    // The ambient cube along the surface normal (ambientCubeAt).
     //
     // × π for the same reason materials.js does it: the bake stores radiance
     // and three's indirect diffuse wants irradiance, so a body and the crate
     // beside it come out of one bake at one brightness.
-    const n = transformedNormalWorld;
-    const sq = (v) => {
-      const c = v.max(float(0));
-      return c.mul(c);
-    };
-    const irr = amb[0]
-      .mul(sq(n.x))
-      .add(amb[1].mul(sq(n.x.negate())))
-      .add(amb[2].mul(sq(n.y)))
-      .add(amb[3].mul(sq(n.y.negate())))
-      .add(amb[4].mul(sq(n.z)))
-      .add(amb[5].mul(sq(n.z.negate())));
-    return new IrradianceNode(irr.mul(float(Math.PI)));
+    //
+    // Both are questions about the MAP's space. A body is drawn in it; the
+    // first-person gun is not (`viewMaterial`), and brings the way across.
+    const space = this.cs3dLighting?.space;
+    const n = space ? space.direction(transformedNormalWorld) : transformedNormalWorld;
+    const ambient = ambientCubeAt(amb, n).mul(float(Math.PI));
+    // Muzzle flashes, fire, blasts: the same lights the map takes (dynamicLights.js).
+    const lights = this.cs3dLighting?.lights;
+    const dyn = lights ? lights.irradiance(space ? space.position(positionWorld) : positionWorld, n) : null;
+    // For the occlusion pass: the ambient share of this pixel's light, which
+    // needs the sun's part as the lighting model saw it (ambientOcclusion.js).
+    const on = this.cs3dLighting?.aoShare;
+    if (on) {
+      this._sunTrack = property('vec3');
+      this._aoShare = ambientShareAlpha(on, ambient, dyn ? this._sunTrack.add(dyn) : this._sunTrack);
+    }
+    return new IrradianceNode(dyn ? ambient.add(dyn) : ambient);
+  }
+
+  setupOutput(builder, outputNode) {
+    const out = super.setupOutput(builder, outputNode);
+    const share = this._aoShare;
+    this._aoShare = null;
+    if (!share || this.transparent || this.alphaToCoverage || this.alphaHash) return out;
+    return vec4(out.rgb, share);
   }
 
   setupEnvironment(builder) {
     const node = super.setupEnvironment(builder);
-    // Reflections yes, diffuse no: the probe grid is the diffuse now.
-    if (!node || !this.cs3dLighting?.ambient) return node;
-    return new SpecularOnlyEnvironmentNode(node.envNode);
+    // Reflections yes, diffuse no: the probe grid is the diffuse now, and the
+    // reflection's local half (BodyEnvironmentNode).
+    const amb = this.cs3dLighting?.ambient;
+    if (!amb) return node;
+    return new BodyEnvironmentNode(node?.envNode || null, amb, this.cs3dLighting.space || null);
   }
 
   setupLightingModel() {
-    return new DiffuseSunLightingModel(
+    return new BodySunLightingModel(
+      this.cs3dLighting?.shade || null,
+      this._sunTrack || null,
       this.useClearcoat,
       this.useSheen,
       this.useIridescence,
@@ -327,8 +546,31 @@ export function weaponClassOf(weaponName) {
   return 'rifle';
 }
 
-/** Locomotion set for a weapon class (grenade / c4 have no loops of their own). */
-const LOCO_SET = { rifle: 'rifle', pistol: 'pistol', knife: 'knife', grenade: 'pistol', c4: 'pistol' };
+/**
+ * Locomotion set for a weapon class. Grenades and the bomb ship a held pose
+ * and no legs; theirs are composed at load (PlayerModels._composePoseSets).
+ */
+const LOCO_SET = { rifle: 'rifle', pistol: 'pistol', knife: 'knife', grenade: 'grenade', c4: 'c4' };
+
+/**
+ * The sets that are a pose laid over another set's loops, and whose.
+ *
+ * Measured, not assumed: with each candidate under it, how far the right
+ * hand's attach point lands from where the item's own grip marker is. A
+ * grenade (marker at its root) comes out 1.0 unit off on the knife set, 3.6 on
+ * the pistol's, 6.3 on the rifle's; the bomb (marker 4.1 from its root) comes
+ * out at 4.2 on the pistol set and 12.4 on the knife's.
+ */
+const POSE_SETS = { grenade: 'knife', c4: 'pistol' };
+
+/** The set that animates a weapon class, out of the ones this pack can actually walk. */
+function locoSetOf(clips, cls) {
+  const want = LOCO_SET[cls] || 'rifle';
+  if (clips[want]?.has('run_n')) return want;
+  const under = POSE_SETS[want];
+  if (under && clips[under]?.has('run_n')) return under;
+  return clips[want] && !under ? want : 'rifle';
+}
 
 /**
  * Weapon run speed for the cadence and gait anchors. Knife skins are knives
@@ -373,6 +615,34 @@ export class PlayerModels {
      * ambient, which is what a pack from before the grid gets.
      */
     this.getProbeGrid = () => null;
+    /**
+     * TSL float: the sun's visibility past the bodies themselves
+     * (bodyShadows.js `bodyNode()`), compiled into every body material built
+     * after it is set. Null leaves a body unshaded by itself and its neighbours.
+     */
+    this.sunShade = null;
+    /**
+     * `(at) => TSL float`: the sun's visibility at a point of the map, for the
+     * first-person gun and arms (main.js: the sun's own shadow map and the
+     * smokes'). They are drawn in camera space, so the point is carried into
+     * the map first (`viewMaterial`). Null leaves them in the pass's own light.
+     */
+    this.viewShade = null;
+    /** The occlusion pass's switch (ambientOcclusion.js `share`), compiled in the same way. */
+    this.aoShare = null;
+    /** The lights that come and go (dynamicLights.js), compiled in the same way. */
+    this.dynamicLights = null;
+    /**
+     * The weapons pack (viewModel.js ViewModelAssets), for the gun in a body's
+     * hands. Set by whoever owns it; null leaves the hands empty.
+     */
+    this.weapons = null;
+    /** Materials for things a body holds, by the loader's material: one for every body. */
+    this._propMats = new Map();
+    this._propLighting = null;
+    /** loader material → the first-person pass's material for it (viewMaterial) */
+    this._viewMats = new Map();
+    this._viewLighting = null;
     this._loading = null;
   }
 
@@ -429,6 +699,7 @@ export class PlayerModels {
     // (wpnHand_L/R, wpnTip, attachHand/Foot, attachWorld …). A track aimed at
     // a bone that is not there is a warning per track per action from
     // PropertyBinding — thousands, with ten bodies — so drop them once here.
+    // (`wpnPivot` and `wpn`, where the weapon is, the agents do have.)
     const bones = new Set();
     for (const m of Object.values(this.models)) m.scene.traverse((o) => bones.add(o.name));
     let dropped = 0;
@@ -440,6 +711,39 @@ export class PlayerModels {
       }
     }
     if (dropped) console.log(`cs3d: player clips — ${dropped} tracks on helper bones the models lack were dropped`);
+    this._composePoseSets();
+  }
+
+  /**
+   * Loops for the things that are carried rather than aimed.
+   *
+   * The grenade and bomb sets hold `idle`, `idle_crouch` and their one-shots
+   * (pull the pin, throw, plant), and none of it is a pose: every position
+   * track is zero and the rotations are small. They are OFFSETS, to be laid
+   * over another set's animation, which is why played as they are they fold
+   * the whole body into a point at its feet, and why until now a grenade was
+   * drawn on the pistol set, a hand's width above an empty fist.
+   *
+   * So each of these sets is built here: every loop of the set it belongs
+   * over (POSE_SETS), with the held pose's offset applied to each key
+   * (rotation after the base's, in the bone's own frame; position added).
+   * `wpn` is one of the bones it moves, so the item stays in the hand through
+   * the run exactly as the knife or the pistol does.
+   */
+  _composePoseSets() {
+    const rig = this.models.T?.scene;
+    for (const [set, under] of Object.entries(POSE_SETS)) {
+      const own = this.clips[set];
+      const base = this.clips[under];
+      const idle = own?.get('idle');
+      if (!idle || !base || !rig) continue;
+      const stand = poseOffset(idle);
+      const crouch = own.has('idle_crouch') ? poseOffset(own.get('idle_crouch')) : stand;
+      const map = new Map();
+      for (const [name, clip] of base) map.set(name, withOffset(clip, name.includes('crouch') ? crouch : stand, rig));
+      this.clips[set] = map;
+      this.gait[set] = this.gait[under] || {};
+    }
   }
 
   /**
@@ -450,7 +754,7 @@ export class PlayerModels {
    * that body is standing. Two agents × five materials is ten pipelines per
    * body — next to a map's three hundred, that is not the cost worth saving.
    */
-  buildMaterial(src, lighting) {
+  buildMaterial(src, lighting, { quiet = false, sides = false } = {}) {
     const cs3d = src.userData?.cs3d || {};
     const m = new BodyMaterial(lighting);
     m.name = src.name;
@@ -504,11 +808,28 @@ export class PlayerModels {
     // channel carries it straight through. The rail is here for the same reason
     // CLOTH_ROUGHNESS_MIN is: a pack older than the packer's guard is still the
     // pack on the CDN, and no vest is a mirror whatever produced the texture.
-    if (cs3d.cloth || cs3d.sss) {
+    //
+    // One exception, and it is the vmat's own word rather than a texture's: a
+    // constant `TextureMetalness` of 1. `ctm_sas_lenses` is flagged cloth like
+    // the rest of the kit and is metal everywhere at roughness 0.125, a mirror.
+    // Drawn as cloth the SAS mask had two flat pale-grey discs for eyes.
+    const mirror = cs3d.constMetal === 1;
+    if ((cs3d.cloth || cs3d.sss) && !mirror) {
       m.metalness = 0;
       m.metalnessMap = null;
     }
-    m.side = THREE.FrontSide;
+    // A body is closed and drawn one-sided whatever its vmat says. A weapon is
+    // not always (the taser's charge meter is a card), so it keeps its own.
+    m.side = sides ? src.side : THREE.FrontSide;
+    // A weapon's few blended pieces (scope glass, the sticker slivers, the
+    // molotov's flame card) stay blended: drawn solid they are grey plates.
+    if (src.transparent) {
+      m.transparent = true;
+      m.opacity = src.opacity;
+      m.depthWrite = src.depthWrite;
+      m.side = src.side;
+    }
+    if (src.alphaTest > 0) m.alphaTest = src.alphaTest;
     // Cloth: the sheen lobe CS2 gives fatigues, vests and balaclavas.
     //
     // **The sheen is the albedo.** `g_flSheenTintColor` is a tint over the
@@ -530,10 +851,10 @@ export class PlayerModels {
     // SHEEN_SCALE — the vmats ship 0.667, 1.0 and 1.2, and three's `sheen` is
     // documented as a 0..1 weight over an already strong lobe.
     //
-    // Same class of error as the sun's mirror lobe (DiffuseSunLightingModel),
-    // and the reason that fix did not take: only the GGX highlight was removed,
-    // and the cloth lobe beside it was left holding a white light.
-    if (cs3d.cloth && cs3d.sheen > 0) {
+    // The sun's mirror lobe had been taken off the bodies for looking like
+    // latex (it is back, BodySunLightingModel), and that fix did not take:
+    // the cloth lobe beside it was the one holding a white light.
+    if (cs3d.cloth && cs3d.sheen > 0 && !mirror) {
       const tint = Array.isArray(cs3d.sheenTint) ? cs3d.sheenTint : [1, 1, 1];
       const k = Math.min(1, cs3d.sheen) * SHEEN_SCALE;
       // `texture()` decodes the map's sRGB to working space, so this is the
@@ -549,7 +870,7 @@ export class PlayerModels {
     // cloth has no business being glossy at all; both stop a surface reading as
     // wet, and the cloth one is also what keeps a texture that lost its
     // roughness channel from rendering as chrome.
-    const floor = cs3d.sss ? SKIN_ROUGHNESS_MIN : cs3d.cloth ? CLOTH_ROUGHNESS_MIN : 0;
+    const floor = mirror ? 0 : cs3d.sss ? SKIN_ROUGHNESS_MIN : cs3d.cloth ? CLOTH_ROUGHNESS_MIN : 0;
     if (floor > 0 && m.roughnessMap) {
       m.roughnessNode = texture(m.roughnessMap).g.max(float(floor));
     }
@@ -558,7 +879,7 @@ export class PlayerModels {
     // Every rail above is a guess about a texture nobody can see from here: if
     // a body still reads wrong, this is the line that says whether the vmat
     // flagged it cloth at all, and what it asked for.
-    if (!SEEN_MATS.has(m.name)) {
+    if (!quiet && !SEEN_MATS.has(m.name)) {
       SEEN_MATS.add(m.name);
       const band = (c) => (c ? `${pct(c.min)}-${pct(c.max)}(µ${pct(c.mean)})` : 'n/a');
       console.log(
@@ -572,10 +893,253 @@ export class PlayerModels {
     return m;
   }
 
+  /**
+   * The material for something that is not a body but stands in the same
+   * light: the gun in a body's hands. One per loader material for every object
+   * that wears it, because its ambient is read from the object being drawn
+   * (`userData.cs3dAmbient`, eighteen floats: an ambient cube in the order
+   * PlayerBody keeps its own) rather than held by the material. A body's own
+   * materials predate that and hold theirs.
+   */
+  propMaterial(src) {
+    const L = this._propLighting;
+    if (!L || L.shade !== (this.sunShade || null) || L.aoShare !== (this.aoShare || null) || L.lights !== (this.dynamicLights || null)) {
+      // The viewer was rebuilt: the nodes these were compiled against are gone.
+      for (const m of this._propMats.values()) m.dispose();
+      this._propMats.clear();
+      this._propLighting = {
+        ambient: objectAmbient(),
+        shade: this.sunShade || null,
+        aoShare: this.aoShare || null,
+        lights: this.dynamicLights || null
+      };
+    }
+    let m = this._propMats.get(src);
+    if (!m) {
+      m = this.buildMaterial(src, this._propLighting, { quiet: true, sides: true });
+      m.userData.cs3dProp = true;
+      this._propMats.set(src, m);
+    }
+    return m;
+  }
+
+  /**
+   * The material for the first-person pass: the player's own arms and gun.
+   *
+   * The same light as a body in every term, so the rifle in the player's hands
+   * and the same rifle in a bot's are one colour standing in one place. What is
+   * different is where it is drawn: the pass has a scene of its own that IS
+   * the camera's space (viewModel.js createViewModelPass), so a normal or a
+   * position there has to be carried into the map's before the ambient cube or
+   * a muzzle flash can be asked about it. `setViewLight` keeps that current.
+   *
+   * The pass keeps its own sun (and the gun's shadow on the hands) as a light
+   * in its scene; nothing here replaces that.
+   */
+  viewMaterial(src) {
+    const lights = this.dynamicLights || null;
+    const viewShade = this.viewShade || null;
+    let L = this._viewLighting;
+    if (!L || L.lights !== lights || L.viewShade !== viewShade) {
+      // The viewer was rebuilt: the lights these were compiled against are gone.
+      for (const m of this._viewMats.values()) m.dispose();
+      this._viewMats.clear();
+      const toWorld = L?.toWorld || uniform(new THREE.Matrix4());
+      const space = {
+        position: (p) => toWorld.mul(vec4(p, 1)).xyz,
+        direction: (d) => toWorld.mul(vec4(d, 0)).xyz
+      };
+      L = this._viewLighting = {
+        ambient: L?.ambient || Array.from({ length: 6 }, () => uniform(new THREE.Color(FALLBACK_AMBIENT, FALLBACK_AMBIENT, FALLBACK_AMBIENT))),
+        // The world's shadows on the gun, where the gun is in the world.
+        shade: viewShade ? viewShade(space.position(positionWorld)) : null,
+        aoShare: null,
+        lights,
+        viewShade,
+        toWorld,
+        space
+      };
+    }
+    let m = this._viewMats.get(src);
+    if (!m) {
+      m = this.buildMaterial(src, L, { quiet: true, sides: true });
+      this._viewMats.set(src, m);
+    }
+    return m;
+  }
+
+  /**
+   * Where the first-person pass is this frame.
+   * @param {ArrayLike<number>|null} cube  the map's ambient at the eye (ProbeGrid.sample), or null to leave it
+   * @param {THREE.Matrix4} cameraWorld    the world camera's matrix: the pass's scene, in the map
+   */
+  setViewLight(cube, cameraWorld) {
+    const L = this._viewLighting;
+    if (!L) return;
+    if (cube) for (let c = 0; c < 6; c++) L.ambient[c].value.setRGB(cube[c * 3], cube[c * 3 + 1], cube[c * 3 + 2]);
+    if (cameraWorld) L.toWorld.value.copy(cameraWorld);
+  }
+
+  /**
+   * Stand a loose object in the same light as the bodies: a weapon on the
+   * ground, a grenade in the air. Its meshes take the prop materials and one
+   * ambient cube between them, which is returned for `lightProp` to keep
+   * current as the object moves.
+   *
+   * Left to the loader's materials these were lit by the scene's sun and a
+   * tenth of a sky probe and nothing else: a rifle dropped in a tunnel was as
+   * bright as one in the yard, and a different colour from the one in the hands
+   * of the player standing over it.
+   */
+  dressProp(object) {
+    const cube = new Float32Array(18).fill(FALLBACK_AMBIENT);
+    object.traverse((o) => {
+      if (!o.isMesh || !o.material || Array.isArray(o.material)) return;
+      if (!o.material.userData?.cs3dProp) o.material = this.propMaterial(o.material);
+      o.userData.cs3dAmbient = cube;
+    });
+    return cube;
+  }
+
+  /**
+   * The map's baked ambient at a scene position, into a cube from `dressProp`.
+   * @param {Float32Array} cube
+   * @param {{x:number,y:number,z:number}} at  scene space
+   * @param {number} [lift]  units above `at` to read the grid; something lying on a floor sits in the floor's own darkening
+   */
+  lightProp(cube, at, lift = 0) {
+    const grid = this.getProbeGrid?.();
+    if (grid && cube) grid.sample(at.x, at.y + lift, at.z, cube);
+  }
+
   /** A new body for a side ('T' | 'CT'). Only valid once `ready`. */
   createBody(side) {
     return new PlayerBody(this, side);
   }
+}
+
+/**
+ * An ambient cube read from whatever object is being drawn: six uniforms that
+ * take `object.userData.cs3dAmbient` (see `propMaterial`) as it is drawn.
+ */
+function objectAmbient() {
+  return Array.from({ length: 6 }, (_, i) =>
+    uniform(new THREE.Color(FALLBACK_AMBIENT, FALLBACK_AMBIENT, FALLBACK_AMBIENT)).onObjectUpdate(({ object }, self) => {
+      const a = object?.userData?.cs3dAmbient;
+      if (a) self.value.setRGB(a[i * 3], a[i * 3 + 1], a[i * 3 + 2]);
+      else self.value.setRGB(FALLBACK_AMBIENT, FALLBACK_AMBIENT, FALLBACK_AMBIENT);
+    })
+  );
+}
+
+/** A pose clip's first key, by bone: what it adds to the pose under it. */
+function poseOffset(clip) {
+  const q = new Map();
+  const p = new Map();
+  for (const t of clip.tracks) {
+    const dot = t.name.lastIndexOf('.');
+    const bone = t.name.slice(0, dot);
+    const prop = t.name.slice(dot + 1);
+    if (prop === 'quaternion') q.set(bone, new THREE.Quaternion().fromArray(t.values, 0).normalize());
+    else if (prop === 'position') p.set(bone, new THREE.Vector3().fromArray(t.values, 0));
+  }
+  return { q, p };
+}
+
+/** `clip` with a pose offset applied to every key; bones the clip leaves at rest are offset from rest. */
+function withOffset(clip, offset, rig) {
+  const seen = new Set();
+  const tracks = clip.tracks.map((t) => {
+    seen.add(t.name);
+    const dot = t.name.lastIndexOf('.');
+    const bone = t.name.slice(0, dot);
+    const prop = t.name.slice(dot + 1);
+    if (prop === 'quaternion' && offset.q.has(bone)) {
+      const d = offset.q.get(bone);
+      const v = Float32Array.from(t.values);
+      for (let i = 0; i + 3 < v.length; i += 4) _q.fromArray(v, i).multiply(d).toArray(v, i);
+      return new t.constructor(t.name, t.times, v, t.getInterpolation());
+    }
+    if (prop === 'position' && offset.p.has(bone)) {
+      const d = offset.p.get(bone);
+      const v = Float32Array.from(t.values);
+      for (let i = 0; i + 2 < v.length; i += 3) {
+        v[i] += d.x;
+        v[i + 1] += d.y;
+        v[i + 2] += d.z;
+      }
+      return new t.constructor(t.name, t.times, v, t.getInterpolation());
+    }
+    return t;
+  });
+  for (const [bone, d] of offset.q) {
+    const name = `${bone}.quaternion`;
+    const rest = rig.getObjectByName(bone);
+    if (seen.has(name) || !rest || Math.abs(d.w) > 1 - 1e-7) continue;
+    tracks.push(new THREE.QuaternionKeyframeTrack(name, [0], _q.copy(rest.quaternion).multiply(d).toArray()));
+  }
+  for (const [bone, d] of offset.p) {
+    const name = `${bone}.position`;
+    const rest = rig.getObjectByName(bone);
+    if (seen.has(name) || !rest || d.lengthSq() < 1e-10) continue;
+    tracks.push(new THREE.VectorKeyframeTrack(name, [0], [rest.position.x + d.x, rest.position.y + d.y, rest.position.z + d.z]));
+  }
+  return new THREE.AnimationClip(clip.name, clip.duration, tracks);
+}
+
+/**
+ * Where a weapon model sits on the body's `wpn` bone: the matrix that takes the
+ * model's own space into `wpn`'s.
+ *
+ * The engine bone-merges: the model's root bone, `weapon`, IS `wpn`, so the
+ * answer is that bone's inverse and nothing is solved for. (The pack's
+ * `vmOffset` is the same placement recovered by fitting barrels to the
+ * first-person clips, within a unit and a half of this for most weapons and
+ * left at zero for the USP-S, the revolver, the dual pistols and the bomb.
+ * A hand that grips the wrong thing by a unit shows, so the fit is only the
+ * fallback for a model that has no `weapon` bone.)
+ *
+ * @param {THREE.Object3D} object  the model, not parented to anything yet
+ */
+export function weaponMerge(object, stats, rootRotationX = -90) {
+  object.updateMatrixWorld(true);
+  const bone = object.getObjectByName('weapon');
+  if (bone) {
+    const merge = new THREE.Matrix4().copy(bone.matrixWorld).invert().multiply(object.matrixWorld);
+    // Three models carry a second piece for the left hand, on its own bone:
+    // the dual pistols' other gun, the push daggers' other blade, the
+    // Molotov's lighter. Nothing in the pack poses a left hand to hold one
+    // (those clips are per weapon and not packed), so left where the model
+    // has it the piece hangs in the air beside the body. It is folded away
+    // until the pack carries the clips that hold it.
+    const left = object.getObjectByName('weapon_hand_l');
+    if (left) left.scale.setScalar(0);
+    // The dual pistols also keep each gun's grip at the model's root rather
+    // than a grip's distance below it, so merged as it is the right gun sits
+    // above the fist. It goes where a pistol's grip goes.
+    const grip = object.getObjectByName(GRIP_BONE);
+    if (left && grip && Array.isArray(stats?.muzzle)) {
+      const at = new THREE.Vector3().setFromMatrixPosition(grip.matrixWorld).applyMatrix4(merge);
+      const [fwd, up, right] = GRIP_TARGET.pistol;
+      // GRIP_TARGET is the mount's frame (y up, z right); `wpn` is Source's (z up, y left).
+      merge.premultiply(_m4.makeTranslation(fwd - at.x, -right - at.y, up - at.z));
+    }
+    return merge;
+  }
+  const off = gripFallbackOffset(object, stats) || stats?.vmOffset || [0, 0, 0];
+  return new THREE.Matrix4().makeRotationX(-rootRotationX * DEG).multiply(_m4.makeTranslation(off[0], off[1], off[2]));
+}
+
+/** A weapon's bare name as the pack lists it, or '' when the pack has nothing to show for it. */
+function heldName(weapons, name) {
+  const bare = String(name || '')
+    .toLowerCase()
+    .replace(/^weapon_/, '');
+  if (!bare || !weapons?.stats) return '';
+  if (weapons.stats(bare)?.file) return bare;
+  // A knife the pack does not carry is still a knife.
+  if (/knife|bayonet/.test(bare) && weapons.stats('knife')?.file) return 'knife';
+  return '';
 }
 
 /**
@@ -608,8 +1172,23 @@ export class PlayerBody {
      * (+x, −x, +y up, −y, +z, −z), resampled from the map's probe grid every
      * frame. Shared by every material on the body.
      */
-    this.lighting = { ambient: Array.from({ length: 6 }, () => uniform(new THREE.Color(FALLBACK_AMBIENT, FALLBACK_AMBIENT, FALLBACK_AMBIENT))) };
-    this._cube = new Float32Array(18);
+    this.lighting = {
+      ambient: Array.from({ length: 6 }, () => uniform(new THREE.Color(FALLBACK_AMBIENT, FALLBACK_AMBIENT, FALLBACK_AMBIENT))),
+      shade: models.sunShade || null,
+      aoShare: models.aoShare || null,
+      lights: models.dynamicLights || null
+    };
+    this._cube = new Float32Array(18).fill(FALLBACK_AMBIENT);
+    /**
+     * The weapon in its hands. `want` is what the state asks for, `object`
+     * what is mounted (null while its model is on the way).
+     */
+    this.held = { want: '', object: null, request: 0 };
+    /** bare name → { object, fix } already cloned and dressed for this body. */
+    this._heldCache = new Map();
+    this.wpnBone = null;
+    this.handBone = null;
+    this.gripMount = null;
     this.model = null;
     this.mixer = null;
     this.actions = new Map(); // `${set}/${name}` → AnimationAction
@@ -665,6 +1244,11 @@ export class PlayerBody {
       let m = mine.get(o.material);
       if (!m) mine.set(o.material, (m = this.models.buildMaterial(o.material, this.lighting)));
       o.material = m;
+      // With the bodies' own shadow pass a body stays out of the map's sun
+      // shadow map from its first frame: that map is only redrawn when the
+      // camera has travelled, so a body drawn into it leaves a shadow standing
+      // where it was.
+      if (this.models.sunShade) o.castShadow = false;
     });
     this._ownMaterials = [...mine.values()];
     markXrayObject(this.model);
@@ -687,6 +1271,110 @@ export class PlayerBody {
     }
     this._tilted = false;
     this.hitboxes = tmpl.hitboxes;
+    this._mountWeapon();
+  }
+
+  /**
+   * The weapon's place on this skeleton.
+   *
+   * The agents carry a `wpn` bone under `root_motion`, beside the pelvis and
+   * not under the hands, and every clip animates it: the weapon's own root
+   * bone goes on it, and the clip's hands are posed to the grip that puts
+   * there (the hand's attach point lands on the weapon's `ag1_hand_r` marker
+   * to a fraction of a unit). The aim, though, is a tilt of the spine applied
+   * after the clip (`_aim`), which `wpn` is not under, so a gun left on `wpn`
+   * would stay level while the hands holding it looked up. So the gun hangs
+   * off the right hand instead, and every frame it is put where `wpn` says it
+   * is relative to that hand BEFORE the tilt (`_holdWeapon`). The tilt then
+   * carries hand and gun together.
+   */
+  _mountWeapon() {
+    const wpn = this.model.getObjectByName('wpn');
+    const hand = this.model.getObjectByName('hand_R');
+    const had = this.held.object;
+    this.wpnBone = this.handBone = this.gripMount = null;
+    if (!wpn || !hand) return;
+    const mount = new THREE.Group();
+    mount.name = 'wpnMount';
+    mount.matrixAutoUpdate = false;
+    hand.add(mount);
+    this.wpnBone = wpn;
+    this.handBone = hand;
+    this.gripMount = mount;
+    // A side change keeps what was in the hands.
+    if (had) {
+      mount.add(had);
+      refreshBodyShadowLayers(this.group);
+    }
+  }
+
+  /**
+   * Bring the hands in line with `state.weapon`. A weapon's model arrives on
+   * its own time the first time anything asks for it; until then the hands
+   * are empty, as they were.
+   */
+  _syncWeapon(alive) {
+    const weapons = this.models.weapons;
+    const want = alive && this.gripMount ? heldName(weapons, this.state.weapon) : '';
+    const held = this.held;
+    if (want === held.want) return;
+    held.want = want;
+    held.request++;
+    if (held.object) {
+      held.object.removeFromParent();
+      held.object = null;
+      refreshBodyShadowLayers(this.group);
+    }
+    if (!want) return;
+    const ready = this._heldCache.get(want);
+    if (ready) return this._showWeapon(ready);
+    const template = weapons.models?.get?.(want);
+    if (template) return this._showWeapon(this._dressWeapon(want, template));
+    const request = held.request;
+    Promise.resolve(weapons.model(want)).then((tmpl) => {
+      if (!tmpl || request !== this.held.request || !this.gripMount) return;
+      this._showWeapon(this._dressWeapon(want, tmpl));
+    });
+  }
+
+  /** This body's own copy of a weapon: cloned, in the body's light, placed at its grip. */
+  _dressWeapon(name, template) {
+    const weapons = this.models.weapons;
+    const stats = weapons.stats(name) || {};
+    const object = cloneSkinned(template);
+    object.traverse((o) => {
+      if (!o.isMesh) return;
+      o.material = this.models.propMaterial(o.material);
+      // The body's own ambient, by reference: it is refilled every frame.
+      o.userData.cs3dAmbient = this._cube;
+      o.frustumCulled = false;
+      o.castShadow = false;
+    });
+    markXrayObject(object);
+    const entry = { object, fix: weaponMerge(object, stats, weapons.manifest?.frame?.rootRotationX) };
+    this._heldCache.set(name, entry);
+    return entry;
+  }
+
+  _showWeapon(entry) {
+    this.held.object = entry.object;
+    this._heldFix = entry.fix;
+    this.gripMount.add(entry.object);
+    // A model that arrives between frames is placed before anything reads it.
+    this._holdWeapon();
+    refreshBodyShadowLayers(this.group);
+  }
+
+  /**
+   * Put the gun where the clip has it, in the right hand's frame, from the
+   * pose the mixer just wrote and before the aim tilts it (see `_mountWeapon`).
+   */
+  _holdWeapon() {
+    if (!this.held.object || !this.gripMount) return;
+    this.handBone.updateWorldMatrix(true, false);
+    this.wpnBone.updateWorldMatrix(true, false);
+    this.gripMount.matrix.copy(this.handBone.matrixWorld).invert().multiply(this.wpnBone.matrixWorld).multiply(this._heldFix);
+    this.gripMount.matrixWorldNeedsUpdate = true;
   }
 
   /**
@@ -857,6 +1545,8 @@ export class PlayerBody {
     const s = this.state;
     const g = this.group;
     const alive = s.alive !== false;
+    // A dead player has dropped what they held (the demo draws it on the ground).
+    this._syncWeapon(alive);
     if (!alive) {
       g.visible = true;
       g.rotation.y = s.viewYaw * DEG;
@@ -913,8 +1603,7 @@ export class PlayerBody {
     this.duck += (Math.max(0, Math.min(1, s.duck)) - this.duck) * ease(0.05);
     this.pitch += (s.pitch - this.pitch) * ease(0.04);
 
-    const cls = weaponClassOf(s.weapon);
-    const set = this.models.clips[LOCO_SET[cls]] ? LOCO_SET[cls] : 'rifle';
+    const set = locoSetOf(this.models.clips, weaponClassOf(s.weapon));
     this.locoSet = set;
     this.runSpeed = runSpeedOf(s.weapon);
 
@@ -926,6 +1615,7 @@ export class PlayerBody {
     this._unaim();
     this._blend(set, dt);
     this.mixer.update(dt);
+    this._holdWeapon();
     this._aim();
     this._light();
   }
@@ -1151,6 +1841,15 @@ export class PlayerBody {
     }
     for (const m of this._ownMaterials || []) m.dispose();
     this._ownMaterials = [];
+    // The weapons' geometry and materials are shared; only the skeletons are this body's.
+    for (const { object } of this._heldCache.values()) {
+      object.removeFromParent();
+      object.traverse((o) => o.skeleton?.dispose?.());
+    }
+    this._heldCache.clear();
+    this.held.object = null;
+    this.held.want = '';
+    this.held.request++;
     this.group.removeFromParent();
     liveBodies.delete(this);
     this._stopRagdoll();
@@ -1173,6 +1872,8 @@ const _qDelta = new THREE.Quaternion();
 const _qRoll = new THREE.Quaternion();
 const _qParent = new THREE.Quaternion();
 const _qTmp = new THREE.Quaternion();
+const _m4 = new THREE.Matrix4();
+const _q = new THREE.Quaternion();
 
 /**
  * Weights of the two directional loops bracketing `angle` (Source degrees,

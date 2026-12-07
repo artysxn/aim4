@@ -434,6 +434,8 @@ function queryFromUrl(url) {
     econB: url.searchParams.has('econB') ? Number(url.searchParams.get('econB')) : undefined,
     hasAwpA: url.searchParams.get('hasAwpA') === '1' || url.searchParams.get('hasAwpA') === 'true',
     hasAwpB: url.searchParams.get('hasAwpB') === '1' || url.searchParams.get('hasAwpB') === 'true',
+    econOrdered:
+      url.searchParams.get('econOrdered') === '1' || url.searchParams.get('econOrdered') === 'true',
     equalBuy:
       url.searchParams.get('equalBuy') === '1' || url.searchParams.get('equalBuy') === 'true',
     teamEconomies: nums(url, 'teamEconomies'),

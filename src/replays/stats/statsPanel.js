@@ -6,7 +6,7 @@
 // that is a re-aggregation in memory. Nothing here re-reads a round.
 // ---------------------------------------------------------------------------
 
-import { formatApiError } from '../api.js';
+import { fetchZones, formatApiError } from '../api.js';
 import { isLocalClient } from '../../lib/supabase.js';
 import { getStatsPayload, peekStatsCache } from '../statsCache.js';
 import { fetchAggregate, fetchAggregateMatches, fetchRoster, fetchVrsRanks } from '../api.js';
@@ -22,7 +22,7 @@ import {
   positionRoleOptions,
   roleHowText
 } from '../roles/regionKeys.js';
-import { ECONOMIES, MAPS, economyLabel } from '../shared/roundId.js';
+import { ECONOMIES, MAPS, economyLabel, mapIcon } from '../shared/roundId.js';
 import {
   aggregatePlayers,
   aggregateTeams,
@@ -37,13 +37,12 @@ import { listPlayers, listTeams } from '../analytics/analyticsMath.js';
 import {
   demosForPlayer,
   demosForTeam,
+  rosterMapCounts,
   rosterPlayers,
   rosterTeamPlayers,
   rosterTeams
 } from '../shared/rosterQuery.js';
 import { attachExpectedRatings } from '../shared/expectedRating.js';
-import { clockAt, secondsAtClock } from '../analytics/roundFacts.js';
-import { ROUND_SECONDS } from '../viewer/roundClock.js';
 import {
   PLAYER_COLUMNS,
   PLAYER_FIXED_BASE,
@@ -66,6 +65,17 @@ import {
   watchSlowLoad
 } from '../../lib/spinner.js';
 import { createSavedViews } from '../savedViews.js';
+import { loadZoneRecords } from '../performance/zoneStats.js';
+import {
+  emptySelection,
+  sanitizeSelection,
+  selectionKey,
+  selectionActive,
+  timeWindowLabel,
+  selectionTotals,
+  zonePlayerRow
+} from './zoneSelection.js';
+import { createZonePicker } from './zonePicker.js';
 import { upgradePrompt } from '../../site/upgradeGate.js';
 import { CAP } from '../../../shared/entitlements/keys.js';
 import { PLAN_NAMES, requiredPlanFor } from '../../../shared/entitlements/catalogue.js';
@@ -83,10 +93,8 @@ import {
   onStatsColumnsChange,
   setDisabledStatsColumns
 } from './columnPrefs.js';
-import filtersIcon from '../../icons/icon_filters.svg?url';
-import columnsIcon from '../../icons/icon_columns.svg?url';
-import calendarIcon from '../../icons/icon_calendar.svg?url';
-import { MENU_BTN, mbIcon, mbSummary, mbWrap } from '../../icons/menubuttons.js';
+import { mbIcon, mbSummary, mbWrap } from '../../icons/menubuttons.js';
+import { buyMenuHtml, buySummaryInner, mapCountHtml, mapEmptyClass } from '../../ui/controls.js';
 import { placeRankMenu, rankFilterHtml, syncRankSummary } from '../shared/vrsRanks.js';
 
 /**
@@ -163,7 +171,7 @@ export function createStatsPanel({
   // separate panel under the head.
   const searchPillHtml = `
     <div class="head-search-pill st-search-pill" data-st-search>
-      <img src="${MENU_BTN.search}" alt="" width="14" height="14" draggable="false" />
+      ${mbIcon('search')}
       <span class="st-pill-chips" data-st-pill-chips></span>
       <input type="search" id="st-entity-search" class="st-pill-input" placeholder="Search…"
         spellcheck="false" autocomplete="off" aria-label="Search teams or players" />
@@ -186,10 +194,10 @@ export function createStatsPanel({
           <button type="button" class="btn btn-sm" data-st-library-retry hidden>Retry</button>
           ${searchPillHtml}
           <button type="button" class="head-icon-btn" data-st-filters-toggle aria-expanded="false" aria-controls="st-filters" title="Filters" aria-label="Filters">
-            <img src="${filtersIcon}" alt="" width="16" height="16" draggable="false" />
+            ${mbIcon('filter', 20)}
           </button>
           <button type="button" class="head-icon-btn" data-st-columns-toggle aria-expanded="false" aria-controls="st-columns" title="Columns" aria-label="Columns">
-            <img src="${columnsIcon}" alt="" width="16" height="16" draggable="false" />
+            ${mbIcon('columns', 20)}
           </button>
           <div class="st-tabs">
           <button type="button" class="seg-tab active" data-tab="players">Players</button>
@@ -220,10 +228,10 @@ export function createStatsPanel({
       <button type="button" class="btn btn-sm" data-st-library-retry hidden>Retry</button>
       ${searchPillHtml}
       <button type="button" class="head-icon-btn" data-st-filters-toggle aria-expanded="false" aria-controls="st-filters" title="Filters" aria-label="Filters">
-        <img src="${filtersIcon}" alt="" width="16" height="16" draggable="false" />
+        ${mbIcon('filter', 20)}
       </button>
       <button type="button" class="head-icon-btn" data-st-columns-toggle aria-expanded="false" aria-controls="st-columns" title="Columns" aria-label="Columns">
-        <img src="${columnsIcon}" alt="" width="16" height="16" draggable="false" />
+        ${mbIcon('columns', 20)}
       </button>
       <div class="st-tabs">
         <button type="button" class="seg-tab active" data-tab="players">Players</button>
@@ -529,45 +537,112 @@ export function createStatsPanel({
     return [...set].sort();
   }
 
-  function econSelect(id, value, placeholder = 'Any buy') {
-    const opts = Object.entries(ECONOMIES)
-      .map(
-        ([code, e]) =>
-          `<option value="${code}"${Number(code) === value ? ' selected' : ''}>${escapeHtml(
-            e.label || economyLabel(Number(code))
-          )}</option>`
-      )
-      .join('');
-    return `<select class="site-select st-econ-select" data-filter="${id}" aria-label="${escapeHtml(
-      placeholder
-    )}">
-      <option value=""${value === null ? ' selected' : ''}>${escapeHtml(placeholder)}</option>${opts}</select>`;
+  /**
+   * A buy filter as a dropdown of its own: the buy types, then "Has AWP" at
+   * the foot of the same menu. Built on the round-call menu so it opens,
+   * places and closes the same way.
+   */
+  const BUY_OPTIONS = Object.entries(ECONOMIES).map(([code, e]) => [code, e.label || economyLabel(Number(code))]);
+
+  function buySummaryHtml(field, awpField, placeholder) {
+    const value = filter[field];
+    const label =
+      value === null || value === undefined
+        ? placeholder
+        : ECONOMIES[value]?.label || economyLabel(Number(value));
+    return buySummaryInner(label, Boolean(filter[awpField]));
   }
 
-  function hasAwpCheck(id, checked) {
-    return `<label class="rp-awp-toggle st-awp-toggle${checked ? ' active' : ''}" title="Has AWP">
-      <input type="checkbox" data-awp="${id}" ${checked ? 'checked' : ''} aria-label="Has AWP" />
-      <span>AWP</span>
-    </label>`;
+  function buyDropdownHtml(field, awpField, placeholder, iconKind) {
+    return buyMenuHtml({
+      field,
+      value: filter[field],
+      placeholder,
+      iconKind,
+      options: BUY_OPTIONS,
+      awpOn: Boolean(filter[awpField]),
+      pickAttr: 'data-buy-pick',
+      awpInputAttrs: `data-awp="${awpField}"`
+    });
+  }
+
+  /** Repaint the buy summaries and their chosen rows without a rebuild. */
+  function syncBuyDropdowns() {
+    for (const [field, awpField, placeholder] of [
+      ['econ', 'hasAwp', tab === 'teams' ? 'Team buy' : 'Own buy'],
+      ['oppEcon', 'oppHasAwp', 'Enemy buy']
+    ]) {
+      const dd = filtersEl.querySelector(`details[data-buy-menu="${field}"]`);
+      if (!dd) continue;
+      const slot = dd.querySelector('summary .mb-label');
+      if (slot) slot.innerHTML = buySummaryHtml(field, awpField, placeholder);
+      const current = filter[field] === null || filter[field] === undefined ? '' : String(filter[field]);
+      for (const opt of dd.querySelectorAll('[data-buy-pick]')) {
+        opt.classList.toggle('active', opt.dataset.value === current);
+      }
+      dd.querySelector('.st-buy-awp')?.classList.toggle('active', Boolean(filter[awpField]));
+    }
+  }
+
+  /** "Any map", the one map's name, or "3 maps". */
+  function mapSummaryLabel() {
+    const picked = filter.maps.filter(Boolean);
+    if (!picked.length) return 'Any map';
+    if (picked.length === 1) return MAPS[picked[0]]?.name || picked[0];
+    return `${picked.length} maps`;
+  }
+
+  /**
+   * The map menu of the Demo Manager: a tick, the map's logo and its name,
+   * several maps at once. Built on the round-call menu so it opens, places and
+   * closes like the bar's other menus.
+   */
+  /**
+   * Matches on each map for the map menu: the Database's scope (a caller's
+   * demos, the search picks) inside its date window. Null until there is a
+   * catalogue or a payload to count.
+   */
+  function mapCounts() {
+    const window = { dateFrom: filter.dateFrom || '', dateTo: filter.dateTo || '' };
+    const only = serverDemoScope();
+    if (payload?.demos) {
+      const ids = only ? new Set(only) : null;
+      const counts = new Map([['', 0]]);
+      for (const d of payload.demos) {
+        if ((ids && !ids.has(d.id)) || !demoPassesDate(d, window)) continue;
+        counts.set('', counts.get('') + 1);
+        const map = d.map || d.rounds?.[0]?.m || '';
+        if (map) counts.set(map, (counts.get(map) || 0) + 1);
+      }
+      return counts;
+    }
+    return rosterMapCounts(roster, { ids: only || null, ...window });
   }
 
   function mapSelectHtml() {
     const maps = mapsInPayload();
-    const selected = filter.maps[0] || '';
-    const opts = maps
-      .map(
-        (code) =>
-          `<option value="${escapeHtml(code)}"${code === selected ? ' selected' : ''}>${escapeHtml(
-            MAPS[code]?.name || code
-          )}</option>`
-      )
+    const picked = new Set(filter.maps);
+    const counts = mapCounts();
+    const rows = maps
+      .map((code) => {
+        const src = mapIcon(code);
+        return `<label class="rp-check-option${mapEmptyClass(counts, code)}">
+          <input type="checkbox" data-map-pick value="${escapeHtml(code)}" ${picked.has(code) ? 'checked' : ''} />
+          ${
+            src
+              ? `<img class="rp-check-map" src="${escapeHtml(src)}" alt="" width="20" height="20" loading="lazy" draggable="false" />`
+              : '<span class="rp-check-map"></span>'
+          }
+          <span>${escapeHtml(MAPS[code]?.name || code)}</span>${mapCountHtml(counts, code)}
+        </label>`;
+      })
       .join('');
-    return mbWrap(
-      'map',
-      `<select class="site-select st-map-select" data-filter="maps" aria-label="Map">
-      <option value=""${!selected ? ' selected' : ''}>Any map</option>${opts}</select>`
-    );
+    return `<details class="st-round-multi st-map-dd" data-map-menu>
+      <summary class="site-select st-round-select" aria-label="Map">${mbSummary('map', escapeHtml(mapSummaryLabel()))}</summary>
+      <div class="st-round-menu st-map-menu" role="group" aria-label="Map">${rows}</div>
+    </details>`;
   }
+
 
   function roleSelectHtml(side) {
     const mode = roleMode();
@@ -668,32 +743,6 @@ export function createStatsPanel({
     }
   }
 
-  /**
-   * The round clock, as two clock inputs.
-   *
-   * Typed as a clock because that is how a coach reads a round, and stored as
-   * seconds because that is how the tags do. Blank at either end means open at
-   * that end, so blank at both is the whole round.
-   */
-  function roundWindowHtml() {
-    const box = (which, secs, label) => `<input
-      class="site-input st-clock"
-      type="text"
-      inputmode="numeric"
-      placeholder="${which === 'fromSec' ? '1:55' : '0:00'}"
-      data-filter="${which}"
-      value="${escapeHtml(Number.isFinite(secs) ? clockAt(secs) : '')}"
-      title="${escapeHtml(label)}"
-      aria-label="${escapeHtml(label)}"
-    />`;
-    return `<div class="st-filter-group">
-      <div class="st-filter-row st-clock-row">
-        ${box('fromSec', filter.fromSec, 'Calls from this point in the round')}
-        ${box('toSec', filter.toSec, 'Calls up to this point in the round')}
-      </div>
-    </div>`;
-  }
-
   function setFiltersOpen(open) {
     filtersOpen = Boolean(open);
     filtersEl.hidden = !filtersOpen;
@@ -701,6 +750,44 @@ export function createStatsPanel({
     filtersToggleEl?.setAttribute('aria-expanded', filtersOpen ? 'true' : 'false');
     if (!filtersOpen) calendarOpen = false;
     if (filtersOpen && columnsOpen) setColumnsOpen(false);
+  }
+
+  // ---- the frozen table ------------------------------------------------------
+  // On the Database page the table scrolls inside a box that ends at the
+  // bottom of the window, so the page head, the filters and the column names
+  // never scroll away. The box is re-fitted whenever anything above it changes
+  // height (filters opened, wrapped onto two lines) or a new table is painted.
+  let fitRaf = 0;
+  function fitTable() {
+    fitRaf = 0;
+    const scroller = bodyEl.querySelector('[data-st-hscroll-body]');
+    const on = Boolean(usePageHead && scroller && !detail && el.isConnected && el.getClientRects().length);
+    el.classList.toggle('st-panel--fit', on);
+    if (!on) return;
+    const top = scroller.getBoundingClientRect().top + window.scrollY;
+    const pager = bodyEl.querySelector('.st-pager');
+    const below = (pager ? pager.getBoundingClientRect().height + 8 : 0) + 20;
+    el.style.setProperty('--st-fit-h', `${Math.max(320, Math.floor(window.innerHeight - top - below))}px`);
+  }
+  function scheduleFit() {
+    if (fitRaf) return;
+    fitRaf = requestAnimationFrame(fitTable);
+    // Frames pause in a background tab; fit anyway so the first view is right.
+    setTimeout(() => {
+      if (!fitRaf) return;
+      cancelAnimationFrame(fitRaf);
+      fitTable();
+    }, 150);
+  }
+  if (usePageHead) {
+    window.addEventListener('resize', scheduleFit);
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(scheduleFit);
+      ro.observe(filtersEl);
+      if (columnsEl) ro.observe(columnsEl);
+      ro.observe(el);
+    }
+    new MutationObserver(scheduleFit).observe(bodyEl, { childList: true });
   }
 
   // ---- the Columns picker ---------------------------------------------------
@@ -1155,7 +1242,7 @@ export function createStatsPanel({
       <button type="button" class="st-date-toggle${active ? ' active' : ''}" data-st-calendar
         aria-expanded="${calendarOpen ? 'true' : 'false'}" aria-label="Date range"
         title="Date range">
-        <img src="${calendarIcon}" alt="" width="18" height="18" draggable="false" />
+        ${mbIcon('calendar', 20)}
       </button>
       <div class="st-date-popover" ${calendarOpen ? '' : 'hidden'}>
         <label class="st-date-field">
@@ -1184,6 +1271,205 @@ export function createStatsPanel({
     </div>`;
   }
 
+  // ---- Advanced Filters (zones and round time) -------------------------------
+  //
+  // With one map picked, the Players table can be limited to a selection on
+  // that map: painted zones clicked on and shapes drawn on the radar, and a
+  // window of round time. Numbers then count only what happened inside it
+  // (zoneSelection.js). It needs every
+  // round's event positions, read once per map and kept, so the first paint of
+  // a map waits on the network and every later change is in memory.
+
+  /** @type {import('./zoneSelection.js').ZoneSelection} */
+  let zoneSel = emptySelection();
+  /** file -> roundZoneEvents record (every player), or null without positions. */
+  const zoneRecords = new Map();
+  /** map -> painted network (null when the map has none). */
+  const zoneNets = new Map();
+  const zoneNetLoads = new Map();
+  /** The load in flight: which rounds, and how far it got. */
+  let zoneLoad = null;
+  /** Last zone totals, so the rounds link opens the rounds that counted. */
+  let zoneLast = null;
+  const zonePicker = createZonePicker({
+    escapeHtml,
+    onChange(sel) {
+      zoneSel = sel;
+      syncZoneButton();
+      resetListPage();
+      scheduleRender({ rebuildFilters: false });
+    }
+  });
+
+  /** Zones apply to the Players table of one map, outside a detail or a team overview. */
+  function zoneAvailable() {
+    return Boolean(singleMap() && tab === 'players' && !detail && !lockedTeamName);
+  }
+
+  function zoneActive() {
+    return zoneAvailable() && zoneSel.map === singleMap() && selectionActive(zoneSel);
+  }
+
+  /** What is picked, for the button's tooltip: "A Jungle, Rectangle 1, 1:40 to 1:00". */
+  function zoneSummary() {
+    if (!zoneActive()) return '';
+    const net = zoneNets.get(zoneSel.map);
+    const parts = zoneSel.ids.map((id) => (net?.zones || []).find((z) => z.id === id)?.name || 'Zone');
+    zoneSel.shapes.forEach((s, i) => parts.push(`${s.ring.length === 4 ? 'Rectangle' : 'Polygon'} ${i + 1}`));
+    const time = timeWindowLabel(zoneSel.time);
+    if (time) parts.push(time);
+    return parts.join(', ');
+  }
+
+  function zoneButtonHtml() {
+    // Drawn for any one-map view and hidden off the Players table: a tab switch
+    // only syncs the bar, it does not rebuild it.
+    if (!singleMap()) return '';
+    const on = zoneActive();
+    return `<div class="st-filter-group st-filter-solo" data-st-zones-wrap${zoneAvailable() ? '' : ' hidden'}>
+      <button type="button" class="site-select st-round-select st-zone-btn${on ? ' is-set' : ''}" data-st-zones
+        aria-haspopup="dialog" aria-expanded="${zonePicker.isOpen() ? 'true' : 'false'}"${
+          on ? ` title="${escapeHtml(zoneSummary())}"` : ''
+        }>
+        <span class="mb-summary">${mbIcon('zone-select', 18)}<span class="mb-label">Advanced Filters</span></span>
+      </button>
+    </div>`;
+  }
+
+  function syncZoneButton() {
+    const wrap = filtersEl.querySelector('[data-st-zones-wrap]');
+    if (wrap) wrap.hidden = !zoneAvailable();
+    if (!zoneAvailable()) zonePicker.close();
+    const btn = filtersEl.querySelector('[data-st-zones]');
+    if (!btn) return;
+    btn.classList.toggle('is-set', zoneActive());
+    if (zoneActive()) btn.title = zoneSummary();
+    else btn.removeAttribute('title');
+  }
+
+  /** The map's painted network: the zones to click, and where every event fell. */
+  function zoneNetwork(map) {
+    if (zoneNets.has(map)) return zoneNets.get(map);
+    if (!zoneNetLoads.has(map)) {
+      zoneNetLoads.set(
+        map,
+        fetchZones(map)
+          .catch(() => null)
+          .then((net) => {
+            zoneNets.set(map, net);
+            zoneNetLoads.delete(map);
+            if (singleMap() === map) {
+              zonePicker.setState({ map, network: net });
+              syncZoneButton();
+              if (zoneActive()) scheduleRender({ rebuildFilters: false });
+            }
+            return net;
+          })
+      );
+    }
+    return undefined;
+  }
+
+  function openZonePicker(btn) {
+    const map = singleMap();
+    if (!map) return;
+    if (zonePicker.isOpen()) {
+      zonePicker.close();
+      return;
+    }
+    const net = zoneNetwork(map);
+    zonePicker.open(btn, {
+      map,
+      network: net === undefined ? null : net,
+      selection: zoneSel.map === map ? zoneSel : emptySelection(map)
+    });
+  }
+
+  /** Every round of the map that passed the filters, with the players who passed in it. */
+  function zoneJobs(rows, players, demos, active) {
+    const jobs = [];
+    for (const row of rows) {
+      if (!row?.p || !row.f) continue;
+      const pass = new Map();
+      const ids = [];
+      for (const id of Object.keys(row.p)) {
+        const team = players.get(`${row.d}:${id}`)?.team;
+        if (!team) continue;
+        if (!pass.has(team)) pass.set(team, rowPasses(row, active, team, players, demos));
+        if (pass.get(team)) ids.push(id);
+      }
+      if (ids.length) jobs.push({ file: row.f, ids, at: 0 });
+    }
+    return jobs;
+  }
+
+  function startZoneLoad(missing) {
+    const key = missing.length ? `${missing[0].file}:${missing.length}` : '';
+    if (zoneLoad?.key === key) return;
+    const load = { key, done: 0, total: missing.length };
+    zoneLoad = load;
+    void loadZoneRecords(
+      missing.map((j) => ({ file: j.file, ids: null })),
+      zoneRecords,
+      {
+        isStale: () => zoneLoad !== load,
+        onProgress: (p) => {
+          if (zoneLoad !== load) return;
+          load.done = p.done;
+          load.total = p.total || load.total;
+          const slot = bodyEl.querySelector('[data-st-zone-progress]');
+          if (slot) setSpinnerLabel(slot, zoneProgressText(load));
+        }
+      }
+    )
+      .catch(() => {
+        // A round that could not be read stays out rather than retried forever.
+        for (const j of missing) if (!zoneRecords.has(j.file)) zoneRecords.set(j.file, null);
+      })
+      .finally(() => {
+        if (zoneLoad !== load) return;
+        zoneLoad = null;
+        if (zoneActive()) scheduleRender({ rebuildFilters: false });
+      });
+  }
+
+  function zoneProgressText(load) {
+    return load?.total
+      ? `Reading positions, ${load.done.toLocaleString()} of ${load.total.toLocaleString()} rounds`
+      : 'Reading positions…';
+  }
+
+  /**
+   * The Players table inside the selection, or null while positions load (the
+   * body then shows the progress and the table paints when they land).
+   */
+  function zonePlayerData(rows, players, demos, active, minR) {
+    const map = singleMap();
+    const net = zoneNetwork(map);
+    const jobs = zoneJobs(rows, players, demos, active);
+    const missing = jobs.filter((j) => !zoneRecords.has(j.file));
+    if (net === undefined || missing.length) {
+      if (missing.length) startZoneLoad(missing);
+      setBodyHtml(
+        `<div data-st-zone-progress>${spinnerHtml(zoneProgressText(zoneLoad))}</div>`
+      );
+      return null;
+    }
+    const { players: totals } = selectionTotals({
+      rounds: jobs,
+      records: zoneRecords,
+      selection: zoneSel,
+      network: net,
+      mapCode: map
+    });
+    zoneLast = totals;
+    let data = enrichedPlayers(rows, players, active, demos)
+      .filter((p) => totals.has(p.id))
+      .map((p) => zonePlayerRow(p, totals.get(p.id)));
+    if (minR > 0) data = data.filter((p) => (p.rounds || 0) >= minR);
+    return applyEntityPickPlayers(data);
+  }
+
   function renderFilters() {
     const mode = roleMode();
     const sideSeg = `<div class="rp-seg rp-seg-side st-side-seg" role="group" aria-label="Side">
@@ -1198,15 +1484,15 @@ export function createStatsPanel({
         <img src="/icons/icon_ct.png" alt="" width="16" height="16" draggable="false" />
       </button>
     </div>`;
-    const resultSeg = `<div class="rp-seg st-result-seg" role="group" aria-label="Result">
+    const resultSeg = `<div class="rp-seg st-switch st-result-seg" role="group" aria-label="Result">
       <button type="button" class="rp-seg-btn${
         filter.result === 'won' ? ' active' : ''
-      }" data-result="won" aria-label="Won" title="Won">W</button>
+      }" data-result="won" title="Won">Won</button>
       <button type="button" class="rp-seg-btn${
         filter.result === 'lost' ? ' active' : ''
-      }" data-result="lost" aria-label="Lost" title="Lost">L</button>
+      }" data-result="lost" title="Lost">Lost</button>
     </div>`;
-    const openingSeg = `<div class="rp-seg st-opening-seg" role="group" aria-label="Opening">
+    const openingSeg = `<div class="rp-seg st-switch st-opening-seg" role="group" aria-label="Opening">
       <button type="button" class="rp-seg-btn${
         filter.advantage === '5v4' ? ' active' : ''
       }" data-advantage="5v4" title="5v4">5v4</button>
@@ -1218,8 +1504,10 @@ export function createStatsPanel({
     const roleGroups =
       mode && tab === 'players'
         ? `
-      <div class="st-filter-group">${roleSelectHtml('T')}</div>
-      <div class="st-filter-group">${roleSelectHtml('CT')}</div>`
+      <div class="st-fbox">
+        <div class="st-filter-group">${roleSelectHtml('T')}</div>
+        <div class="st-filter-group">${roleSelectHtml('CT')}</div>
+      </div>`
         : '';
 
     // Round-library picks need one map and a side so "our call" / "their call"
@@ -1229,49 +1517,68 @@ export function createStatsPanel({
 
     filtersEl.innerHTML = `
       <div class="st-filters-scroll">
-        <div class="st-filter-group">${mapSelectHtml()}</div>
-        <div class="st-filter-group">${rankFilterHtml({
+        <div class="st-filter-group st-filter-solo">${mapSelectHtml()}</div>
+        <div class="st-filter-group st-filter-solo">${rankFilterHtml({
           own: filter.rankOwn,
           opp: filter.rankOpp
         })}</div>
-        <div class="st-filter-group">${sideSeg}</div>
-        ${roundGroups}
-        ${roundWindowHtml()}
-        <div class="st-filter-group">${resultSeg}</div>
-        <div class="st-filter-group">${openingSeg}</div>
+        <div class="st-fbox">
+          <div class="st-filter-group">${sideSeg}</div>
+          ${roundGroups}
+        </div>
+        <div class="st-fbox">
+          <div class="st-filter-group">${resultSeg}</div>
+        </div>
+        <div class="st-fbox">
+          <div class="st-filter-group">${openingSeg}</div>
+        </div>
         ${roleGroups}
-        <div class="st-filter-group">
-          <div class="st-filter-row">${econSelect('econ', filter.econ, ownBuyLabel)}${hasAwpCheck(
-            'hasAwp',
-            filter.hasAwp
-          )}</div>
+        <div class="st-fbox st-buy-pair">
+          ${buyDropdownHtml('econ', 'hasAwp', ownBuyLabel, 'buy')}
+          <button type="button" class="st-econ-swap" data-econ-swap title="Swap" aria-label="Swap">${mbIcon(
+            'swap',
+            18
+          )}</button>
+          ${buyDropdownHtml('oppEcon', 'oppHasAwp', 'Enemy buy', 'enemy-buy')}
         </div>
-        <div class="st-filter-group">
-          <div class="st-filter-row">${econSelect(
-            'oppEcon',
-            filter.oppEcon,
-            'Enemy buy'
-          )}${hasAwpCheck('oppHasAwp', filter.oppHasAwp)}</div>
-        </div>
+        ${zoneButtonHtml()}
       </div>
       <div class="st-filters-end">
+        <div class="st-fbox">
         ${dateRangeHtml()}
-        <div class="st-filter-group">
+        <div class="st-filter-group st-min-wrap">
           <input
             class="site-input st-min-rounds"
             type="number"
             min="0"
             step="1"
             data-filter="minRounds"
-            value="${filter.minRounds || 0}"
+            value="${filter.minRounds || ''}"
             title="Minimum rounds played"
             aria-label="Minimum rounds played"
-            placeholder="Min"
+            placeholder="Min rounds"
           />
         </div>
-        <button type="button" class="btn btn-sm st-filter-clear" data-clear>Clear</button>
+        </div>
+        <button type="button" class="btn btn-sm st-filter-clear" data-clear>${mbIcon('filter-off')}<span>Clear</span></button>
       </div>`;
     setFiltersOpen(filtersOpen);
+    // The bar was rebuilt under an open picker: follow the new button, or close
+    // when zones no longer apply (another map, the Teams tab, a detail).
+    if (zonePicker.isOpen()) {
+      const btn = filtersEl.querySelector('[data-st-zones]');
+      if (!btn || !zoneAvailable()) zonePicker.close();
+      else {
+        const map = singleMap();
+        const net = zoneNetwork(map);
+        zonePicker.setState({
+          map,
+          network: net === undefined ? null : net,
+          selection: zoneSel.map === map ? zoneSel : emptySelection(map)
+        });
+        zonePicker.reanchor(btn);
+      }
+    }
   }
 
   function scopeForMinRounds(maps = filter.maps) {
@@ -1413,12 +1720,36 @@ export function createStatsPanel({
       scheduleRender({ rebuildFilters: false });
       return;
     }
+    const zonesBtn = e.target.closest('[data-st-zones]');
+    if (zonesBtn) {
+      closeRoundMenus();
+      openZonePicker(zonesBtn);
+      return;
+    }
     const adv = e.target.closest('[data-advantage]');
     if (adv) {
       filter.advantage =
         filter.advantage === adv.dataset.advantage ? '' : adv.dataset.advantage;
       resetListPage();
       scheduleRender({ rebuildFilters: false });
+      return;
+    }
+    const buyPick = e.target.closest('[data-buy-pick]');
+    if (buyPick) {
+      const field = buyPick.dataset.buyPick === 'oppEcon' ? 'oppEcon' : 'econ';
+      const raw = buyPick.dataset.value;
+      filter[field] = raw === '' || raw === undefined ? null : Number(raw);
+      buyPick.closest('details')?.removeAttribute('open');
+      syncBuyDropdowns();
+      resetListPage();
+      scheduleRender({ rebuildFilters: false });
+      return;
+    }
+    if (e.target.closest('[data-econ-swap]')) {
+      [filter.econ, filter.oppEcon] = [filter.oppEcon, filter.econ];
+      [filter.hasAwp, filter.oppHasAwp] = [filter.oppHasAwp, filter.hasAwp];
+      resetListPage();
+      scheduleRender({ rebuildFilters: true });
       return;
     }
     if (e.target.closest('[data-clear]')) {
@@ -1440,6 +1771,8 @@ export function createStatsPanel({
       filter.dateFrom = '';
       filter.dateTo = '';
       filter.minRounds = defaultMinRounds(scopeForMinRounds([]));
+      zoneSel = emptySelection();
+      zonePicker.close();
       resetListPage();
       scheduleRender({ rebuildFilters: true });
     }
@@ -1461,8 +1794,34 @@ export function createStatsPanel({
     if (awp) {
       filter[awp.dataset.awp] = Boolean(awp.checked);
       awp.closest('.rp-awp-toggle')?.classList.toggle('active', awp.checked);
+      syncBuyDropdowns();
       resetListPage();
       scheduleRender({ rebuildFilters: false });
+      return;
+    }
+    const mapBox = e.target.closest('[data-map-pick]');
+    if (mapBox) {
+      const prevDefault = defaultMinRounds(scopeForMinRounds(filter.maps));
+      const wasDefault = filter.minRounds === prevDefault;
+      const set = new Set(filter.maps);
+      if (mapBox.checked) set.add(mapBox.value);
+      else set.delete(mapBox.value);
+      filter.maps = [...set];
+      // Roles and round calls belong to one map.
+      filter.role = null;
+      filter.roundOwn = [];
+      filter.roundOpp = [];
+      // Clean Database: Any map → 80, a specific map → 5. Keep a manual floor
+      // only when the user already moved off the previous auto default.
+      if (wasDefault) filter.minRounds = defaultMinRounds(scopeForMinRounds(filter.maps));
+      resetListPage();
+      void scheduleRender({ rebuildFilters: true }).then(() => {
+        const kept = filtersEl.querySelector('details[data-map-menu]');
+        if (kept) {
+          kept.setAttribute('open', '');
+          placeRoundMenu(kept);
+        }
+      });
       return;
     }
     const roundBox = e.target.closest('[data-round-filter]');
@@ -1499,41 +1858,10 @@ export function createStatsPanel({
     }
     const sel = e.target.closest('[data-filter]');
     if (!sel) return;
-    if (sel.dataset.filter === 'maps') {
-      const prevDefault = defaultMinRounds(scopeForMinRounds(filter.maps));
-      const wasDefault = filter.minRounds === prevDefault;
-      filter.maps = sel.value ? [sel.value] : [];
-      filter.role = null;
-      filter.roundOwn = [];
-      filter.roundOpp = [];
-      // Clean Database: Any map → 80, a specific map → 5. Keep a manual floor
-      // only when the user already moved off the previous auto default.
-      if (wasDefault) filter.minRounds = defaultMinRounds(scopeForMinRounds(filter.maps));
-      resetListPage();
-      scheduleRender({ rebuildFilters: true });
-      return;
-    }
-    if (sel.dataset.filter === 'fromSec' || sel.dataset.filter === 'toSec') {
-      const key = sel.dataset.filter;
-      const raw = String(sel.value || '').trim();
-      // A bare number is seconds elapsed; anything with a colon is a clock.
-      const secs = raw === '' ? null : raw.includes(':') ? secondsAtClock(raw) : Number(raw);
-      filter[key] = Number.isFinite(secs) ? Math.max(0, Math.min(ROUND_SECONDS, secs)) : null;
-      // The round counts down, so "from 1:55 to 1:20" is 0s to 35s elapsed.
-      if (Number.isFinite(filter.fromSec) && Number.isFinite(filter.toSec)) {
-        if (filter.fromSec > filter.toSec) {
-          if (key === 'fromSec') filter.toSec = filter.fromSec;
-          else filter.fromSec = filter.toSec;
-        }
-      }
-      resetListPage();
-      scheduleRender({ rebuildFilters: false });
-      return;
-    }
     if (sel.dataset.filter === 'minRounds') {
       const n = Math.max(0, Math.floor(Number(sel.value) || 0));
       filter.minRounds = n;
-      sel.value = String(n);
+      sel.value = n ? String(n) : '';
       resetListPage();
       scheduleRender({ rebuildFilters: false });
       return;
@@ -1732,6 +2060,10 @@ export function createStatsPanel({
    */
   function collectPlayerRoundFiles(playerRow) {
     if (!payload || !playerRow?.id) return [];
+    // Inside zones the count is the rounds that counted there, so are the rounds.
+    if (zoneActive() && zoneLast?.has(String(playerRow.id))) {
+      return [...new Set(zoneLast.get(String(playerRow.id)).files)];
+    }
     const want = String(playerRow.id);
     const { players, demos } = indexMaps(payload);
     const active = roundsFilterForPlayer();
@@ -1976,6 +2308,7 @@ export function createStatsPanel({
       toSec: Number.isFinite(filter.toSec) ? filter.toSec : null,
       rankOwn: filter.rankOwn || '',
       rankOpp: filter.rankOpp || '',
+      zones: selectionActive(zoneSel) ? sanitizeSelection(zoneSel) : null,
       sortKey: s?.key || (tab === 'teams' ? 'avgRating' : 'rating'),
       sortDir: s?.dir === 'asc' ? 'asc' : 'desc',
       page: Math.max(1, Number(activePage()) || 1),
@@ -2057,20 +2390,10 @@ export function createStatsPanel({
     if ('minRounds' in next || 'minR' in next) {
       filter.minRounds = Math.max(0, Math.floor(Number(next.minRounds ?? next.minR) || 0));
     }
-    for (const key of ['fromSec', 'toSec']) {
-      if (!(key in next)) continue;
-      const raw = next[key];
-      const secs = typeof raw === 'string' && raw.includes(':') ? secondsAtClock(raw) : Number(raw);
-      filter[key] =
-        raw === null || raw === '' || !Number.isFinite(secs)
-          ? null
-          : Math.max(0, Math.min(ROUND_SECONDS, secs));
-    }
-    if (Number.isFinite(filter.fromSec) && Number.isFinite(filter.toSec) && filter.fromSec > filter.toSec) {
-      const swap = filter.fromSec;
-      filter.fromSec = filter.toSec;
-      filter.toSec = swap;
-    }
+    // The round clock filter is retired from the Database bar; a link that
+    // still carries one must not filter out of sight.
+    if ('fromSec' in next) filter.fromSec = null;
+    if ('toSec' in next) filter.toSec = null;
     if ('dateFrom' in next || 'from' in next) {
       const raw = String(next.dateFrom ?? next.from ?? '').trim();
       filter.dateFrom = /^\d{4}-\d{2}-\d{2}$/.test(raw) ? raw : '';
@@ -2081,6 +2404,13 @@ export function createStatsPanel({
     }
     if ('rankOwn' in next) filter.rankOwn = String(next.rankOwn || '');
     if ('rankOpp' in next) filter.rankOpp = String(next.rankOpp || '');
+    if ('zones' in next) {
+      const nextSel = next.zones ? sanitizeSelection(next.zones) : emptySelection();
+      if (selectionKey(nextSel) !== selectionKey(zoneSel)) {
+        zoneSel = nextSel;
+        zonePicker.close();
+      }
+    }
     if (filter.dateFrom && filter.dateTo && filter.dateFrom > filter.dateTo) {
       const swap = filter.dateFrom;
       filter.dateFrom = filter.dateTo;
@@ -2661,9 +2991,12 @@ export function createStatsPanel({
       if (awp instanceof HTMLInputElement) awp.checked = on;
       awp.closest('.rp-awp-toggle')?.classList.toggle('active', on);
     }
-    const mapSel = filtersEl.querySelector('[data-filter="maps"]');
-    if (mapSel instanceof HTMLSelectElement) {
-      mapSel.value = filter.maps?.[0] || '';
+    const mapDd = filtersEl.querySelector('details[data-map-menu]');
+    if (mapDd) {
+      const slot = mapDd.querySelector('summary .mb-label');
+      if (slot) slot.textContent = mapSummaryLabel();
+      const picked = new Set(filter.maps);
+      for (const box of mapDd.querySelectorAll('[data-map-pick]')) box.checked = picked.has(box.value);
     }
     for (const key of ['econ', 'oppEcon', 'minRounds', 'fromSec', 'toSec', 'dateFrom', 'dateTo']) {
       const el = filtersEl.querySelector(`[data-filter="${key}"]`);
@@ -2673,10 +3006,14 @@ export function createStatsPanel({
         el.value = Number.isFinite(v) ? String(v) : '';
       } else if (key === 'econ' || key === 'oppEcon') {
         el.value = v === null || v === undefined ? '' : String(v);
+      } else if (key === 'minRounds') {
+        el.value = v ? String(v) : '';
       } else {
         el.value = v == null ? '' : String(v);
       }
     }
+    syncBuyDropdowns();
+    syncZoneButton();
   }
 
   /**
@@ -2856,7 +3193,9 @@ export function createStatsPanel({
       (detail && !roster) ||
       (lockedTeamName && !roster) ||
       (hasEntityPick() && !roster) ||
-      (scope.demos?.length && scope.demos.length <= 1)
+      (scope.demos?.length && scope.demos.length <= 1) ||
+      // Zones read rounds: which ones passed, and where each event fell.
+      zoneActive()
     );
   }
 
@@ -3580,6 +3919,31 @@ export function createStatsPanel({
     // Entity search means "show these rows"; do not also hide them under min-rounds.
     const searching = hasEntityPick();
     const minR = searching ? 0 : Math.max(0, Number(filter.minRounds) || 0);
+
+    if (tab === 'players' && zoneActive()) {
+      // Inside the zones: the same table, its numbers counted only there. Null
+      // while positions load; the body shows how far, and paints when done.
+      const data = zonePlayerData(rows, players, demos, active, minR);
+      if (data) {
+        paintTable(data, {
+          columns: playerCols.columns,
+          fixedCount: playerCols.fixedCount,
+          escapeHtml,
+          sortKey: sort.players.key,
+          sortDir: sort.players.dir,
+          page: page.players,
+          pageSize: STATS_PAGE_SIZE,
+          showAverage: true,
+          nameCell: playerNameCell,
+          teamCell: playerTeamCell,
+          roundsCell: playerRoundsCell
+        });
+        bodyEl.removeAttribute('aria-busy');
+        bindStatsHScroll(bodyEl);
+      }
+      emitViewChange();
+      return;
+    }
 
     if (tab === 'players') {
       const filtered = enrichedPlayers(rows, players, active, demos);

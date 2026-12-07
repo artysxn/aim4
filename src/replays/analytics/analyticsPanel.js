@@ -27,9 +27,10 @@ import {
   controlWindow,
   controlWinrates
 } from './zoneControl.js';
-import { demosForMap, rosterMaps } from '../shared/rosterQuery.js';
+import { demosForMap, rosterMapCounts, rosterMaps } from '../shared/rosterQuery.js';
 import { CAP } from '../../../shared/entitlements/keys.js';
-import { ECONOMIES, MAPS, economyLabel } from '../shared/roundId.js';
+import { ECONOMIES, MAPS, economyLabel, mapIcon } from '../shared/roundId.js';
+import { buyMenuHtml, mapCountHtml, mapEmptyClass, placeFixedMenu } from '../../ui/controls.js';
 import { attachTips } from '../stats/statsTables.js';
 import {
   ANALYTICS_PLAYER_MAX,
@@ -609,27 +610,58 @@ export function createAnalyticsPanel({ escapeHtml, onPlayRounds }) {
     return out;
   }
 
-  function econSelect(id, value, placeholder = 'Any') {
-    const blank = value === null || value === undefined || value === '';
-    const isAny = value === 'any';
-    const opts = Object.entries(ECONOMIES)
-      .map(
-        ([code, e]) =>
-          `<option value="${code}"${Number(code) === value ? ' selected' : ''}>${escapeHtml(
-            e.label || economyLabel(Number(code))
-          )}</option>`
-      )
-      .join('');
-    return `<select class="site-select an-select" data-an-econ="${id}">
-      <option value=""${blank ? ' selected' : ''}>${escapeHtml(placeholder)}</option>
-      <option value="any"${isAny ? ' selected' : ''}>Any</option>${opts}</select>`;
+  const BUY_OPTIONS = Object.entries(ECONOMIES).map(([code, e]) => [code, e.label || economyLabel(Number(code))]);
+
+  /** A buy filter: one menu, "Has AWP" at its foot (as the Database). */
+  function buyHtml(field, awpField, placeholder, iconKind) {
+    const v = state[field];
+    return buyMenuHtml({
+      field,
+      value: v === 'any' ? null : v,
+      placeholder,
+      iconKind,
+      options: BUY_OPTIONS,
+      awpOn: Boolean(state[awpField]),
+      pickAttr: 'data-an-buy',
+      awpInputAttrs: `data-an-awp="${awpField}"`,
+      cls: 'an-round-multi'
+    });
   }
 
-  function awpCheck(id, checked) {
-    return `<label class="rp-awp-toggle an-awp${checked ? ' active' : ''}" title="Has AWP">
-      <input type="checkbox" data-an-awp="${id}" ${checked ? 'checked' : ''} aria-label="Has AWP" />
-      <span>AWP</span>
-    </label>`;
+  /** Two joined options; clicking the lit one again clears it. */
+  function switchHtml(attr, current, options, label) {
+    return `<div class="rp-seg st-switch" role="group" aria-label="${escapeHtml(label)}">${options
+      .map(
+        (o) =>
+          `<button type="button" class="rp-seg-btn${current === o.key ? ' active' : ''}" ${attr}="${o.key}">${escapeHtml(
+            o.label
+          )}</button>`
+      )
+      .join('')}</div>`;
+  }
+
+  /** The map menu: each map's logo and name, as the Database and Demo Manager. */
+  function mapMenuHtml() {
+    const label = state.map ? MAPS[state.map]?.name || state.map : 'Map';
+    // Matches on each map, only those the picked players sat in once any are picked.
+    const counts = rosterMapCounts(roster, { players: state.playerIds });
+    const rows = maps
+      .map((code) => {
+        const src = mapIcon(code);
+        return `<button type="button" class="st-buy-opt st-map-opt${code === state.map ? ' active' : ''}${mapEmptyClass(
+          counts,
+          code
+        )}" data-an-map-pick="${escapeHtml(code)}">${
+          src
+            ? `<img class="rp-check-map" src="${escapeHtml(src)}" alt="" width="20" height="20" loading="lazy" draggable="false" />`
+            : '<span class="rp-check-map"></span>'
+        }<span>${escapeHtml(MAPS[code]?.name || code)}</span>${mapCountHtml(counts, code)}</button>`;
+      })
+      .join('');
+    return `<details class="st-round-multi an-round-multi st-map-dd" data-map-menu>
+      <summary class="site-select an-select st-round-select" aria-label="Map">${mbSummary('map', escapeHtml(label))}</summary>
+      <div class="st-round-menu st-map-menu" role="group" aria-label="Map">${rows}</div>
+    </details>`;
   }
 
   /**
@@ -719,31 +751,18 @@ export function createAnalyticsPanel({ escapeHtml, onPlayRounds }) {
     sidebarEl.classList.toggle('an-sidebar--pick', !state.map);
     sidebarEl.innerHTML = `
       <div class="an-field an-saved" id="an-saved"></div>
-      <div class="an-field">
-        ${mbWrap(
-          'map',
-          `<select class="site-select an-select" id="an-map" aria-label="Map">
-          <option value="">Map</option>
-          ${maps
-            .map(
-              (m) =>
-                `<option value="${escapeHtml(m)}"${m === state.map ? ' selected' : ''}>${escapeHtml(
-                  MAPS[m]?.name || m
-                )}</option>`
-            )
-            .join('')}
-        </select>`
-        )}
+      <div class="rp-fbox an-fbox">
+        <div class="an-field">${mapMenuHtml()}</div>
+        <div class="an-field">
+          ${rankFilterHtml({
+            own: state.rankOwn,
+            opp: state.rankOpp,
+            summaryClass: 'site-select an-select st-rank-summary'
+          })}
+        </div>
       </div>
 
-      <div class="an-field">
-        ${rankFilterHtml({
-          own: state.rankOwn,
-          opp: state.rankOpp,
-          summaryClass: 'site-select an-select st-rank-summary'
-        })}
-      </div>
-
+      <div class="rp-fbox an-fbox">
       <div class="an-field">
         <div class="an-subject" id="an-subject-typeahead">
           ${
@@ -773,58 +792,51 @@ export function createAnalyticsPanel({ escapeHtml, onPlayRounds }) {
           }
         </div>
       </div>
+      </div>
 
       <div class="an-side-block" ${ready ? '' : 'hidden'}>
-        <div class="an-field">
-          ${menuSelect(
-            'data-an-side',
-            [
-              { key: 'any', label: 'Any' },
-              { key: 'T', label: 'T' },
-              { key: 'CT', label: 'CT' }
-            ],
-            state.side,
-            { placeholder: 'Side' }
-          )}
+        <div class="rp-fbox an-fbox">
+          <div class="an-field">
+            <div class="rp-seg rp-seg-side" role="group" aria-label="Side">
+              <button type="button" class="rp-seg-btn${state.side === 'T' ? ' active' : ''}" data-an-side-btn="T" aria-label="T" title="T">
+                <img src="/icons/icon_t.png" alt="" width="16" height="16" draggable="false" />
+              </button>
+              <button type="button" class="rp-seg-btn${state.side === 'CT' ? ' active' : ''}" data-an-side-btn="CT" aria-label="CT" title="CT">
+                <img src="/icons/icon_ct.png" alt="" width="16" height="16" draggable="false" />
+              </button>
+            </div>
+          </div>
+          ${roundSelectHtml('own')}
+          ${roundSelectHtml('opp')}
         </div>
-        ${roundSelectHtml('own')}
-        ${roundSelectHtml('opp')}
-        <div class="an-field">
-          ${menuSelect(
-            'data-an-result',
+        <div class="an-fbox-row">
+          <div class="rp-fbox an-fbox">${switchHtml(
+            'data-an-result-btn',
+            state.result,
             [
-              { key: 'any', label: 'Any' },
               { key: 'won', label: 'Won' },
               { key: 'lost', label: 'Lost' }
             ],
-            state.result,
-            { placeholder: 'Result' }
-          )}
-        </div>
-        <div class="an-field">
-          ${menuSelect(
-            'data-an-opening',
+            'Result'
+          )}</div>
+          <div class="rp-fbox an-fbox">${switchHtml(
+            'data-an-opening-btn',
+            state.opening,
             [
-              { key: 'any', label: 'Any' },
               { key: 'won', label: '5v4' },
               { key: 'lost', label: '4v5' }
             ],
-            state.opening,
-            { placeholder: 'Opening' }
-          )}
+            'Opening'
+          )}</div>
         </div>
-        <div class="an-field">
-          <div class="an-buy-controls">
-            ${econSelect('econ', state.econ, "Team's buy")}
-            ${awpCheck('hasAwp', state.hasAwp)}
+        <div class="rp-fbox an-fbox">
+          <div class="an-buy-pair">
+            ${buyHtml('econ', 'hasAwp', "Team's buy", 'buy')}
+            <button type="button" class="st-econ-swap" data-an-econ-swap title="Swap" aria-label="Swap">${mbIcon('swap', 18)}</button>
+            ${buyHtml('oppEcon', 'oppHasAwp', 'Enemy buy', 'enemy-buy')}
           </div>
         </div>
-        <div class="an-field">
-          <div class="an-buy-controls">
-            ${econSelect('oppEcon', state.oppEcon, "Enemy's buy")}
-            ${awpCheck('oppHasAwp', state.oppHasAwp)}
-          </div>
-        </div>
+        <div class="rp-fbox an-fbox">
         <div class="an-field">
           ${menuSelect(
             'data-an-phase',
@@ -850,6 +862,9 @@ export function createAnalyticsPanel({ escapeHtml, onPlayRounds }) {
           </div>
         </div>
 
+        </div>
+
+        <div class="rp-fbox an-fbox">
         <p class="an-side-title">Map selections</p>
         <div class="an-field">
           ${menuSelect(
@@ -931,7 +946,9 @@ export function createAnalyticsPanel({ escapeHtml, onPlayRounds }) {
           }
         </div>
 
-        <button type="button" class="btn btn-sm an-clear" data-an-clear>Clear filters</button>
+        </div>
+
+        <button type="button" class="btn btn-sm an-clear" data-an-clear>${mbIcon('filter-off')}<span>Clear filters</span></button>
       </div>
 
       <div class="an-side-rounds" id="an-side-rounds" ${ready ? '' : 'hidden'}></div>`;
@@ -1604,7 +1621,7 @@ export function createAnalyticsPanel({ escapeHtml, onPlayRounds }) {
     if (!state.map) {
       rememberRadarView();
       lastResults = null;
-      mainEl.innerHTML = `<p class="view-empty">Select a map in the sidebar. Subjects are optional — leave empty to search anyone.</p>`;
+      mainEl.innerHTML = `<p class="view-empty">Select a map in the sidebar. Subjects are optional: leave empty to search anyone.</p>`;
       return;
     }
     if (!payload) {
@@ -2050,6 +2067,47 @@ export function createAnalyticsPanel({ escapeHtml, onPlayRounds }) {
       return;
     }
 
+    const mapPick = e.target.closest('[data-an-map-pick]');
+    if (mapPick) {
+      mapPick.closest('details')?.removeAttribute('open');
+      if (mapPick.dataset.anMapPick !== state.map) setMap(mapPick.dataset.anMapPick);
+      return;
+    }
+    const sideBtn = e.target.closest('[data-an-side-btn]');
+    if (sideBtn) {
+      const next = state.side === sideBtn.dataset.anSideBtn ? '' : sideBtn.dataset.anSideBtn;
+      // Round calls are named per side.
+      state.roundOwn = [];
+      state.roundOpp = [];
+      state.side = next;
+      render();
+      return;
+    }
+    const resultBtn = e.target.closest('[data-an-result-btn]');
+    if (resultBtn) {
+      state.result = state.result === resultBtn.dataset.anResultBtn ? '' : resultBtn.dataset.anResultBtn;
+      render();
+      return;
+    }
+    const openingBtn = e.target.closest('[data-an-opening-btn]');
+    if (openingBtn) {
+      state.opening = state.opening === openingBtn.dataset.anOpeningBtn ? '' : openingBtn.dataset.anOpeningBtn;
+      render();
+      return;
+    }
+    const buyPick = e.target.closest('[data-an-buy]');
+    if (buyPick) {
+      const key = buyPick.dataset.anBuy === 'oppEcon' ? 'oppEcon' : 'econ';
+      state[key] = buyPick.dataset.value === '' ? null : Number(buyPick.dataset.value);
+      render();
+      return;
+    }
+    if (e.target.closest('[data-an-econ-swap]')) {
+      [state.econ, state.oppEcon] = [state.oppEcon, state.econ];
+      [state.hasAwp, state.oppHasAwp] = [state.oppHasAwp, state.hasAwp];
+      render();
+      return;
+    }
     if (e.target.closest('[data-an-poly-done]')) {
       radar?.finishPoly();
       return;
@@ -2173,27 +2231,28 @@ export function createAnalyticsPanel({ escapeHtml, onPlayRounds }) {
     true
   );
 
+  /** Pick the map: everything drawn or called belongs to one map. */
+  function setMap(code) {
+    state.map = code || '';
+    state.drawMode = '';
+    state.roundOwn = [];
+    state.roundOpp = [];
+    radarView = { zoom: 1, panX: 0, panY: 0 };
+    loadShapesForMap();
+    // The rounds for this map may not be loaded yet.
+    const token = loadToken;
+    mainEl.innerHTML = spinnerHtml('Loading map…');
+    void loadMapPayload(token)
+      .then(() => {
+        if (token === loadToken) render();
+      })
+      .catch(() => {
+        if (token === loadToken) render();
+      });
+  }
+
   sidebarEl.addEventListener('change', (e) => {
     const t = e.target;
-    if (t.id === 'an-map') {
-      state.map = t.value || '';
-      state.drawMode = '';
-      state.roundOwn = [];
-      state.roundOpp = [];
-      radarView = { zoom: 1, panX: 0, panY: 0 };
-      loadShapesForMap();
-      // The rounds for this map may not be loaded yet.
-      const token = loadToken;
-      mainEl.innerHTML = spinnerHtml('Loading map…');
-      void loadMapPayload(token)
-        .then(() => {
-          if (token === loadToken) render();
-        })
-        .catch(() => {
-          if (token === loadToken) render();
-        });
-      return;
-    }
     const roundBox = t.closest?.('[data-an-round]');
     if (roundBox) {
       const field = roundBox.dataset.anRound === 'roundOpp' ? 'roundOpp' : 'roundOwn';
@@ -2221,26 +2280,6 @@ export function createAnalyticsPanel({ escapeHtml, onPlayRounds }) {
         !v || v === 'any' ? (v === 'any' ? 'any' : '') : SHAPE_FEATURES.some((f) => f.key === v) ? v : '';
       return;
     }
-    if (t.matches('[data-an-side]')) {
-      const next = t.value === 'CT' || t.value === 'T' || t.value === 'any' ? t.value : '';
-      if (next !== state.side) {
-        state.roundOwn = [];
-        state.roundOpp = [];
-      }
-      state.side = next;
-      render();
-      return;
-    }
-    if (t.matches('[data-an-result]')) {
-      state.result = t.value === 'won' || t.value === 'lost' || t.value === 'any' ? t.value : '';
-      render();
-      return;
-    }
-    if (t.matches('[data-an-opening]')) {
-      state.opening = t.value === 'won' || t.value === 'lost' || t.value === 'any' ? t.value : '';
-      render();
-      return;
-    }
     if (t.matches('[data-an-match]')) {
       state.shapeMatch = t.value === 'any' || t.value === 'all' ? t.value : '';
       render();
@@ -2263,15 +2302,14 @@ export function createAnalyticsPanel({ escapeHtml, onPlayRounds }) {
     const awp = t.closest('[data-an-awp]');
     if (awp) {
       state[awp.dataset.anAwp] = Boolean(awp.checked);
+      const keep = awp.closest('details')?.dataset.buyMenu;
       render();
+      const reopen = keep && sidebarEl.querySelector(`details[data-buy-menu="${keep}"]`);
+      if (reopen) {
+        reopen.setAttribute('open', '');
+        placeFixedMenu(reopen);
+      }
       return;
-    }
-    const econ = t.closest('[data-an-econ]');
-    if (econ) {
-      const raw = econ.value;
-      const key = econ.dataset.anEcon;
-      state[key] = raw === '' ? null : raw === 'any' ? 'any' : Number(raw);
-      render();
     }
   });
 

@@ -11,6 +11,7 @@
 //   T1   team 1 id            3 chars [A-Za-z0-9]
 //   T2   team 2 id            3 chars [A-Za-z0-9]
 //   WEE  winner + economies   3 digits: winner (1|2), team 1 econ, team 2 econ
+//                             (0-6, see ECONOMIES; 6 = hero)
 //   MAP  map code             3 chars, one of MAP_CODES
 //   RR   round number         2 digits, 01-99
 //   a*   team 1 player ids    5 x 3 chars
@@ -53,13 +54,18 @@ export const ECONOMIES = {
   1: { key: 'eco', label: 'Eco' },
   2: { key: 'half', label: 'Half buy' },
   3: { key: 'force', label: 'Force buy' },
-  4: { key: 'full', label: 'Full buy' }
+  4: { key: 'full', label: 'Full buy' },
+  /** One or two players on an AWP, AK or M4, the rest on pistols. */
+  6: { key: 'hero', label: 'Hero' }
 };
 
 export const ECONOMY_CODES = Object.keys(ECONOMIES).map(Number);
 
 /** Legacy WEE digit 5 = full buy that also had an AWP. */
 export const ECON_FULL_AWP = 5;
+
+/** WEE digit 6 = hero buy: one or two rifles or an AWP, everyone else on pistols. */
+export const ECON_HERO = 6;
 
 /** Map a stored economy digit onto a buy filter bucket (5 → full buy). */
 export function buyBucket(code) {
@@ -86,7 +92,7 @@ export function isEqualBuyRound(econ1, econ2) {
 const ID_RE = /^[A-Za-z0-9]{3}$/;
 const TOKEN = '[A-Za-z0-9]{3}';
 const ROUND_ID_RE = new RegExp(
-  `^(${TOKEN})-(${TOKEN})-([12])([0-5])([0-5])-(${TOKEN})-(\\d{2})` +
+  `^(${TOKEN})-(${TOKEN})-([12])([0-6])([0-6])-(${TOKEN})-(\\d{2})` +
     `_((?:${TOKEN}-){4}${TOKEN})_((?:${TOKEN}-){4}${TOKEN})$`
 );
 
@@ -159,8 +165,8 @@ export function buildRoundId(r) {
   };
   if (!isValidShortId(r.team1) || !isValidShortId(r.team2)) fail('team ids must be 3 alphanumeric chars');
   if (r.winner !== 1 && r.winner !== 2) fail('winner must be 1 or 2');
-  if (!(r.econ1 >= 0 && r.econ1 <= 5)) fail('econ1 must be 0-5');
-  if (!(r.econ2 >= 0 && r.econ2 <= 5)) fail('econ2 must be 0-5');
+  if (!(r.econ1 >= 0 && r.econ1 <= 6)) fail('econ1 must be 0-6');
+  if (!(r.econ2 >= 0 && r.econ2 <= 6)) fail('econ2 must be 0-6');
   if (!MAPS[r.map]) fail(`unknown map code "${r.map}"`);
   const players1 = r.players1 || [];
   const players2 = r.players2 || [];

@@ -17,6 +17,7 @@ import {
   createTeamDummy,
   deleteTeamDocument,
   deleteTeamStrategy,
+  moveTeamStrategy,
   fetchDemo,
   fetchDemos,
   fetchInvite,
@@ -43,7 +44,8 @@ import { getEntitlements } from '../lib/entitlements.js';
 import { useMeteredFeature } from '../lib/meteredFeature.js';
 import { CAP } from '../../shared/entitlements/keys.js';
 import { PLAN_NAMES } from '../../shared/entitlements/catalogue.js';
-import { MAPS } from '../replays/shared/roundId.js';
+import { MAPS, mapIcon } from '../replays/shared/roundId.js';
+import { icon as dsIcon } from '../ui/icons.js';
 import { teamNameKey } from '../replays/shared/statsMath.js';
 import { createStatsPanel } from '../replays/stats/statsPanel.js';
 import { getStatsPayload } from '../replays/statsCache.js';
@@ -51,6 +53,7 @@ import { createRoundListPanel } from '../replays/analytics/roundListPanel.js';
 import { analyzeDemoCoach } from '../replays/coach/analyzeDemo.js';
 import { COACH_CATEGORY_LABELS } from '../replays/coach/coachMessages.js';
 import { POSITION_MAPS, positionsFor } from '../replays/roles/teamPositions.js';
+import { moveStrategyInList } from '../../shared/stratbookOrder.js';
 import { playerStratsTsv, stratbookTsv } from './stratbookCopy.js';
 import { publicOrigin } from './publicOrigin.js';
 import {
@@ -66,7 +69,7 @@ import { mountTeamComms } from './teamComms/commsPage.js';
 import { mountUtilityArchive } from './utilityArchive.js';
 import { spinnerHtml } from '../lib/spinner.js';
 import { renderStratNoteLinks, safeHref } from './stratNoteLinks.js';
-import deleteIcon from '../icons/icon_delete.svg?raw';
+import { viewerHref } from '../replays/shared/viewerLink.js';
 
 /** Below this a per-side winrate is noise, so the bar stays empty. */
 const MIN_SIDE_ROUNDS = 12;
@@ -114,15 +117,25 @@ const STRAT_CATEGORY_CT = [
   'Setup',
   'Retake'
 ];
-/** List order: pistols → full → AWP → antiforce/eco → force (not the select order). */
-const STRAT_ECONOMY_SORT = [
-  'Pistol',
-  'Full buy',
-  'Full buy + AWP',
-  'Antiforce',
-  'Eco',
-  'Force'
-];
+/** Both sides' categories, for the view filter (the page shows T and CT together). */
+const STRAT_CATEGORY_ALL = [...new Set([...STRAT_CATEGORY_T, ...STRAT_CATEGORY_CT])];
+/** Maps A to Z by name: a strategy's first number is its map's place here, T then CT. */
+const STRAT_MAP_ORDER = [...POSITION_MAPS]
+  .sort((a, b) => a.name.localeCompare(b.name))
+  .map((m) => m.code);
+
+/**
+ * Number each strategy of one map side as "<side>.<n>": the side is 1 for the
+ * first map's T side, 2 for its CT side, 3 for the next map's T side and so
+ * on; n counts down that side's list in the team's order (new strategies
+ * last, rows moved by dragging), the whole side and not just what the view
+ * filter shows.
+ */
+function stratNumbers(list, mapCode, side) {
+  const at = STRAT_MAP_ORDER.indexOf(mapCode);
+  const first = (at < 0 ? STRAT_MAP_ORDER.length : at) * 2 + (side === 'CT' ? 2 : 1);
+  return new Map(list.map((s, i) => [s.id, `${first}.${i + 1}`]));
+}
 
 const SB_COLOR_DEFAULTS = {
   'econ-pistol': '#7a7a7a',
@@ -241,8 +254,6 @@ export function initTeamView({ auth, escapeHtml }) {
   let utilityIndexTeamId = '';
   let loadInFlight = false;
   let demosLoaded = false;
-  /** Which stratbook links menu is open (strategy id). */
-  let openLinksMenu = '';
 
   /**
    * A strategy's links, oldest field shape included.
@@ -258,7 +269,6 @@ export function initTeamView({ auth, escapeHtml }) {
     if (!trimmed) return;
     const label = (window.prompt('Label (optional)', '') || '').trim();
     await patchStrategy(id, { links: [...list, { url: trimmed, label }] });
-    openLinksMenu = '';
     render();
   }
 
@@ -280,8 +290,10 @@ export function initTeamView({ auth, escapeHtml }) {
     }
   }
 
-  /** Which stratbook "Visible to" menu is open (strategy id). */
-  let openVisibleMenu = '';
+  /** The strategy whose settings popover is open (its id), or ''. */
+  let openRowMenu = '';
+  /** The Stratbook dropdown left open across a redraw (Players takes several picks), or ''. */
+  let openSbDropdown = '';
   /** Member whose My Strategies view is shown. */
   let strategiesPlayerId = '';
   const SB_ZOOM_KEY = 'aim4.stratbookZoom';
@@ -323,6 +335,14 @@ export function initTeamView({ auth, escapeHtml }) {
   } catch {
     /* ignore */
   }
+  /** The Stratbook shows one map at a time; the last one picked comes back. */
+  const SB_MAP_KEY = 'aim4.stratbookMap';
+  let stratbookMap = '';
+  try {
+    stratbookMap = localStorage.getItem(SB_MAP_KEY) || '';
+  } catch {
+    /* ignore */
+  }
   const SB_COLORS_KEY = 'aim4.stratbookColors';
   /** @type {Record<string, string>} */
   let stratbookColors = { ...SB_COLOR_DEFAULTS };
@@ -339,6 +359,21 @@ export function initTeamView({ auth, escapeHtml }) {
     /* ignore */
   }
   let stratbookSettingsOpen = false;
+  /** The Stratbook's view filter: one economy, one category, or both ('' is any). */
+  const SB_FILTER_KEY = 'aim4.stratbookFilter';
+  let stratbookFilter = { economy: '', category: '' };
+  try {
+    const raw = JSON.parse(localStorage.getItem(SB_FILTER_KEY) || 'null');
+    if (raw && typeof raw === 'object') {
+      stratbookFilter = {
+        economy: STRAT_ECONOMY.includes(raw.economy) ? raw.economy : '',
+        category: STRAT_CATEGORY_ALL.includes(raw.category) ? raw.category : ''
+      };
+    }
+  } catch {
+    /* ignore */
+  }
+  let stratbookFilterOpen = false;
   let pendingInvite = '';
   /**
    * Who the backend says is calling. The client's own Supabase session is not
@@ -531,9 +566,7 @@ export function initTeamView({ auth, escapeHtml }) {
    */
   function throwMomentHref(th) {
     if (!th?.round || !th?.tick) return '';
-    const q = new URLSearchParams({ round: th.round, tick: String(th.tick) });
-    if (th.player) q.set('focus', th.player);
-    return `/demos?${q}`;
+    return viewerHref({ file: th.round, tick: th.tick, focus: th.player || '' });
   }
 
   /** Stratbook 2D field: same-origin paths stay in the app, anything else is a tab. */
@@ -799,10 +832,14 @@ export function initTeamView({ auth, escapeHtml }) {
     return `<ul class="tm-maps-list">${rows
       .map((m) => {
         const active = overviewMapFilter === m.code ? ' is-active' : '';
-        const name =
-          m.matches > 0
-            ? `${escapeHtml(m.name)} (${m.wins}W, ${m.losses}L)`
-            : escapeHtml(m.name);
+        const logo = mapIcon(m.code);
+        const name = `${
+          logo
+            ? `<img class="tm-map-logo" src="${escapeHtml(logo)}" alt="" width="22" height="22" loading="lazy" draggable="false" />`
+            : ''
+        }<span class="tm-map-label">${escapeHtml(m.name)}</span>${
+          m.matches > 0 ? `<span class="tm-map-record">${m.wins}W ${m.losses}L</span>` : ''
+        }`;
         return `
       <li class="tm-map-row${active}" data-tm-map="${escapeHtml(m.code)}" role="button" tabindex="0">
         <span class="tm-map-name">${name}</span>
@@ -1255,7 +1292,10 @@ export function initTeamView({ auth, escapeHtml }) {
       ${headerHtml('')}
       <div class="tm-docs">
         <aside class="tm-docs-side">
-        <div class="tm-doc-list">
+        <div class="rp-filters-head tm-side-head">
+          <h2 class="rp-filters-title">${dsIcon('team-docs', { size: 18 })}<span>Documents</span></h2>
+        </div>
+        <div class="tm-doc-list rp-fbox">
           ${docsListInnerHtml()}
         </div>
         <nav class="tm-doc-outline" data-doc-outline hidden></nav>
@@ -1287,16 +1327,15 @@ export function initTeamView({ auth, escapeHtml }) {
 
   function docItemHtml(d) {
     return `
-              <div class="tm-doc-item${d.id === openDocId ? ' active' : ''}" data-open-doc="${escapeHtml(d.id)}">
+              <div class="tm-doc-item${d.id === openDocId ? ' active' : ''}" data-open-doc="${escapeHtml(
+                d.id
+              )}" title="@${escapeHtml(d.authorName || '')} · ${escapeHtml(formatWhen(d.updatedAt))}">
                 <span class="tm-doc-name">${escapeHtml(d.title)}</span>
-                <span class="tm-doc-meta">@${escapeHtml(d.authorName || '')} · ${escapeHtml(
-                  formatWhen(d.updatedAt)
-                )}</span>
                 ${
                   d.canEdit
-                    ? `<button type="button" class="rp-btn-icon danger tm-doc-del" data-del-doc="${escapeHtml(
+                    ? `<button type="button" class="rp-btn-icon tm-doc-del" data-del-doc="${escapeHtml(
                         d.id
-                      )}" title="Delete">×</button>`
+                      )}" title="Delete" aria-label="Delete">${dsIcon('delete', { size: 16 })}</button>`
                     : ''
                 }
               </div>`;
@@ -1306,8 +1345,8 @@ export function initTeamView({ auth, escapeHtml }) {
     const docs = filteredDocs();
     if (!docs.length) {
       return docsQuery.trim()
-        ? '<p class="view-empty">No matching documents.</p>'
-        : '<p class="view-empty">No documents yet.</p>';
+        ? '<p class="tm-side-empty">No matches.</p>'
+        : '<p class="tm-side-empty">No documents yet.</p>';
     }
     return docs.map(docItemHtml).join('');
   }
@@ -1555,9 +1594,14 @@ export function initTeamView({ auth, escapeHtml }) {
         <div class="tm-table-scroll">
           <table class="tm-table tm-pos-table ${rolesSide === 'CT' ? 'ct' : 't'}">
             <thead>
-              <tr><th>${rolesSide} side</th>${POSITION_MAPS.map(
-                (m) => `<th>${escapeHtml(m.name)}</th>`
-              ).join('')}</tr>
+              <tr><th>${rolesSide} side</th>${POSITION_MAPS.map((m) => {
+                const logo = mapIcon(m.code);
+                return `<th><span class="tm-pos-map">${
+                  logo
+                    ? `<img class="tm-map-logo" src="${escapeHtml(logo)}" alt="" width="18" height="18" loading="lazy" draggable="false" />`
+                    : ''
+                }${escapeHtml(m.name)}</span></th>`;
+              }).join('')}</tr>
             </thead>
             <tbody>${positionRows}</tbody>
           </table>
@@ -1794,7 +1838,7 @@ export function initTeamView({ auth, escapeHtml }) {
         const ex = example.get(key);
         const label = esc(COACH_CATEGORY_LABELS[key] || key);
         const link = ex
-          ? ` <a href="/demos?round=${encodeURIComponent(ex.file)}">watch ${esc(ex.who)}</a>`
+          ? ` <a href="${esc(viewerHref({ file: ex.file }))}">watch ${esc(ex.who)}</a>`
           : '';
         return `<li>${label}: ${n}${link}</li>`;
       }),
@@ -1841,13 +1885,13 @@ export function initTeamView({ auth, escapeHtml }) {
               <span class="tm-ac-player-stats">
                 <span title="Mistakes">${p.total}</span>
                 <span class="avg" title="Mistakes per round">${escapeHtml(avgLabel)}</span>
-                <span class="ok" title="Acknowledged">${p.ok}</span>
-                <span class="deny" title="Disagreed">${p.x}</span>
+                <span class="ok" title="Acknowledged">${dsIcon('check', { size: 14 })}${p.ok}</span>
+                <span class="deny" title="Disagreed">${dsIcon('close', { size: 14 })}${p.x}</span>
               </span>
             </button>`;
           })
           .join('')
-      : '<p class="tm-note">No demos with this team name yet.</p>';
+      : '<p class="tm-side-empty">No players yet.</p>';
 
     const focus = autocoachSelectedPlayer
       ? players.find((p) => p.id === autocoachSelectedPlayer)
@@ -1927,8 +1971,7 @@ export function initTeamView({ auth, escapeHtml }) {
       <div class="tm-ac-layout">
         <section class="tm-card tm-ac-players">
           <div class="tm-card-head">
-            <h3 class="tm-card-title">Players</h3>
-            <span class="tm-ac-legend">total · avg/r · <span class="ok">✓</span> ack · <span class="deny">✗</span> deny</span>
+            <h3 class="tm-card-title">${dsIcon('groups', { size: 18 })}<span>Players</span></h3>
           </div>
           <div class="tm-ac-player-list">${
             autocoachLoading ? spinnerHtml('Loading AutoCoach…') : playerRows
@@ -1937,14 +1980,14 @@ export function initTeamView({ auth, escapeHtml }) {
         ${focusPanel}
         <section class="tm-card tm-ac-demos">
           <div class="tm-card-head tm-ac-demos-head">
-            <h3 class="tm-card-title">Games</h3>
+            <h3 class="tm-card-title">${dsIcon('matches', { size: 18 })}<span>Games</span></h3>
             <div class="tm-ac-demo-toolbar">
               <button type="button" class="btn btn-sm primary" data-ac-analyze ${
                 n <= 0 || autocoachBusy ? ' disabled' : ''
-              }>Analyze (${n}) demos</button>
+              }>Analyze ${n}</button>
               <button type="button" class="btn btn-sm" data-ac-reset-selected ${
                 selectedCount <= 0 || autocoachBusy ? ' disabled' : ''
-              }>Reset selected (${selectedCount})</button>
+              }>Reset ${selectedCount}</button>
               <button type="button" class="btn btn-sm" data-ac-reset-all ${
                 analyzedCount <= 0 || autocoachBusy ? ' disabled' : ''
               }>Reset all</button>
@@ -2099,210 +2142,266 @@ export function initTeamView({ auth, escapeHtml }) {
     return who ? `${position} (${who})` : position;
   }
 
-  function optionsHtml(list, selected) {
-    return list
+  /**
+   * The team's own order, as the stratbook is stored: new strategies last,
+   * rows moved by dragging in the editor. For the copy-out, which sorts.
+   */
+  function compareStrats(a, b) {
+    const list = team?.stratbook || [];
+    return list.indexOf(a) - list.indexOf(b);
+  }
+
+  /** What the view filter shows, for its button. */
+  function stratFilterLabel() {
+    const parts = [stratbookFilter.economy, stratbookFilter.category].filter(Boolean);
+    return parts.length ? `Viewing ${parts.join(', ')}` : 'Viewing all strategies';
+  }
+
+  function stratFilterActive() {
+    return Boolean(stratbookFilter.economy || stratbookFilter.category);
+  }
+
+  /** Kept by the view filter: the economy and the category both match what is picked. */
+  function stratInFilter(s) {
+    if (stratbookFilter.economy && s.economy !== stratbookFilter.economy) return false;
+    if (stratbookFilter.category && s.category !== stratbookFilter.category) return false;
+    return true;
+  }
+
+  function saveStratFilter() {
+    try {
+      localStorage.setItem(SB_FILTER_KEY, JSON.stringify(stratbookFilter));
+    } catch {
+      /* ignore */
+    }
+  }
+
+  /**
+   * A dropdown in the library's style (the Database's <details> menus): the
+   * pick on a pill, the choices as rows under it. `rowAttrs(v)` gives each
+   * row's data attributes and `on(v)` says which rows are picked. Read only,
+   * it is the pill alone.
+   */
+  function sbDropdownHtml({ key, label, title, options, rowAttrs, on, readOnly = false }) {
+    if (readOnly) return `<span class="site-select st-round-select sb-dd-static">${escapeHtml(label)}</span>`;
+    const rows = options
       .map(
-        (v) =>
-          `<option value="${escapeHtml(v)}"${v === selected ? ' selected' : ''}>${escapeHtml(
-            v
-          )}</option>`
+        ([v, text]) =>
+          `<button type="button" class="st-buy-opt${on(v) ? ' active' : ''}" ${rowAttrs(v)} aria-pressed="${on(v)}">${escapeHtml(
+            text
+          )}</button>`
       )
       .join('');
+    return `<details class="st-round-multi sb-dd" data-sb-dd="${escapeHtml(key)}"${openSbDropdown === key ? ' open' : ''}>
+      <summary class="site-select st-round-select" aria-label="${escapeHtml(title)}"><span class="mb-label">${escapeHtml(
+        label
+      )}</span></summary>
+      <div class="st-round-menu sb-dd-menu" role="listbox" aria-label="${escapeHtml(title)}">${rows}</div>
+    </details>`;
   }
 
-  function stratSortRank(list, value) {
-    const i = list.indexOf(value);
-    return i < 0 ? list.length : i;
+  /** The view filter beside Copy map: one economy, one category, or both. */
+  function stratFilterHtml() {
+    const set = stratFilterActive();
+    return `
+      <div class="sb-filter${stratbookFilterOpen ? ' is-open' : ''}" data-sb-filter>
+        <button type="button" class="sb-filter-btn${set ? ' is-set' : ''}" data-sb-filter-toggle aria-expanded="${stratbookFilterOpen}">${dsIcon(
+          'filter',
+          { size: 16 }
+        )}<span>${escapeHtml(stratFilterLabel())}</span>${dsIcon('chevron-down', { size: 16 })}</button>
+        <div class="sb-filter-panel ds-pop">
+          <div class="sb-pop-row">
+            <span class="sb-pop-title">Economy</span>
+            ${sbDropdownHtml({
+              key: 'filter-economy',
+              label: stratbookFilter.economy || 'Any',
+              title: 'Economy',
+              options: [['', 'Any'], ...STRAT_ECONOMY.map((v) => [v, v])],
+              rowAttrs: (v) => `data-sb-filter-econ="${escapeHtml(v)}"`,
+              on: (v) => v === stratbookFilter.economy
+            })}
+          </div>
+          <div class="sb-pop-row">
+            <span class="sb-pop-title">Category</span>
+            ${sbDropdownHtml({
+              key: 'filter-category',
+              label: stratbookFilter.category || 'Any',
+              title: 'Category',
+              options: [['', 'Any'], ...STRAT_CATEGORY_ALL.map((v) => [v, v])],
+              rowAttrs: (v) => `data-sb-filter-cat="${escapeHtml(v)}"`,
+              on: (v) => v === stratbookFilter.category
+            })}
+          </div>
+          <button type="button" class="sb-pop-btn" data-sb-filter-clear${set ? '' : ' disabled'}>Show all</button>
+        </div>
+      </div>`;
   }
 
-  function compareStrats(a, b, side) {
-    const cats = side === 'CT' ? STRAT_CATEGORY_CT : STRAT_CATEGORY_T;
-    const econ =
-      stratSortRank(STRAT_ECONOMY_SORT, a.economy) - stratSortRank(STRAT_ECONOMY_SORT, b.economy);
-    if (econ) return econ;
-    const cat = stratSortRank(cats, a.category) - stratSortRank(cats, b.category);
-    if (cat) return cat;
-    return String(a.name || '').localeCompare(String(b.name || ''), undefined, {
-      sensitivity: 'base'
-    });
+  /**
+   * A strategy's settings, behind the gear on its row: economy, category,
+   * the players it is shown to, and its links. Portaled to the body when open
+   * (placeSbFloatingMenus), so the table's scroll cannot clip it.
+   */
+  function stratRowMenuHtml(s, side, canEdit) {
+    const id = escapeHtml(s.id);
+    const categories = side === 'CT' ? STRAT_CATEGORY_CT : STRAT_CATEGORY_T;
+    const links = stratLinks(s);
+    const linkRows = links
+      .map(
+        (l, li) => `<div class="sb-link-row">
+          <button type="button" class="sb-link-open" data-sb-link-open="${li}" data-sb-id="${id}" title="${escapeHtml(
+            l.url
+          )}">${dsIcon('open-new', { size: 14 })}<span>${escapeHtml(l.label || linkHostLabel(l.url))}</span></button>
+          ${
+            canEdit
+              ? `<button type="button" class="sb-link-del" data-sb-link-del="${li}" data-sb-id="${id}" title="Remove link" aria-label="Remove link">${dsIcon(
+                  'close',
+                  { size: 14 }
+                )}</button>`
+              : ''
+          }
+        </div>`
+      )
+      .join('');
+    const visibleTo = new Set(Array.isArray(s.visibleTo) ? s.visibleTo : []);
+    const members = team.members || [];
+    const playersLabel = s.visibleAll
+      ? 'All'
+      : members
+          .filter((m) => visibleTo.has(m.id))
+          .map((m) => m.username)
+          .join(', ') || 'None';
+    return `
+      <div class="sb-row-menu ds-pop" data-sb-row-menu="${id}">
+        <div class="sb-pop-row">
+          <span class="sb-pop-title">Economy</span>
+          ${sbDropdownHtml({
+            key: 'economy',
+            label: s.economy || STRAT_ECONOMY[0],
+            title: 'Economy',
+            options: STRAT_ECONOMY.map((v) => [v, v]),
+            rowAttrs: (v) => `data-sb-set="economy" data-sb-value="${escapeHtml(v)}" data-sb-id="${id}"`,
+            on: (v) => v === s.economy,
+            readOnly: !canEdit
+          })}
+        </div>
+        <div class="sb-pop-row">
+          <span class="sb-pop-title">Category</span>
+          ${sbDropdownHtml({
+            key: 'category',
+            label: s.category || categories[0],
+            title: 'Category',
+            options: categories.map((v) => [v, v]),
+            rowAttrs: (v) => `data-sb-set="category" data-sb-value="${escapeHtml(v)}" data-sb-id="${id}"`,
+            on: (v) => v === s.category,
+            readOnly: !canEdit
+          })}
+        </div>
+        <div class="sb-pop-row">
+          <span class="sb-pop-title">Players</span>
+          ${sbDropdownHtml({
+            key: 'players',
+            label: playersLabel,
+            title: 'Players',
+            options: [['', 'All'], ...members.map((m) => [m.id, m.username])],
+            rowAttrs: (v) => (v ? `data-sb-vis-player="${escapeHtml(v)}" data-sb-id="${id}"` : `data-sb-vis-all data-sb-id="${id}"`),
+            on: (v) => (v ? !s.visibleAll && visibleTo.has(v) : Boolean(s.visibleAll)),
+            readOnly: !canEdit
+          })}
+        </div>
+        <div class="sb-pop-block">
+          <div class="sb-pop-title">Links</div>
+          ${linkRows || (canEdit ? '' : '<div class="sb-pop-empty">None</div>')}
+          ${
+            canEdit
+              ? `<button type="button" class="sb-pop-btn" data-sb-link-add="${id}">${dsIcon('add', { size: 16 })}<span>Add link</span></button>`
+              : ''
+          }
+        </div>
+      </div>`;
   }
 
+  /**
+   * One map side's strategies as rows of fields: name, description, one note
+   * per role and the row's settings and delete buttons. Economy, category,
+   * links and players are in the settings popover, and the view filter picks
+   * which rows show.
+   */
   function stratRows(mapCode, side) {
     const canEdit = Boolean(team?.isAdmin);
     const roles = positionsFor(side, mapCode);
-    const categories = side === 'CT' ? STRAT_CATEGORY_CT : STRAT_CATEGORY_T;
-    const colCount = 7 + roles.length;
-    const rows = (team.stratbook || [])
-      .filter((s) => s.map === mapCode && s.side === side)
-      .sort((a, b) => compareStrats(a, b, side));
+    const colCount = 3 + roles.length;
+    const all = (team.stratbook || []).filter((s) => s.map === mapCode && s.side === side);
+    const rows = all.filter(stratInFilter);
+    // Counted over the whole side, so the view filter never changes a number.
+    const numbers = stratNumbers(all, mapCode, side);
 
+    if (!all.length) {
+      // An editor gets the way in on the same line; the add row below is only
+      // there once the table has strategies.
+      const create = canEdit
+        ? ` <button type="button" class="sb-create-link" data-sb-add="${escapeHtml(mapCode)}|${side}">Create one</button>`
+        : '';
+      return `<tr class="sb-empty sb-${side.toLowerCase()}"><td colspan="${colCount}">No strategies yet.${create}</td></tr>`;
+    }
     if (!rows.length) {
-      return `<tr class="sb-empty sb-${side.toLowerCase()}"><td colspan="${colCount}">No strategies yet.</td></tr>`;
+      return `<tr class="sb-empty sb-${side.toLowerCase()}"><td colspan="${colCount}">None in this view. <button type="button" class="sb-create-link" data-sb-filter-clear>Show all</button></td></tr>`;
     }
 
     return rows
       .map((s) => {
+        const id = escapeHtml(s.id);
         const notes = Array.isArray(s.roleNotes) ? s.roleNotes : [];
-        const visibleTo = new Set(Array.isArray(s.visibleTo) ? s.visibleTo : []);
-        const menuOpen = openVisibleMenu === s.id;
-        const members = team.members || [];
-        // "All" is the default and lives in this column now, so it is what the
-        // button says when it is on: a row visible to everyone should not read
-        // as a list of five names.
-        const visibleLabel = s.visibleAll
-          ? 'All'
-          : visibleTo.size === 0
-            ? 'None'
-            : members
-                .filter((m) => visibleTo.has(m.id))
-                .map((m) => m.username)
-                .join(', ') || `${visibleTo.size} selected`;
-
-        const links = stratLinks(s);
-        const linksOpen = openLinksMenu === s.id;
-        // One control. Empty is an invitation to add; one link opens straight
-        // away; several need picking, which is what the menu is for.
-        const linksLabel = links.length === 0 ? 'Add' : links.length === 1 ? 'Open' : `${links.length}`;
-        const linksTitle =
-          links.length === 0
-            ? 'Add a link'
-            : links.length === 1
-              ? canEdit
-                ? 'Open · Shift+click to manage'
-                : 'Open'
-              : 'Pick a link to open';
+        const open = openRowMenu === s.id;
 
         const roleCells = roles
           .map((_, i) => {
             const note = notes[i] || '';
             if (!canEdit) {
-              const html = noteWithUtilityLinks(note).replace(/\n/g, '<br />') || '—';
-              return `<td class="sb-cell-role">${html}</td>`;
+              const html = noteWithUtilityLinks(note).replace(/\n/g, '<br />');
+              return `<td class="sb-cell-role"><div class="sb-role-text">${html || '<span class="sb-note-empty">-</span>'}</div></td>`;
             }
-            return `<td class="sb-cell-role"><div class="sb-role-wrap" data-sb-role-drag data-sb-id="${escapeHtml(
-              s.id
-            )}" data-sb-idx="${i}"><textarea class="sb-input sb-role-note" data-sb-field="roleNotes" data-sb-idx="${i}" data-sb-id="${escapeHtml(
-              s.id
-            )}" rows="1" maxlength="1600" placeholder="Role" draggable="false">${escapeHtml(note)}</textarea></div></td>`;
+            return `<td class="sb-cell-role"><div class="sb-role-wrap" data-sb-role-drag data-sb-id="${id}" data-sb-idx="${i}"><textarea class="sb-input sb-role-note" data-sb-field="roleNotes" data-sb-idx="${i}" data-sb-id="${id}" rows="1" maxlength="1600" placeholder="Role" draggable="false">${escapeHtml(
+              note
+            )}</textarea></div></td>`;
           })
           .join('');
 
-        const dis = canEdit ? '' : ' disabled';
-
         return `
-        <tr class="sb-row sb-${side.toLowerCase()}" data-sb-row="${escapeHtml(s.id)}">
-          <td class="sb-cell-name">${
+        <tr class="sb-row sb-${side.toLowerCase()}" data-sb-row="${id}">
+          <td class="sb-cell-name"><div class="sb-name-line"><span class="sb-num">${escapeHtml(
+            numbers.get(s.id) || ''
+          )}</span>${
             canEdit
-              ? `<input class="sb-input" type="text" data-sb-field="name" data-sb-id="${escapeHtml(
-                  s.id
-                )}" value="${escapeHtml(s.name || '')}" maxlength="120" placeholder="Name" />`
-              : escapeHtml(s.name || '')
-          }</td>
-          <td class="sb-cell-econ ${econClass(s.economy)}">${
-            canEdit
-              ? `<select class="sb-cell-select" data-sb-field="economy" data-sb-id="${escapeHtml(
-                  s.id
-                )}">${optionsHtml(STRAT_ECONOMY, s.economy || STRAT_ECONOMY[0])}</select>`
-              : escapeHtml(s.economy || '')
-          }</td>
-          <td class="sb-cell-cat ${catClass(s.category)}">${
-            canEdit
-              ? `<select class="sb-cell-select" data-sb-field="category" data-sb-id="${escapeHtml(
-                  s.id
-                )}">${optionsHtml(categories, s.category || categories[0])}</select>`
-              : escapeHtml(s.category || '')
-          }</td>
+              ? `<input class="sb-input" type="text" data-sb-field="name" data-sb-id="${id}" value="${escapeHtml(
+                  s.name || ''
+                )}" maxlength="120" placeholder="Name" />`
+              : `<div class="sb-text">${escapeHtml(s.name || '')}</div>`
+          }</div></td>
           <td class="sb-cell-desc">${
             canEdit
-              ? `<input class="sb-input" type="text" data-sb-field="description" data-sb-id="${escapeHtml(
-                  s.id
-                )}" value="${escapeHtml(s.description || '')}" maxlength="500" placeholder="Description" />`
-              : noteWithUtilityLinks(s.description || '')
+              ? `<input class="sb-input" type="text" data-sb-field="description" data-sb-id="${id}" value="${escapeHtml(
+                  s.description || ''
+                )}" maxlength="500" placeholder="Description" />`
+              : `<div class="sb-text">${noteWithUtilityLinks(s.description || '')}</div>`
           }</td>
-          <td class="sb-cell-links">
-            <div class="sb-links${linksOpen ? ' is-open' : ''}">
-              ${
-                links.length || canEdit
-                  ? `<button type="button" class="sb-link-btn${
-                      links.length ? '' : ' is-empty'
-                    }" data-sb-links-toggle="${escapeHtml(s.id)}" title="${escapeHtml(
-                      linksTitle
-                    )}">${escapeHtml(linksLabel)}</button>`
-                  : ''
-              }
-              ${
-                linksOpen
-                  ? `<div class="sb-links-menu" data-sb-links-menu="${escapeHtml(s.id)}">
-                      ${links
-                        .map(
-                          (l, li) => `<div class="sb-links-item">
-                            <button type="button" class="sb-links-open" data-sb-link-open="${li}" data-sb-id="${escapeHtml(
-                              s.id
-                            )}" title="${escapeHtml(l.url)}">${escapeHtml(
-                              l.label || linkHostLabel(l.url)
-                            )}</button>
-                            ${
-                              canEdit
-                                ? `<button type="button" class="sb-links-del" data-sb-link-del="${li}" data-sb-id="${escapeHtml(
-                                    s.id
-                                  )}" title="Remove link">×</button>`
-                                : ''
-                            }
-                          </div>`
-                        )
-                        .join('')}
-                      ${
-                        canEdit
-                          ? `<button type="button" class="sb-links-add" data-sb-link-add="${escapeHtml(
-                              s.id
-                            )}">Add link</button>`
-                          : ''
-                      }
-                    </div>`
-                  : ''
-              }
-            </div>
-          </td>
           ${roleCells}
-          <td class="sb-cell-visible">
-            <div class="sb-visible${menuOpen ? ' is-open' : ''}">
-              <button type="button" class="sb-visible-btn" data-sb-visible-toggle="${escapeHtml(
-                s.id
-              )}"${dis}>${escapeHtml(visibleLabel)}</button>
+          <td class="sb-cell-actions">
+            <div class="sb-actions">
+              <button type="button" class="sb-icon-btn${open ? ' is-open' : ''}" data-sb-row-settings="${id}" title="Strategy settings" aria-label="Strategy settings" aria-expanded="${open}">${dsIcon(
+                'settings',
+                { size: 16 }
+              )}</button>
               ${
-                menuOpen && canEdit
-                  ? `<div class="sb-visible-menu" data-sb-visible-menu="${escapeHtml(s.id)}">
-                      <label class="sb-visible-item sb-visible-all">
-                        <input type="checkbox" data-sb-field="visibleAll" data-sb-id="${escapeHtml(
-                          s.id
-                        )}"${s.visibleAll ? ' checked' : ''} />
-                        <span>All</span>
-                      </label>
-                      ${members
-                        .map(
-                          (m) => `<label class="sb-visible-item">
-                            <input type="checkbox" data-sb-visible-player="${escapeHtml(
-                              m.id
-                            )}" data-sb-id="${escapeHtml(s.id)}"${
-                              visibleTo.has(m.id) ? ' checked' : ''
-                            }${s.visibleAll ? ' disabled' : ''} />
-                            <span>${escapeHtml(m.username)}</span>
-                          </label>`
-                        )
-                        .join('')}
-                    </div>`
+                canEdit
+                  ? `<button type="button" class="sb-icon-btn sb-del-btn" data-sb-del="${id}" title="Delete strategy" aria-label="Delete strategy">${dsIcon(
+                      'delete',
+                      { size: 16 }
+                    )}</button>`
                   : ''
               }
             </div>
-          </td>
-          <td class="sb-cell-del">
-            ${
-              canEdit
-                ? `<button type="button" class="sb-del-btn" data-sb-del="${escapeHtml(
-                    s.id
-                  )}" title="Delete strategy" aria-label="Delete strategy">${deleteIcon}</button>`
-                : ''
-            }
+            ${open ? stratRowMenuHtml(s, side, canEdit) : ''}
           </td>
         </tr>`;
       })
@@ -2312,7 +2411,8 @@ export function initTeamView({ auth, escapeHtml }) {
   function stratSection(mapCode, side) {
     const canEdit = Boolean(team?.isAdmin);
     const roles = positionsFor(side, mapCode);
-    const colCount = 7 + roles.length;
+    const colCount = 3 + roles.length;
+    // Only the roles are named: each name centred over its column of notes.
     const roleHeads = roles
       .map(
         (pos) =>
@@ -2321,39 +2421,30 @@ export function initTeamView({ auth, escapeHtml }) {
           )}</span></th>`
       )
       .join('');
-    const addRow = canEdit
+    const hasRows = (team?.stratbook || []).some((s) => s.map === mapCode && s.side === side);
+    const addRow = canEdit && hasRows
       ? `<tr class="sb-add-row sb-${side.toLowerCase()}"><td colspan="${colCount}"><button type="button" class="sb-add" data-sb-add="${escapeHtml(
           mapCode
-        )}|${side}" title="Add ${side} strategy">Add strategy</button></td></tr>`
+        )}|${side}" title="Add ${side} strategy">${dsIcon('add', { size: 16 })}<span>New strategy</span></button></td></tr>`
       : '';
-    // Widths come from the column classes, not from an even split: the fixed
-    // columns are sized to the longest thing they can hold and the role columns
-    // take everything left over, equally. See `.sb-col-*` in replays.css.
+    // Name, description and the buttons are sized to what they hold; the role
+    // columns share the rest equally. See `.sb-col-*` in replays.css.
     const cols = [
       '<col class="sb-col-name" />',
-      '<col class="sb-col-econ" />',
-      '<col class="sb-col-cat" />',
       '<col class="sb-col-desc" />',
-      '<col class="sb-col-links" />',
       ...roles.map(() => '<col class="sb-col-role" />'),
-      '<col class="sb-col-players" />',
-      '<col class="sb-col-del" />'
+      '<col class="sb-col-actions" />'
     ].join('');
     return `
       <div class="sb-section sb-${side.toLowerCase()}">
         <div class="sb-table-scroll">
-          <table class="sb-table" style="--sb-cols: ${colCount}">
+          <table class="sb-table${canEdit ? ' is-editable' : ''}" style="--sb-cols: ${colCount}">
             <colgroup>${cols}</colgroup>
             <thead>
-              <tr>
-                <th>Name</th>
-                <th>Economy</th>
-                <th>Category</th>
-                <th>Desc</th>
-                <th>Links</th>
+              <tr class="sb-head">
+                <th class="sb-side-th" colspan="2"><div class="sb-side-head"><img src="/icons/icon_${side.toLowerCase()}.png" alt="" width="16" height="16" draggable="false" /><span>${side} side</span></div></th>
                 ${roleHeads}
-                <th>Players</th>
-                <th></th>
+                <th aria-label="Settings"></th>
               </tr>
             </thead>
             <tbody>
@@ -2418,23 +2509,54 @@ export function initTeamView({ auth, escapeHtml }) {
     return i >= 0 ? i : SB_ZOOM_STEPS.indexOf(100);
   }
 
+  function stratbookActiveMap() {
+    return POSITION_MAPS.some((m) => m.code === stratbookMap) ? stratbookMap : POSITION_MAPS[0]?.code || '';
+  }
+
+  /** Map tabs for the top bar, right of the page title. */
+  function stratbookTabsHtml() {
+    const active = stratbookActiveMap();
+    const counts = new Map();
+    for (const st of team?.stratbook || []) counts.set(st.map, (counts.get(st.map) || 0) + 1);
+    const tabs = POSITION_MAPS.map((m) => {
+      const logo = mapIcon(m.code);
+      const n = counts.get(m.code) || 0;
+      return `<button type="button" class="sb-map-tab${m.code === active ? ' active' : ''}" data-sb-tab="${escapeHtml(
+        m.code
+      )}" aria-pressed="${m.code === active ? 'true' : 'false'}">${
+        logo ? `<img class="tm-map-logo" src="${escapeHtml(logo)}" alt="" width="20" height="20" loading="lazy" draggable="false" />` : ''
+      }<span>${escapeHtml(m.name)}</span>${n ? `<span class="sb-map-tab-count">${n}</span>` : ''}</button>`;
+    }).join('');
+    return `<nav class="sb-map-tabs" aria-label="Map">${tabs}</nav>`;
+  }
+
+  /**
+   * #page-head-actions is shared by every page (see performanceView): write
+   * only while the Stratbook is the page on screen.
+   */
+  function mountStratbookTabs() {
+    const slot = document.getElementById('page-head-actions');
+    if (!slot || page !== 'team-stratbook' || !shellEl.closest('.view.active')) return;
+    slot.innerHTML = stratbookTabsHtml();
+  }
+
   function stratbookHtml() {
-    const maps = POSITION_MAPS.map(
-      (m) => `
+    const active = stratbookActiveMap();
+    const maps = POSITION_MAPS.filter((m) => m.code === active)
+      .map(
+        (m) => `
       <section class="tm-card sb-map" data-sb-map="${escapeHtml(m.code)}">
-        <h3 class="sb-map-title">${escapeHtml(m.name.toUpperCase())}
-          <button type="button" class="btn btn-sm sb-copy" data-sb-copy="${escapeHtml(m.code)}" title="Copy this map's strategies as spreadsheet rows">Copy</button>
-        </h3>
         ${stratSection(m.code, 'T')}
         ${stratSection(m.code, 'CT')}
       </section>`
-    ).join('');
+      )
+      .join('');
 
     const colorVars = stratColorVarsStyle();
     return `
       ${headerHtml(
         '',
-        `<button type="button" class="btn btn-sm" data-sb-copy="all" title="Copy every strategy as spreadsheet rows">Copy all</button>${stratSettingsPanelHtml({ showZoom: true, showView: true })}`
+        `${stratFilterHtml()}<button type="button" class="btn btn-sm sb-copy" data-sb-copy="${escapeHtml(active)}" title="Copy this map's strategies as spreadsheet rows">Copy map</button><button type="button" class="btn btn-sm" data-sb-copy="all" title="Copy every strategy as spreadsheet rows">Copy all</button>${stratSettingsPanelHtml({ showZoom: true, showView: true })}`
       )}
       ${
         team?.isAdmin
@@ -2452,29 +2574,28 @@ export function initTeamView({ auth, escapeHtml }) {
     teams = teams.map((x) => (x.id === team.id ? team : x));
   }
 
+  /** A Stratbook field's height on one line (`.sb-input`, `.sb-role-note`). */
+  const SB_FIELD_H = 32;
+
   function expandStratRow(row) {
     if (!row) return;
     const tas = [...row.querySelectorAll('textarea.sb-role-note')];
     tas.forEach((ta) => {
       ta.style.height = 'auto';
     });
-    let maxH = 28;
+    let maxH = SB_FIELD_H;
     for (const ta of tas) maxH = Math.max(maxH, ta.scrollHeight);
     tas.forEach((ta) => {
       ta.style.height = `${maxH}px`;
     });
-    const desc = row.querySelector('input[data-sb-field="description"]');
-    if (desc) desc.style.height = `${maxH}px`;
   }
 
   function collapseStratRow(row) {
     if (!row || stratbookView === 'full') return;
     row.querySelectorAll('textarea.sb-role-note').forEach((ta) => {
       if (ta === document.activeElement) return;
-      ta.style.height = '28px';
+      ta.style.height = `${SB_FIELD_H}px`;
     });
-    const desc = row.querySelector('input[data-sb-field="description"]');
-    if (desc && desc !== document.activeElement) desc.style.height = '';
   }
 
   function applyStratbookViewHeights() {
@@ -2491,8 +2612,39 @@ export function initTeamView({ auth, escapeHtml }) {
 
   /** Portaled to body so `.sb-section` zoom / table overflow cannot clip them. */
   function clearSbFloatingMenus() {
-    document.querySelectorAll('body > .sb-visible-menu, body > .sb-links-menu').forEach((el) => {
+    document.querySelectorAll('body > .sb-row-menu').forEach((el) => {
       el.remove();
+    });
+  }
+
+  /**
+   * Pin an open Stratbook dropdown's rows under its pill. The pills sit at the
+   * right of their popover, so the rows hang from the pill's right edge, and
+   * they go above it when there is no room below. Always inside the window.
+   */
+  function placeSbDropdown(d) {
+    const panel = d?.querySelector('.sb-dd-menu');
+    const summary = d?.querySelector('summary');
+    if (!panel || !summary) return;
+    const r = summary.getBoundingClientRect();
+    panel.style.minWidth = `${Math.round(Math.max(r.width, 160))}px`;
+    const w = panel.offsetWidth;
+    const h = panel.offsetHeight;
+    let top = r.bottom + 4;
+    if (top + h > window.innerHeight - 8 && r.top - h - 4 >= 8) top = r.top - h - 4;
+    const left = Math.max(8, Math.min(r.right - w, window.innerWidth - 8 - w));
+    panel.style.top = `${Math.round(top)}px`;
+    panel.style.left = `${Math.round(left)}px`;
+  }
+
+  /** Close the row settings popover without drawing the page again (focus stays where it went). */
+  function closeSbRowMenu() {
+    openRowMenu = '';
+    openSbDropdown = '';
+    clearSbFloatingMenus();
+    shellEl.querySelectorAll('[data-sb-row-settings].is-open').forEach((b) => {
+      b.classList.remove('is-open');
+      b.setAttribute('aria-expanded', 'false');
     });
   }
 
@@ -2508,8 +2660,9 @@ export function initTeamView({ auth, escapeHtml }) {
       const r = btn.getBoundingClientRect();
       const mw = menu.offsetWidth || 160;
       const mh = menu.offsetHeight || 0;
-      let top = r.bottom + 4;
-      let left = r.left;
+      let top = r.bottom + 6;
+      // Under the button, its right edge on the button's: the gear is the row's last control.
+      let left = r.right - mw;
       if (top + mh > window.innerHeight - 8) top = Math.max(8, r.top - mh - 4);
       if (left + mw > window.innerWidth - 8) left = Math.max(8, window.innerWidth - mw - 8);
       if (left < 8) left = 8;
@@ -2517,15 +2670,29 @@ export function initTeamView({ auth, escapeHtml }) {
       menu.style.left = `${left}px`;
       menu.style.visibility = '';
     };
-    place('data-sb-visible-menu', 'data-sb-visible-toggle', openVisibleMenu);
-    place('data-sb-links-menu', 'data-sb-links-toggle', openLinksMenu);
+    place('data-sb-row-menu', 'data-sb-row-settings', openRowMenu);
+    const dd = document.querySelector('body > .sb-row-menu details.sb-dd[open]');
+    if (dd) placeSbDropdown(dd);
   }
+
+  document.addEventListener('click', (e) => {
+    const tab = e.target.closest?.('#page-head-actions [data-sb-tab]');
+    if (!tab || page !== 'team-stratbook') return;
+    stratbookMap = tab.dataset.sbTab || '';
+    try {
+      localStorage.setItem(SB_MAP_KEY, stratbookMap);
+    } catch {
+      /* ignore */
+    }
+    renderStratbook();
+  });
 
   function renderStratbook() {
     const top = shellEl.scrollTop;
     const left = shellEl.scrollLeft;
     clearSbFloatingMenus();
     shellEl.innerHTML = stratbookHtml();
+    mountStratbookTabs();
     applyStratbookViewHeights();
     shellEl.scrollTop = top;
     shellEl.scrollLeft = left;
@@ -2534,15 +2701,28 @@ export function initTeamView({ auth, escapeHtml }) {
   }
 
   /** Patch one strategy without a full re-render (keeps focus). */
+  /**
+   * Stratbook writes go one at a time. The server rewrites the whole team on
+   * every write, so two at once can lose one: a name saved as the field loses
+   * focus, then the row dragged straight after, for one.
+   */
+  let stratWrites = Promise.resolve();
+  function queueStratWrite(fn) {
+    const next = stratWrites.then(fn, fn);
+    stratWrites = next.catch(() => {});
+    return next;
+  }
+
   async function patchStrategy(id, patch) {
-    const existing = (team.stratbook || []).find((s) => s.id === id);
-    if (!existing) return null;
-    const res = await run(
-      () => saveTeamStrategy(team.id, { ...existing, ...patch, id }),
-      ''
-    );
-    if (res?.team) applyTeam(res.team);
-    return res;
+    if (!(team.stratbook || []).some((s) => s.id === id)) return null;
+    return queueStratWrite(async () => {
+      // Read when its turn comes, so a save queued behind another keeps that one's change.
+      const existing = (team.stratbook || []).find((s) => s.id === id);
+      if (!existing) return null;
+      const res = await run(() => saveTeamStrategy(team.id, { ...existing, ...patch, id }), '');
+      if (res?.team) applyTeam(res.team);
+      return res;
+    });
   }
 
   function roleNotesCopy(s, minLen) {
@@ -2748,9 +2928,7 @@ export function initTeamView({ auth, escapeHtml }) {
     return `
       <div class="sb-settings${stratbookSettingsOpen ? ' is-open' : ''}" data-sb-settings>
         <button type="button" class="sb-settings-btn" data-sb-settings-toggle title="Stratbook settings" aria-label="Stratbook settings">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-            <path fill="currentColor" d="M19.14 12.94c.04-.31.06-.63.06-.94s-.02-.63-.06-.94l2.03-1.58a.5.5 0 0 0 .12-.64l-1.92-3.32a.5.5 0 0 0-.6-.22l-2.39.96a7.07 7.07 0 0 0-1.63-.94l-.36-2.54a.5.5 0 0 0-.5-.42h-3.84a.5.5 0 0 0-.5.42l-.36 2.54c-.59.24-1.13.55-1.63.94l-2.39-.96a.5.5 0 0 0-.6.22L2.77 8.84a.5.5 0 0 0 .12.64l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94L2.89 14.5a.5.5 0 0 0-.12.64l1.92 3.32c.14.24.42.34.66.22l2.39-.96c.5.39 1.04.7 1.63.94l.36 2.54c.05.24.26.42.5.42h3.84c.24 0 .45-.18.5-.42l.36-2.54c.59-.24 1.13-.55 1.63-.94l2.39.96c.24.12.52.02.66-.22l1.92-3.32a.5.5 0 0 0-.12-.64l-2.03-1.58ZM12 15.5A3.5 3.5 0 1 1 12 8.5a3.5 3.5 0 0 1 0 7Z"/>
-          </svg>
+          ${dsIcon('settings', { size: 18 })}
         </button>
         <div class="sb-settings-panel" data-sb-settings-panel>
           ${rowBlock}
@@ -2775,8 +2953,7 @@ export function initTeamView({ auth, escapeHtml }) {
     const rows = (team.stratbook || [])
       .filter(
         (s) => s.map === mapCode && s.side === side && stratVisibleToPlayer(s, playerId)
-      )
-      .sort((a, b) => compareStrats(a, b, side));
+      );
 
     return rows
       .map((s) => {
@@ -3023,7 +3200,7 @@ export function initTeamView({ auth, escapeHtml }) {
         return;
       }
       destroyCommsMount();
-      shellEl.innerHTML = `${headerHtml('Communication')}<div id="tm-comms-host"></div>`;
+      shellEl.innerHTML = `${headerHtml('')}<div id="tm-comms-host"></div>`;
       commsMount = mountTeamComms({
         host: shellEl.querySelector('#tm-comms-host'),
         team,
@@ -3071,7 +3248,7 @@ export function initTeamView({ auth, escapeHtml }) {
   // Keep focus from scrolling the shell when opening stratbook popovers.
   shellEl.addEventListener('mousedown', (e) => {
     if (page !== 'team-stratbook') return;
-    if (e.target.closest?.('[data-sb-visible-toggle], [data-sb-links-toggle]')) {
+    if (e.target.closest?.('[data-sb-row-settings]')) {
       e.preventDefault();
     }
   });
@@ -3080,14 +3257,14 @@ export function initTeamView({ auth, escapeHtml }) {
     'scroll',
     () => {
       if (page !== 'team-stratbook') return;
-      if (openVisibleMenu || openLinksMenu) placeSbFloatingMenus();
+      if (openRowMenu) placeSbFloatingMenus();
     },
     { passive: true }
   );
 
   window.addEventListener('resize', () => {
     if (page !== 'team-stratbook') return;
-    if (openVisibleMenu || openLinksMenu) placeSbFloatingMenus();
+    if (openRowMenu) placeSbFloatingMenus();
   });
 
   shellEl.addEventListener('click', async (e) => {
@@ -3360,6 +3537,36 @@ export function initTeamView({ auth, escapeHtml }) {
       shellEl.querySelector('[data-sb-settings]')?.classList.remove('is-open');
     }
 
+    // ---- stratbook view filter ---------------------------------------------
+    if (t.closest('[data-sb-filter-toggle]')) {
+      stratbookFilterOpen = !stratbookFilterOpen;
+      const wrap = shellEl.querySelector('[data-sb-filter]');
+      wrap?.classList.toggle('is-open', stratbookFilterOpen);
+      wrap?.querySelector('[data-sb-filter-toggle]')?.setAttribute('aria-expanded', String(stratbookFilterOpen));
+      return;
+    }
+    const filterEcon = t.closest('[data-sb-filter-econ]');
+    const filterCat = t.closest('[data-sb-filter-cat]');
+    if (filterEcon || filterCat || t.closest('[data-sb-filter-clear]')) {
+      // One of each at most: the picked one again clears it.
+      if (filterEcon) {
+        stratbookFilter = { ...stratbookFilter, economy: filterEcon.dataset.sbFilterEcon || '' };
+      } else if (filterCat) {
+        stratbookFilter = { ...stratbookFilter, category: filterCat.dataset.sbFilterCat || '' };
+      } else {
+        stratbookFilter = { economy: '', category: '' };
+      }
+      saveStratFilter();
+      closeSbRowMenu();
+      openSbDropdown = '';
+      render();
+      return;
+    }
+    if (stratbookFilterOpen && !t.closest('[data-sb-filter]')) {
+      stratbookFilterOpen = false;
+      shellEl.querySelector('[data-sb-filter]')?.classList.remove('is-open');
+    }
+
     // ---- documents --------------------------------------------------------
     if (t.closest('[data-new-doc]')) {
       void createDocument();
@@ -3393,13 +3600,14 @@ export function initTeamView({ auth, escapeHtml }) {
       const [mapCode, side] = (addStrat.dataset.sbAdd || '').split('|');
       if (!mapCode || !side) return;
       const cats = side === 'CT' ? STRAT_CATEGORY_CT : STRAT_CATEGORY_T;
+      // Made inside the view the filter shows, so it does not vanish on creation.
       const res = await run(
         () =>
           saveTeamStrategy(team.id, {
             map: mapCode,
             side,
-            economy: STRAT_ECONOMY[0],
-            category: cats[0],
+            economy: stratbookFilter.economy || STRAT_ECONOMY[0],
+            category: cats.includes(stratbookFilter.category) ? stratbookFilter.category : cats[0],
             name: '',
             description: '',
             visibleAll: false,
@@ -3422,62 +3630,38 @@ export function initTeamView({ auth, escapeHtml }) {
       const res = await run(() => deleteTeamStrategy(team.id, id), 'Strategy deleted.');
       if (res?.team) {
         applyTeam(res.team);
-        if (openVisibleMenu === id) openVisibleMenu = '';
+        if (openRowMenu === id) openRowMenu = '';
         render();
       }
       return;
     }
 
-    const linksToggle = t.closest('[data-sb-links-toggle]');
-    if (linksToggle) {
-      const id = linksToggle.dataset.sbLinksToggle;
-      const existing = (team.stratbook || []).find((s) => s.id === id);
-      if (!existing) return;
-      const list = stratLinks(existing);
-      // Nothing to open yet: go straight to adding rather than showing an
-      // empty menu.
-      if (!list.length) {
-        if (!team.isAdmin) return;
-        await addStratLink(id, list);
+    const rowSettings = t.closest('[data-sb-row-settings]');
+    if (rowSettings) {
+      const id = rowSettings.dataset.sbRowSettings;
+      if (openRowMenu === id) {
+        closeSbRowMenu();
         return;
       }
-      // Exactly one, and no intent to manage it: open it. That is the case
-      // this column is used for almost every time.
-      if (list.length === 1 && !(e.shiftKey && team.isAdmin)) {
-        window.open(list[0].url, '_blank', 'noopener');
-        return;
-      }
-      openLinksMenu = openLinksMenu === id ? '' : id;
-      openVisibleMenu = '';
-      render();
-      return;
-    }
-
-    const visToggle = t.closest('[data-sb-visible-toggle]');
-    if (visToggle) {
-      if (!team.isAdmin) return;
-      const id = visToggle.dataset.sbVisibleToggle;
-      openVisibleMenu = openVisibleMenu === id ? '' : id;
-      openLinksMenu = '';
+      openRowMenu = id;
+      openSbDropdown = '';
       render();
       return;
     }
   });
 
-  // Portaled stratbook menus live on document.body (escape zoom/overflow clip).
+  // The row settings popover lives on document.body (escapes zoom/overflow clip).
   document.addEventListener('click', async (e) => {
     if (page !== 'team-stratbook' || !team) return;
     const t = e.target;
     if (!(t instanceof Element)) return;
+    const find = (id) => (team.stratbook || []).find((s) => s.id === id);
 
     const linkOpen = t.closest('[data-sb-link-open]');
     if (linkOpen) {
-      const id = linkOpen.dataset.sbId;
-      const existing = (team.stratbook || []).find((s) => s.id === id);
-      const link = stratLinks(existing)[Number(linkOpen.dataset.sbLinkOpen)];
+      const link = stratLinks(find(linkOpen.dataset.sbId))[Number(linkOpen.dataset.sbLinkOpen)];
       if (link) window.open(link.url, '_blank', 'noopener');
-      openLinksMenu = '';
-      render();
+      closeSbRowMenu();
       return;
     }
 
@@ -3485,7 +3669,7 @@ export function initTeamView({ auth, escapeHtml }) {
     if (linkDel) {
       if (!team.isAdmin) return;
       const id = linkDel.dataset.sbId;
-      const existing = (team.stratbook || []).find((s) => s.id === id);
+      const existing = find(id);
       if (!existing) return;
       const list = stratLinks(existing).slice();
       list.splice(Number(linkDel.dataset.sbLinkDel), 1);
@@ -3498,49 +3682,93 @@ export function initTeamView({ auth, escapeHtml }) {
     if (linkAdd) {
       if (!team.isAdmin) return;
       const id = linkAdd.dataset.sbLinkAdd;
-      const existing = (team.stratbook || []).find((s) => s.id === id);
+      const existing = find(id);
       if (!existing) return;
       await addStratLink(id, stratLinks(existing));
       return;
     }
 
-    if (
-      (openLinksMenu || openVisibleMenu) &&
-      !t.closest(
-        '[data-sb-links-menu], [data-sb-links-toggle], [data-sb-visible-menu], [data-sb-visible-toggle]'
-      )
-    ) {
-      openLinksMenu = '';
-      openVisibleMenu = '';
-      render();
-    }
-  });
-
-  document.addEventListener('change', async (e) => {
-    if (page !== 'team-stratbook' || !team) return;
-    const t = e.target;
-    if (!(t instanceof Element) || !t.closest('.sb-visible-menu')) return;
-
-    const sbField = t.closest('[data-sb-field]');
-    if (sbField?.dataset.sbField === 'visibleAll') {
-      const id = sbField.dataset.sbId;
-      if (!id) return;
-      await patchStrategy(id, { visibleAll: sbField.checked });
+    // Economy and category: the table is sorted by them, so it is drawn again.
+    const setField = t.closest('[data-sb-set]');
+    if (setField) {
+      if (!team.isAdmin) return;
+      const id = setField.dataset.sbId;
+      const field = setField.dataset.sbSet;
+      const value = setField.dataset.sbValue || '';
+      const existing = find(id);
+      openSbDropdown = '';
+      if (!existing || (field !== 'economy' && field !== 'category') || existing[field] === value) {
+        setField.closest('details')?.removeAttribute('open');
+        return;
+      }
+      await patchStrategy(id, { [field]: value });
       render();
       return;
     }
 
-    const visPlayer = t.closest('[data-sb-visible-player]');
-    if (visPlayer) {
-      const id = visPlayer.dataset.sbId;
-      const playerId = visPlayer.dataset.sbVisiblePlayer;
-      const existing = (team.stratbook || []).find((s) => s.id === id);
+    const visAll = t.closest('[data-sb-vis-all]');
+    if (visAll) {
+      if (!team.isAdmin) return;
+      const id = visAll.dataset.sbId;
+      const existing = find(id);
       if (!existing) return;
+      // Several picks: the menu stays open through the redraw.
+      openSbDropdown = 'players';
+      await patchStrategy(id, { visibleAll: !existing.visibleAll });
+      render();
+      return;
+    }
+
+    const visPlayer = t.closest('[data-sb-vis-player]');
+    if (visPlayer) {
+      if (!team.isAdmin) return;
+      const id = visPlayer.dataset.sbId;
+      const playerId = visPlayer.dataset.sbVisPlayer;
+      const existing = find(id);
+      if (!existing) return;
+      openSbDropdown = 'players';
+      // Picked while All is on: that player alone instead of everyone.
+      if (existing.visibleAll) {
+        await patchStrategy(id, { visibleAll: false, visibleTo: [playerId] });
+        render();
+        return;
+      }
       const set = new Set(existing.visibleTo || []);
-      if (visPlayer.checked) set.add(playerId);
-      else set.delete(playerId);
+      if (set.has(playerId)) set.delete(playerId);
+      else set.add(playerId);
       await patchStrategy(id, { visibleTo: [...set] });
       render();
+      return;
+    }
+
+    if (openRowMenu && !t.closest('[data-sb-row-menu], [data-sb-row-settings]')) closeSbRowMenu();
+  });
+
+  // The Stratbook's dropdowns (sbDropdownHtml): one open at a time, its rows
+  // pinned under its pill, closed by a press anywhere else.
+  document.addEventListener(
+    'toggle',
+    (e) => {
+      const d = e.target;
+      if (!(d instanceof HTMLDetailsElement) || !d.classList.contains('sb-dd')) return;
+      if (d.open) {
+        openSbDropdown = d.dataset.sbDd || '';
+        for (const other of document.querySelectorAll('details.sb-dd[open]')) {
+          if (other !== d) other.removeAttribute('open');
+        }
+        placeSbDropdown(d);
+      } else if (openSbDropdown === d.dataset.sbDd && d.isConnected) {
+        openSbDropdown = '';
+      }
+    },
+    true
+  );
+  document.addEventListener('pointerdown', (e) => {
+    for (const d of document.querySelectorAll('details.sb-dd[open]')) {
+      if (!d.contains(e.target)) {
+        d.removeAttribute('open');
+        if (openSbDropdown === d.dataset.sbDd) openSbDropdown = '';
+      }
     }
   });
 
@@ -3555,7 +3783,7 @@ export function initTeamView({ auth, escapeHtml }) {
 
     // Both listeners, like zoom: a range fires `input` while it is dragged and
     // `change` when it is released or moved by keyboard.
-    const rowH = t.closest?.('[data-sb-row]');
+    const rowH = t.closest?.('input[data-sb-row]');
     if (rowH) {
       applyStratRowHeight(rowH);
       return;
@@ -3583,7 +3811,7 @@ export function initTeamView({ auth, escapeHtml }) {
     if (picker) {
       team = teams.find((x) => x.id === picker.value) || team;
       openDocId = '';
-      openVisibleMenu = '';
+      openRowMenu = '';
       strategiesPlayerId = '';
       utilityIndex = [];
       utilityIndexTeamId = '';
@@ -3637,21 +3865,6 @@ export function initTeamView({ auth, escapeHtml }) {
       return;
     }
 
-    // ---- stratbook fields -------------------------------------------------
-    const sbField = t.closest('[data-sb-field]');
-    if (sbField) {
-      const id = sbField.dataset.sbId;
-      const field = sbField.dataset.sbField;
-      if (!id || !field) return;
-      if (field === 'economy' || field === 'category') {
-        await patchStrategy(id, { [field]: sbField.value });
-        // Re-sort the map/side table after buy type or call type changes.
-        render();
-        shellEl
-          .querySelector(`[data-sb-field="${field}"][data-sb-id="${CSS.escape(id)}"]`)
-          ?.focus({ preventScroll: true });
-      }
-    }
   });
 
   shellEl.addEventListener('focusout', async (e) => {
@@ -3728,7 +3941,7 @@ export function initTeamView({ auth, escapeHtml }) {
       applyStratZoom(zoom);
       return;
     }
-    const rowH = e.target.closest?.('[data-sb-row]');
+    const rowH = e.target.closest?.('input[data-sb-row]');
     if (rowH) {
       applyStratRowHeight(rowH);
       return;
@@ -3741,7 +3954,7 @@ export function initTeamView({ auth, escapeHtml }) {
   });
 
   shellEl.addEventListener('mouseover', (e) => {
-    if (stratbookView === 'full') return;
+    if (stratbookView === 'full' || rowDrag?.active) return;
     const row = e.target.closest?.('tr.sb-row');
     if (!row || !shellEl.contains(row)) return;
     const from = e.relatedTarget;
@@ -3750,7 +3963,7 @@ export function initTeamView({ auth, escapeHtml }) {
   });
 
   shellEl.addEventListener('mouseout', (e) => {
-    if (stratbookView === 'full') return;
+    if (stratbookView === 'full' || rowDrag?.active) return;
     const row = e.target.closest?.('tr.sb-row');
     if (!row || !shellEl.contains(row)) return;
     const to = e.relatedTarget;
@@ -3832,6 +4045,107 @@ export function initTeamView({ auth, escapeHtml }) {
     window.addEventListener('pointermove', onRolePointerMove, { passive: false });
     window.addEventListener('pointerup', onRolePointerUp);
     window.addEventListener('pointercancel', onRolePointerCancel);
+  });
+
+  // Strategy rows: drag a row by its number, name, description or the band
+  // around them to move it up or down its side. Notes keep their own drag
+  // (above), and a sideways drag inside the name or description still
+  // selects text. The row moves through the table under the pointer; the
+  // drop is stored as "before the next row" (or after the one above it, for
+  // the last), so a filtered view places it among the rows it shows.
+  const ROW_DRAG_PX = 6;
+  /** @type {{ row: HTMLTableRowElement, id: string, x: number, y: number, next: Element | null, fromField: boolean, active: boolean } | null} */
+  let rowDrag = null;
+
+  function stopRowDrag() {
+    window.removeEventListener('pointermove', onRowDragMove);
+    window.removeEventListener('pointerup', onRowDragEnd);
+    window.removeEventListener('pointercancel', stopRowDrag);
+    rowDrag?.row.classList.remove('is-row-dragging');
+    document.documentElement.classList.remove('sb-row-dragging');
+    const d = rowDrag;
+    rowDrag = null;
+    return d;
+  }
+
+  function onRowDragMove(e) {
+    const d = rowDrag;
+    if (!d) return;
+    if (!d.active) {
+      const dx = e.clientX - d.x;
+      const dy = e.clientY - d.y;
+      if (dx * dx + dy * dy < ROW_DRAG_PX * ROW_DRAG_PX) return;
+      if (d.fromField && Math.abs(dx) >= Math.abs(dy)) {
+        stopRowDrag();
+        return;
+      }
+      d.active = true;
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+      window.getSelection()?.removeAllRanges?.();
+      d.row.classList.add('is-row-dragging');
+      document.documentElement.classList.add('sb-row-dragging');
+    }
+    e.preventDefault();
+    if (!d.row.isConnected) return;
+    // Before the first other row whose middle is below the pointer, else last.
+    const others = [...d.row.parentElement.querySelectorAll(':scope > tr.sb-row')].filter(
+      (r) => r !== d.row
+    );
+    const below = others.find((r) => {
+      const b = r.getBoundingClientRect();
+      return e.clientY < b.top + b.height / 2;
+    });
+    if (below) {
+      if (d.row.nextElementSibling !== below) below.before(d.row);
+    } else if (others.length) {
+      const last = others[others.length - 1];
+      if (last.nextElementSibling !== d.row) last.after(d.row);
+    }
+  }
+
+  async function onRowDragEnd() {
+    const d = stopRowDrag();
+    if (!d?.active || !d.row.isConnected || !team) return;
+    if (d.row.nextElementSibling === d.next) return;
+    const isRow = (el) => (el?.matches?.('tr.sb-row') ? el : null);
+    const before = isRow(d.row.nextElementSibling)?.dataset.sbRow || '';
+    const after = before ? '' : isRow(d.row.previousElementSibling)?.dataset.sbRow || '';
+    const moved = moveStrategyInList(team.stratbook || [], d.id, { before, after });
+    if (!moved) {
+      render();
+      return;
+    }
+    // Shown at once (numbers too); the server's copy replaces it when it answers.
+    const prev = team.stratbook;
+    team.stratbook = moved;
+    render();
+    const res = await queueStratWrite(() =>
+      run(() => moveTeamStrategy(team.id, d.id, { before, after }))
+    );
+    if (res?.team) applyTeam(res.team);
+    else team.stratbook = prev;
+    render();
+  }
+
+  shellEl.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || !team?.isAdmin || rowDrag) return;
+    const t = e.target;
+    if (!(t instanceof Element)) return;
+    const row = t.closest('tr.sb-row');
+    if (!row || !row.dataset.sbRow || !shellEl.contains(row)) return;
+    if (t.closest('[data-sb-role-drag], .sb-cell-actions, button, a, select')) return;
+    rowDrag = {
+      row,
+      id: row.dataset.sbRow,
+      x: e.clientX,
+      y: e.clientY,
+      next: row.nextElementSibling,
+      fromField: Boolean(t.closest('input, textarea')),
+      active: false
+    };
+    window.addEventListener('pointermove', onRowDragMove, { passive: false });
+    window.addEventListener('pointerup', onRowDragEnd);
+    window.addEventListener('pointercancel', stopRowDrag);
   });
 
   shellEl.addEventListener('dragstart', (e) => {
@@ -3931,8 +4245,10 @@ export function initTeamView({ auth, escapeHtml }) {
       }
       const next = PAGES.includes(params.page) ? params.page : 'team-overview';
       if (next !== page) {
-        openVisibleMenu = '';
+        openRowMenu = '';
+        clearSbFloatingMenus();
         stratbookSettingsOpen = false;
+        stratbookFilterOpen = false;
         if (page === 'team-docs' && next !== 'team-docs' && editor) {
           void editor.flush();
           editor.destroy();

@@ -87,6 +87,8 @@ export class Hud {
     this.bootTips = decorateBoot(this.el.boot, map.slug);
     /** True once the map has been revealed; the boot screen never comes back. */
     this.booted = false;
+    /** Keep the boot screen up once the download is done; the owner lifts it. */
+    this.holdBoot = false;
     this.tooltips = false;
     this.locked = false;
     this.panelOpen = false;
@@ -290,7 +292,9 @@ export class Hud {
     const texDone = !p.texTotal || p.texLoaded >= p.texTotal;
     if (geoDone && texDone) {
       this.el.load.classList.add('is-done');
-      this.finishBoot();
+      // The explorer holds the screen while it builds the map's shaders
+      // behind it (setBootStage, then finishBoot).
+      if (!this.holdBoot) this.finishBoot();
       return;
     }
     const frac = total ? loaded / total : p.groupsTotal ? p.groupsLoaded / p.groupsTotal : 0;
@@ -319,6 +323,13 @@ export class Hud {
    * texture is in. Also called on a load error, so the message is not stranded
    * behind an opaque panel.
    */
+  /** The boot bar for a stage after the download (the shaders). */
+  setBootStage(pct, label) {
+    if (this.booted) return;
+    this.bootBar.style.width = `${pct}%`;
+    this.bootText.textContent = `${pct}% · ${label}`;
+  }
+
   finishBoot() {
     if (this.booted) return;
     this.booted = true;

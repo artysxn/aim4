@@ -54,16 +54,17 @@ import { buildCalendar } from '../lib/activityCalendar.js';
 import { fetchActivity } from '../lib/activityFeed.js';
 import { activityPairHtml, attachActivityTips } from './activityCalendarView.js';
 import { SCENARIO_ICONS } from '../aim4/icons.js';
+import { icon as dsIcon } from '../ui/icons.js';
 
 /* Row action glyphs. Inline so they inherit currentColor. */
-const I_ADD = '<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z"/></svg>';
-const I_UP = '<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M12 8.6 18 14.6 16.6 16 12 11.4 7.4 16 6 14.6z"/></svg>';
-const I_DOWN = '<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M12 15.4 6 9.4 7.4 8 12 12.6 16.6 8 18 9.4z"/></svg>';
-const I_CLOSE = '<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="m6.4 5 5.6 5.6L17.6 5 19 6.4 13.4 12l5.6 5.6-1.4 1.4-5.6-5.6L6.4 19 5 17.6 10.6 12 5 6.4z"/></svg>';
-const I_COPY = '<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M8 4h11a1 1 0 0 1 1 1v11h-2V6H8zM5 8h10a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1m1 2v8h8v-8z"/></svg>';
-const I_CHECK = '<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="m9.6 16.2-4-4L4.2 13.6l5.4 5.4L20 8.6 18.6 7.2z"/></svg>';
-const I_TRASH = '<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M9 3h6l1 2h4v2H4V5h4zM6 8h12l-1 13H7zm4 3v7h1.5v-7zm3 0v7h1.5v-7z"/></svg>';
-const I_PLAY = '<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M8 5.5 19 12 8 18.5z"/></svg>';
+const I_ADD = dsIcon('add', { size: 18 });
+const I_UP = dsIcon('chevron-up', { size: 18 });
+const I_DOWN = dsIcon('chevron-down', { size: 18 });
+const I_CLOSE = dsIcon('close', { size: 18 });
+const I_COPY = '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M8 4h11a1 1 0 0 1 1 1v11h-2V6H8zM5 8h10a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1m1 2v8h8v-8z"/></svg>';
+const I_CHECK = dsIcon('check', { size: 18 });
+const I_TRASH = dsIcon('delete', { size: 18 });
+const I_PLAY = dsIcon('play', { size: 18 });
 
 /** Mode glyph, in a fixed slot so titles line up whether or not one exists. */
 function modeIconHtml(key) {

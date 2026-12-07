@@ -30,15 +30,32 @@ export const SMOKE_RADIUS = 144;
 export const SMOKE_CELL = 32;
 
 /**
- * [guessed] How much flatter than wide a free-floating cloud sits.
+ * How much flatter than wide a free-floating cloud sits.
  *
  * A CS2 smoke in the open is a squat dome, not a ball. The fill measures
  * distance with the vertical axis stretched by this, so climbing costs more
  * budget than spreading and the cloud settles wide. It does not stop smoke
  * going up a stairwell — that is free space and the budget will spend itself
  * there when there is nowhere flatter to go.
+ *
+ * Measured off the user's CS2 shot of an outside smoke on Nuke (the ground
+ * contact, the width and the top against the camera's known height and
+ * pitch): ~430 units across and ~160 tall. At 1.35, with the fill centred
+ * 50 units up, the same throw stood ~370 across and ~205 tall, waisted at
+ * the bottom like a ball. 1.8 from a centre on the floor (SMOKE_LIFT) gives
+ * four layers of 207, 199, 172 and 113 units radius: a dome, widest on the
+ * ground, with the same volume.
  */
-export const SMOKE_SQUAT = 1.35;
+export const SMOKE_SQUAT = 1.8;
+
+/**
+ * Where the fill is centred, units above the pop: the first layer of cells
+ * resting on the floor the canister lies on, with two units to spare. The
+ * cloud is widest there, the way CS2's sits on the ground. (It was half a
+ * radius up, which put the widest layer in the air with a narrower one under
+ * it.)
+ */
+const SMOKE_LIFT = SMOKE_CELL * 0.5 + 2;
 
 /** [guessed] How far from the pop a cell may be, as a multiple of the radius. */
 const SMOKE_REACH = 2.4;
@@ -139,12 +156,12 @@ const NEIGHBOURS = [
 export function buildSmokeVolume({ origin, world = null, radius = SMOKE_RADIUS, cell = SMOKE_CELL } = {}) {
   const budget = smokeBudget(radius, cell);
   const half = cell * 0.5;
-  // The pop is on the ground; the cloud's body sits above it. Starting half a
-  // radius up stops the fill wasting its first ring trying to get out of the
-  // floor.
+  // The pop is on the ground; the cloud's body sits above it. Starting one
+  // floor layer up stops the fill wasting its first ring trying to get out of
+  // the floor (SMOKE_LIFT).
   const ox = origin.x;
   const oy = origin.y;
-  const oz = origin.z + radius * 0.35;
+  const oz = origin.z + SMOKE_LIFT;
   const key = (i, j, k) => `${i},${j},${k}`;
   const at = (i, j, k) => ({ x: ox + i * cell, y: oy + j * cell, z: oz + k * cell });
   const cost = (i, j, k) => Math.sqrt((i * cell) ** 2 + (j * cell) ** 2 + (k * cell * SMOKE_SQUAT) ** 2);

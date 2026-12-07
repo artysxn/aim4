@@ -33,7 +33,6 @@ strategy creator, and a full aim trainer with cloud leaderboards.
 | Drawing Board | `/team/drawing-board` | Freehand map drawing |
 | Utility Archive | `/team/utility-archive` | Lineups your team keeps |
 | Team Replays | `/team/replays` | Autocoach review queue |
-| 2D Strategy Creator | `/team/creator` | Animated 2D strat builder |
 | Gamemodes | `/training` | Aim trainer scenario cards |
 | Trainer | `/train` | The 3D trainer itself |
 | Leaderboards | `/leaderboards` | Cloud scores per scenario |
@@ -253,10 +252,11 @@ same data filtered to you.
 Your team's lineups per map. Separate from the admin-curated spot database that
 names grenades for the analysis tools.
 
-### 2D Strategy Creator
+### 2D Strategy Creator (archived)
 
-Build an animated strategy on the map overview: place players, set paths, add
-utility, and scrub through it.
+Archived 2026-12-05: off the sidebar and the routes (`/team/creator` and `/s2/`
+links land on the team overview). The code stays in `src/site/strategyCreatorView.js`
+and `src/replays/creator/`.
 
 ### Drawing Board
 

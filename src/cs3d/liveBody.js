@@ -13,6 +13,7 @@
 
 import { sourceYawFromCamera } from '../../shared/sim3d/units.js';
 import { EYE_STAND, EYE_DUCK } from '../../shared/sim3d/constants.js';
+import { showBody } from './bodyShadows.js';
 
 const RAD = 180 / Math.PI;
 
@@ -27,6 +28,8 @@ export class LiveBody {
     this.body = null;
     this.side = 'T';
     this._pendingRagdoll = null;
+    /** Drawn into the shadow pass and nowhere else (see `update`). */
+    this.shadowOnly = false;
   }
 
   /** Team model to wear; takes effect on the next update. */
@@ -51,8 +54,14 @@ export class LiveBody {
    * Read the explorer's Player (its `sim` is Source frame, its camera angles
    * are the view) and pose the body at it. `visible` false keeps it updated
    * but hidden — first person, where your own body would sit in the camera.
+   *
+   * `shadow` keeps a hidden body in the players' shadow pass (bodyShadows.js):
+   * first person in CS2 still puts your own shadow on the ground under you.
+   * The body stays out of every camera that draws layer 0, which is all of
+   * them but the shadow cascades (layers 7 and 8), and `shadowOnly` says so
+   * to anything that would otherwise take a visible group for a shown one.
    */
-  update(player, dt, { visible = true, alive = true } = {}) {
+  update(player, dt, { visible = true, alive = true, shadow = false } = {}) {
     if (!this.models.ready) return;
     if (!this.body) {
       const root = this.getRoot();
@@ -70,7 +79,7 @@ export class LiveBody {
     const viewYaw = sourceYawFromCamera(player.yaw);
     // The eased eye height is the duck amount the camera is showing; the body
     // crouches with it rather than snapping with the hull.
-    const duck = Math.max(0, Math.min(1, (EYE_STAND - player.eyeSmooth) / (EYE_STAND - EYE_DUCK)));
+    const duck = Math.max(0, Math.min(1, (EYE_STAND - (player.drawEye ?? player.eyeSmooth)) / (EYE_STAND - EYE_DUCK)));
     b.set({
       speed,
       moveYaw: speed > 1 ? Math.atan2(s.vel.y, s.vel.x) * RAD : viewYaw,
@@ -82,9 +91,11 @@ export class LiveBody {
       weapon: player.weapon,
       alive
     });
-    b.group.position.set(s.pos.x, s.pos.z, -s.pos.y);
+    // Between ticks, where the camera is (player.js drawFeet).
+    if (player.drawFeet) b.group.position.copy(player.drawFeet);
+    else b.group.position.set(s.pos.x, s.pos.z, -s.pos.y);
     b.update(dt);
-    b.group.visible = visible;
+    this.shadowOnly = showBody(b.group, visible ? 'shown' : shadow && alive ? 'shadow' : 'hidden');
   }
 
   dispose() {

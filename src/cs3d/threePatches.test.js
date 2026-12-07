@@ -17,7 +17,7 @@ globalThis.window ??= globalThis;
 
 const assert = (await import('node:assert/strict')).default;
 const THREE = await import('three/webgpu');
-const { patchNodeMaterialTypeLookup, patchFrameSubmits, trackRenderObjects } = await import('./threePatches.js');
+const { patchNodeMaterialTypeLookup, patchFrameSubmits, trackRenderObjects, patchGlslDepthLoad } = await import('./threePatches.js');
 
 /** three's own lookup, so the test asserts on the code path the renderer takes. */
 const lookup = (renderer, material) => renderer.nodes.library.getMaterialNodeClass(material.type) || null;
@@ -245,6 +245,26 @@ assert.equal(patchNodeMaterialTypeLookup(fakeRenderer([]), null), 0);
 
   assert.equal(trackRenderObjects(null), null);
   assert.equal(trackRenderObjects({}), null);
+}
+
+{
+  // patchGlslDepthLoad: a depth texelFetch gets its `.x`, nothing else changes,
+  // and WebGPU is left alone.
+  class Builder {
+    generateTextureLoad(texture, name, uv, depth, level = '0') {
+      return `texelFetch( ${name}, ${uv}, ${level} )`;
+    }
+  }
+  const backend = { isWebGLBackend: true, createNodeBuilder: () => new Builder() };
+  assert.equal(patchGlslDepthLoad({ backend }), true);
+  assert.equal(patchGlslDepthLoad({ backend }), true, 'twice is once');
+  const b = backend.createNodeBuilder();
+  backend.createNodeBuilder();
+  assert.equal(b.generateTextureLoad({ isDepthTexture: true }, 'd', 'p'), 'texelFetch( d, p, 0 ).x');
+  assert.equal(b.generateTextureLoad({}, 'c', 'p', null, '1'), 'texelFetch( c, p, 1 )');
+  assert.equal(b.generateTextureLoad(null, 'c', 'p'), 'texelFetch( c, p, 0 )', 'the storage path passes no texture');
+  assert.equal(patchGlslDepthLoad({ backend: { isWebGPUBackend: true, createNodeBuilder() {} } }), false);
+  assert.equal(patchGlslDepthLoad(null), false);
 }
 
 console.log('threePatches.test.js OK');

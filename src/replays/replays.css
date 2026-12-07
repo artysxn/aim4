@@ -408,7 +408,7 @@ button.rp-side-name:hover {
 .rp-row-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 4px;
   flex-shrink: 0;
   justify-self: end;
 }
@@ -469,6 +469,87 @@ button.rp-side-name:hover {
 .rp-btn-icon.danger:hover {
   background: var(--accent-dim);
   color: var(--accent-hover);
+}
+
+/* Its pop-up is open (the skull on a match row). */
+.rp-btn-icon.active {
+  background: var(--ds-fill);
+  color: var(--ds-text);
+}
+
+/* ---- Skull: one player's kills or deaths ----------------------------------
+   The picker (replays/viewer/killCutsPicker.js) sits in the viewer's side dock
+   and in a pop-up under a match row's skull. */
+.kc-pick {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.kc-teams {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2px 6px;
+}
+
+.kc-team {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.kc-team-name {
+  overflow: hidden;
+  padding: 4px 10px 3px;
+  color: var(--ds-text-3);
+  font: 600 11.5px/1.2 var(--ds-font);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kc-player {
+  display: block;
+  width: 100%;
+  height: 30px;
+  overflow: hidden;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--ds-r);
+  background: transparent;
+  color: var(--ds-text-2);
+  font: 600 12.5px/30px var(--ds-font);
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+
+.kc-player:hover {
+  background: var(--ds-fill);
+  color: var(--ds-text);
+}
+
+/* Picked: red tint, no tick. */
+.kc-player.is-on {
+  background: var(--ds-accent-soft);
+  color: var(--ds-text);
+}
+
+.kc-pop {
+  position: fixed;
+  z-index: 1200;
+  width: 320px;
+  max-width: calc(100vw - 16px);
+  padding: 10px;
+}
+
+.kc-pop-msg {
+  margin: 0;
+  padding: 6px 10px;
+  color: var(--ds-text-3);
+  font: 500 12.5px/1.4 var(--ds-font);
 }
 
 .rp-row-state {
@@ -761,7 +842,7 @@ button.rp-side-name:hover {
   gap: 4px;
   padding: 7px 10px 6px;
   border-radius: var(--radius-sm, 8px);
-  background: var(--aim-ctrl-bg, #050505);
+  background: var(--aim-ctrl-bg, var(--ds-fill));
   color: var(--aim-ctrl-text, #5c5c62);
   font-size: 12px;
 }
@@ -803,7 +884,7 @@ button.rp-side-name:hover {
 .rp-vis-prompt-note {
   margin: 0 0 12px;
   color: var(--muted);
-  font: 200 12px var(--font-body);
+  font: 400 12px var(--font-body);
 }
 
 /* Compact AWP toggle — chip under buy select / beside stats filters */
@@ -1445,7 +1526,7 @@ body.rv-open:has(.side-collapsed) .rv-side-show {
   z-index: 96;
   display: flex;
   flex-direction: column;
-  background: #050505;
+  background: var(--ds-fill);
   color: var(--rv-ink);
   font-family: var(--font-body);
   /* Soften site text tokens inside the viewer so whites are not harsh. */
@@ -1552,7 +1633,7 @@ body.rv-open:has(.side-collapsed) .rv-side-show {
   flex: 1;
   min-height: 0;
   display: flex;
-  background: #050505;
+  background: var(--ds-fill);
 }
 
 /* ---- Timeline mode ------------------------------------------------------ */
@@ -1749,8 +1830,8 @@ body.rv-open:has(.side-collapsed) .rv-side-show {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 10px;
-  border-radius: var(--radius-sm);
+  padding: 12px;
+  border-radius: 18px;
   background: #131313;
 }
 
@@ -1961,17 +2042,27 @@ body.rv-open:has(.side-collapsed) .rv-side-show {
 }
 
 .rv-note-dock textarea {
+  box-sizing: border-box;
   width: 100%;
   resize: vertical;
   min-height: 110px;
-  padding: 8px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-xs);
-  background: rgba(0, 0, 0, 0.35);
-  color: var(--text);
-  font-family: var(--font-body);
-  font-size: 13px;
-  line-height: 1.45;
+  padding: 10px 14px;
+  border: 0;
+  border-radius: 16px;
+  background: var(--ds-fill);
+  color: var(--ds-text);
+  font: 500 13px/1.45 var(--ds-font);
+  outline: none;
+  transition: background 0.15s;
+}
+
+.rv-note-dock textarea:hover,
+.rv-note-dock textarea:focus {
+  background: var(--ds-fill-2);
+}
+
+.rv-note-dock textarea::placeholder {
+  color: var(--ds-text-3);
 }
 
 .rv-note-dock .rv-popover-foot {
@@ -2119,7 +2210,11 @@ body.rv-open:has(.side-collapsed) .rv-side-show {
   box-shadow: 0 0 0 2px var(--rv-stage), 0 0 0 4px var(--swatch);
 }
 
-/* ---- Viewer popovers (playlists bookmark) -------------------------------- */
+/* ---- Viewer popovers: playlists, Add strategy, Visual note ---------------
+   In the side dock under the notes, built from the design library: an icon
+   and a white title, filled pill fields, icon-led switch rows (the row's own
+   icon turns red when on, no tick boxes), dropdowns for picks with the picked
+   rows tinted, and one filled pill for the action. No outlines. */
 
 .rv-popover {
   position: absolute;
@@ -2130,11 +2225,11 @@ body.rv-open:has(.side-collapsed) .rv-side-show {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 10px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--rv-panel);
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+  padding: 12px;
+  border: 0;
+  border-radius: 18px;
+  background: var(--ds-pop);
+  box-shadow: var(--ds-shadow);
 }
 
 /* The bookmark list takes over the side dock rather than floating: it is the
@@ -2143,7 +2238,6 @@ body.rv-open:has(.side-collapsed) .rv-side-show {
   position: static;
   width: auto;
   overflow: visible;
-  border: 0;
   background: #131313;
   box-shadow: none;
 }
@@ -2158,13 +2252,300 @@ body.rv-open:has(.side-collapsed) .rv-side-show {
   gap: 8px;
 }
 
-.rv-playlist-label {
-  margin: 0;
-  padding: 2px 0 4px;
-  color: var(--muted);
-  font: 400 12px var(--font-body);
-  text-align: center;
+/* Head: the popover's icon and title, and at most one round action. */
+.rv-pop-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 32px;
+  padding: 0 0 2px 10px;
 }
+
+.rv-pop-ic {
+  display: inline-flex;
+  flex: none;
+  color: var(--ds-text-2);
+}
+
+.rv-pop-ic[hidden] {
+  display: none;
+}
+
+.rv-pop-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ds-text);
+  font: 600 13.5px/1.2 var(--ds-font);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A round icon button: the head's action, a row's gear, a field's add. */
+.rv-pop-act {
+  appearance: none;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ds-text-2);
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+
+.rv-pop-act:hover,
+.rv-pop-act[aria-expanded='true'] {
+  background: var(--ds-fill);
+  color: var(--ds-text);
+}
+
+.rv-pop-act[hidden] {
+  display: none;
+}
+
+.rv-pop-act svg {
+  width: 18px;
+  height: 18px;
+}
+
+/* Fields: filled pills, white text, grey placeholder. */
+.rv-pop-input,
+.rv-pop-select {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  height: 32px;
+  margin: 0;
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--ds-r-pill);
+  background: var(--ds-fill);
+  color: var(--ds-text);
+  font: 500 13px/1 var(--ds-font);
+  outline: none;
+  box-shadow: none;
+  transition: background 0.15s, color 0.15s;
+}
+
+.rv-pop-input::placeholder {
+  color: var(--ds-text-3);
+  font-weight: 500;
+}
+
+.rv-pop-input:hover,
+.rv-pop-input:focus,
+.rv-pop-select:hover,
+.rv-pop-select:focus {
+  background: var(--ds-fill-2);
+}
+
+textarea.rv-pop-input {
+  height: auto;
+  min-height: 72px;
+  padding: 9px 14px;
+  border-radius: 16px;
+  line-height: 1.45;
+  resize: vertical;
+}
+
+.rv-pop-input:disabled,
+.rv-pop-select:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* A dropdown with its icon inside on the left, the chevron on the right. */
+.rv-pop-field {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.rv-pop-field > .ds-ic {
+  position: absolute;
+  left: 12px;
+  color: var(--ds-text-3);
+  pointer-events: none;
+}
+
+.rv-pop-select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding: 0 34px 0 40px;
+  cursor: pointer;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox%3D'0 -960 960 960'%3E%3Cpath fill%3D'%236e6e73' d%3D'M465-349.5q-7.2-3.1-13.3-9.2L254.2-556.2q-11.8-11.8-11.3-28.2t12.3-28.2q11.8-11.8 28.2-11.8t28.2 11.8L480-443.5l169.2-169.2q11.8-11.8 27.7-11.3t27.7 12.3q11.8 11.8 11.8 28.2t-11.8 28.2L508.3-358.7q-6.1 6.1-13.3 9.2-7.2 3.1-14.9 3.1-7.7 0-14.9-3.1Z'%2F%3E%3C%2Fsvg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  background-size: 18px 18px;
+}
+
+/* Nothing picked yet: the placeholder reads grey, as an empty field's does. */
+.rv-pop-select:has(option[value='']:checked) {
+  color: var(--ds-text-3);
+}
+
+.rv-pop-select option {
+  background: var(--ds-pop);
+  color: var(--ds-text);
+}
+
+/* Switch rows: the row's own icon, grey when off and red when on. */
+.rv-pop-opt {
+  position: relative;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  height: 32px;
+  margin: 0;
+  padding: 0 14px 0 12px;
+  border-radius: var(--ds-r-pill);
+  color: var(--ds-text-2);
+  font: 500 13px/1 var(--ds-font);
+  cursor: pointer;
+  user-select: none;
+  transition: background 0.15s, color 0.15s;
+}
+
+.rv-pop-opt:hover,
+.rv-pop-opt:has(input:focus-visible) {
+  background: var(--ds-fill);
+  color: var(--ds-text);
+}
+
+.rv-pop-opt > input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.rv-pop-opt > .ds-ic {
+  flex: none;
+  color: var(--ds-text-3);
+  transition: color 0.15s;
+}
+
+.rv-pop-opt > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rv-pop-opt:has(input:checked) {
+  color: var(--ds-text);
+}
+
+.rv-pop-opt:has(input:checked) > .ds-ic {
+  color: var(--ds-accent);
+}
+
+.rv-pop-opt:has(input:disabled) {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.rv-pop-opt:has(input:disabled):hover {
+  background: transparent;
+  color: var(--ds-text-2);
+}
+
+.rv-pop-opt:has(input:disabled) > input {
+  cursor: default;
+}
+
+.rv-pop-opt[hidden] {
+  display: none;
+}
+
+/* The action: a filled pill, icon and plain-case label. */
+.rv-pop-btn {
+  appearance: none;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  height: 36px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: var(--ds-r-pill);
+  background: var(--ds-fill);
+  color: var(--ds-text);
+  font: 600 13px/1 var(--ds-font);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+
+.rv-pop-btn:hover {
+  background: var(--ds-fill-2);
+}
+
+.rv-pop-btn .ds-ic {
+  flex: none;
+}
+
+.rv-pop-btn.is-inline {
+  width: auto;
+  height: 32px;
+  padding: 0 14px 0 12px;
+}
+
+/* No team, or no stratbook on the plan: the button is there but inert. */
+.rv-pop-btn:disabled,
+.rv-pop-btn:disabled:hover {
+  background: var(--ds-fill);
+  color: var(--ds-text-3);
+  cursor: not-allowed;
+}
+
+.rv-pop-btn[hidden] {
+  display: none;
+}
+
+.rv-popover-msg {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ds-text-2);
+  font: 500 12px/1.35 var(--ds-font);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rv-popover-msg.bad {
+  color: #ff6b81;
+}
+
+.rv-popover-empty {
+  margin: 0;
+  padding: 4px 12px;
+  color: var(--ds-text-3);
+  font: 500 12.5px/1.4 var(--ds-font);
+}
+
+.rv-note-count {
+  color: var(--ds-text-3);
+  font: 500 11px/1 var(--ds-font);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- Playlists -------------------------------------------------------------- */
 
 .rv-playlist-browse {
   display: flex;
@@ -2177,10 +2558,178 @@ body.rv-open:has(.side-collapsed) .rv-side-show {
   display: none !important;
 }
 
+.rv-playlist-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 200px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+/* A playlist row; the ones holding this round are tinted, as picked rows are. */
+.rv-playlist-item {
+  appearance: none;
+  box-sizing: border-box;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 32px;
+  margin: 0;
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--ds-r-pill);
+  background: transparent;
+  color: var(--ds-text-2);
+  font: 500 13px/1 var(--ds-font);
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+
+.rv-playlist-item:hover {
+  background: var(--ds-fill);
+  color: var(--ds-text);
+}
+
+.rv-playlist-item.on {
+  background: var(--ds-accent-soft);
+  color: var(--ds-text);
+}
+
+.rv-playlist-item.on:hover {
+  background: rgba(255, 43, 54, 0.22);
+}
+
+.rv-playlist-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rv-playlist-count {
+  flex: none;
+  min-width: 1.25em;
+  color: var(--ds-text-3);
+  font: 600 12px/1 var(--ds-font);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.rv-playlist-foot {
+  gap: 6px;
+}
+
+/* New playlist: one pill holding the name and the visibility gear. */
+.rv-playlist-newbox {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  border-radius: var(--ds-r-pill);
+  background: var(--ds-fill);
+  transition: background 0.15s;
+}
+
+.rv-playlist-newbox:hover,
+.rv-playlist-newbox:focus-within {
+  background: var(--ds-fill-2);
+}
+
+.rv-playlist-newbox .rv-pop-input {
+  flex: 1;
+  width: auto;
+  padding: 0 4px 0 14px;
+  background: transparent;
+}
+
+.rv-playlist-newbox .rv-pop-input:hover,
+.rv-playlist-newbox .rv-pop-input:focus {
+  background: transparent;
+}
+
+.rv-playlist-gear {
+  appearance: none;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ds-text-3);
+  cursor: pointer;
+  transition: color 0.15s;
+}
+
+.rv-playlist-gear svg {
+  display: block;
+  width: 18px;
+  height: 18px;
+}
+
+.rv-playlist-gear:hover,
+.rv-playlist-gear[aria-expanded='true'] {
+  color: var(--ds-text);
+}
+
+.rv-playlist-scope-menu {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 6px);
+  z-index: 2;
+  min-width: 160px;
+  padding: 6px;
+  border: 0;
+  border-radius: 14px;
+  background: var(--ds-pop);
+  box-shadow: var(--ds-shadow);
+}
+
+.rv-playlist-scope-menu[hidden] {
+  display: none;
+}
+
+.rv-playlist-scope-menu .rv-az-seg-btn {
+  flex: 1;
+}
+
+.rv-pop-act.rv-playlist-add {
+  background: var(--ds-fill);
+  color: var(--ds-text);
+}
+
+.rv-pop-act.rv-playlist-add:hover {
+  background: var(--ds-fill-2);
+}
+
+/* Progress through a round scan runs to several words, so this one wraps. */
+#rv-playlist-msg {
+  padding: 0 12px;
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+}
+
+#rv-playlist-msg:empty {
+  display: none;
+}
+
+/* ---- Add strategy ----------------------------------------------------------- */
+
 .rv-strat-form {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
 }
 
 .rv-strat-top {
@@ -2189,64 +2738,19 @@ body.rv-open:has(.side-collapsed) .rv-side-show {
   gap: 6px;
 }
 
-.rv-strat-form .site-input,
-.rv-strat-form .site-select,
-.rv-similar .site-select {
-  box-sizing: border-box;
-  height: 32px;
-  min-height: 32px;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: #050505;
-  color: #5c5c62;
-  font-weight: 400;
-  font-size: 13px;
-  outline: none;
-  box-shadow: none;
-}
-
-.rv-strat-form .site-input {
+.rv-strat-top .rv-pop-input {
   flex: 1;
-  min-width: 0;
   width: auto;
-  padding: 0 10px;
-  line-height: 32px;
-}
-
-.rv-strat-form .site-input::placeholder {
-  color: #5c5c62;
-  font-weight: 400;
-}
-
-.rv-strat-form .site-input:focus,
-.rv-strat-form .site-select:focus,
-.rv-similar .site-select:focus {
-  outline: none;
-  box-shadow: none;
-  border: 0;
-}
-
-.rv-strat-form .site-select,
-.rv-similar .site-select {
-  width: 100%;
-  appearance: none;
-  -webkit-appearance: none;
-  padding: 0 28px 0 10px;
-  line-height: 30px;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath fill='%235c5c62' d='M1 1l4 4 4-4'/%3E%3C/svg%3E");
-  background-repeat: no-repeat;
-  background-position: right 10px center;
-  background-size: 10px 6px;
 }
 
 .rv-strat-side {
-  flex: 0 0 80px;
-  width: 80px;
-  height: 32px;
+  flex: none;
+  width: auto;
 }
 
 .rv-strat-side .rp-seg-btn {
-  height: 100%;
+  width: 36px;
+  height: 32px;
   padding: 0;
 }
 
@@ -2266,27 +2770,13 @@ body.rv-open:has(.side-collapsed) .rv-side-show {
   width: 100%;
 }
 
-.rv-strat-check {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  color: var(--text-dim, #b8b8b8);
-  cursor: pointer;
-  user-select: none;
-}
-
-.rv-strat-check input {
-  margin: 0;
-  accent-color: var(--accent, #e8b04b);
-}
-
 .rv-strat-previews {
   display: flex;
   flex-direction: column;
   gap: 2px;
   max-height: 40vh;
   overflow-y: auto;
+  scrollbar-width: thin;
 }
 
 .rv-strat-previews[hidden],
@@ -2297,32 +2787,26 @@ body.rv-open:has(.side-collapsed) .rv-side-show {
 .rv-strat-pv-row {
   display: flex;
   align-items: center;
-  gap: 6px;
-  min-height: 28px;
+  gap: 4px;
+  min-height: 32px;
 }
 
-.rv-strat-pv-row .rv-strat-check {
+.rv-strat-pv-row .rv-pop-opt {
   flex: 1;
-  min-width: 0;
-}
-
-.rv-strat-pv-row .rv-strat-check span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  width: auto;
 }
 
 .rv-strat-pv-count {
   flex: none;
-  color: #5c5c62;
-  font-size: 12px;
+  color: var(--ds-text-3);
+  font: 600 12px/1 var(--ds-font);
 }
 
 .rv-strat-pv-clips {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 4px 0 10px;
+  padding: 4px 0 10px 12px;
 }
 
 .rv-strat-pv-clip {
@@ -2382,86 +2866,68 @@ body.rv-open:has(.side-collapsed) .rv-side-show {
 }
 
 .rv-strat-range-read {
-  color: var(--muted);
-  font: 400 12px var(--font-body);
+  padding: 0 2px;
+  color: var(--ds-text-3);
+  font: 500 12px/1.3 var(--ds-font);
+  font-variant-numeric: tabular-nums;
 }
 
 .rv-strat-confirm {
   flex: none;
+}
+
+/* Similar rounds keeps its own select (not one of these popovers). */
+.rv-similar .site-select {
+  box-sizing: border-box;
   width: 100%;
-}
-
-.rv-playlist-foot {
-  gap: 6px;
-}
-
-.rv-playlist-strategy {
-  appearance: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  flex: 1 1 auto;
-  min-width: min-content;
   height: 32px;
-  padding: 0 10px;
+  min-height: 32px;
+  padding: 0 28px 0 10px;
   border: 0;
   border-radius: var(--radius-sm);
-  background: #1c1c1c;
-  color: var(--text);
-  font: 600 11px var(--font-body);
-  letter-spacing: 0.04em;
-  white-space: nowrap;
-  cursor: pointer;
+  background: var(--ds-fill);
+  color: #5c5c62;
+  font-weight: 400;
+  font-size: 13px;
+  line-height: 30px;
+  outline: none;
+  box-shadow: none;
+  appearance: none;
+  -webkit-appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath fill='%235c5c62' d='M1 1l4 4 4-4'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  background-size: 10px 6px;
 }
 
-.rv-playlist-strategy svg {
-  width: 16px;
-  height: 16px;
-  flex-shrink: 0;
+.rv-similar .site-select:focus {
+  outline: none;
+  box-shadow: none;
+  border: 0;
 }
 
-.rv-playlist-strategy:hover {
-  background: #242424;
-}
-
-/* No team, or no stratbook on the plan: the button is there but inert. */
-.rv-playlist-strategy:disabled,
-.rv-playlist-strategy:disabled:hover {
-  background: #161616;
-  color: var(--muted);
-  cursor: not-allowed;
-}
-
-/* Progress through a round scan runs to several words, so this one wraps. */
-#rv-playlist-msg {
-  padding-top: 2px;
-  overflow: visible;
-  text-overflow: clip;
-  white-space: normal;
-}
-
-.rv-popover-msg.bad {
-  color: #ff6b81;
-}
-
-/* ---- GIF creator (side dock) ------------------------------------------------ */
+/* ---- Visual note (side dock) ------------------------------------------------ */
 
 .rv-side-dock > .rv-gif-panel {
   max-height: min(72vh, 680px);
   overflow-y: auto;
+  scrollbar-width: thin;
 }
 
 .rv-gif-form {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
+}
+
+.rv-gif-form > .rv-popover-msg:empty {
+  display: none;
 }
 
 .rv-gif-row {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   min-height: 32px;
 }
 
@@ -2471,59 +2937,8 @@ body.rv-open:has(.side-collapsed) .rv-side-show {
 
 .rv-gif-checks {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 14px;
-}
-
-.rv-gif-checks .rv-strat-check[hidden] {
-  display: none;
-}
-
-.rv-gif-form .site-input,
-.rv-gif-form .site-select {
-  box-sizing: border-box;
-  height: 32px;
-  min-height: 32px;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: #050505;
-  color: var(--text);
-  font: 400 13px var(--font-body);
-  outline: none;
-  box-shadow: none;
-}
-
-.rv-gif-form .site-input {
-  width: 100%;
-  padding: 0 10px;
-}
-
-.rv-gif-form .site-input::placeholder {
-  color: #5c5c62;
-}
-
-.rv-gif-form .site-select {
-  width: 100%;
-  appearance: none;
-  -webkit-appearance: none;
-  padding: 0 28px 0 10px;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath fill='%235c5c62' d='M1 1l4 4 4-4'/%3E%3C/svg%3E");
-  background-repeat: no-repeat;
-  background-position: right 10px center;
-  background-size: 10px 6px;
-}
-
-.rv-gif-form textarea.site-input {
-  height: auto;
-  min-height: 64px;
-  padding: 8px 10px;
-  line-height: 1.4;
-  resize: vertical;
-}
-
-.rv-gif-form .rp-seg-btn {
-  padding: 7px 4px;
+  flex-direction: column;
+  gap: 2px;
 }
 
 .rv-gif-row > .rp-seg {
@@ -2531,61 +2946,98 @@ body.rv-open:has(.side-collapsed) .rv-side-show {
   width: auto;
 }
 
-.rv-gif-label,
+.rv-gif-row > .rp-seg .rp-seg-btn {
+  flex: 1;
+}
+
+.rv-gif-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding-left: 12px;
+  color: var(--ds-text-2);
+  font: 500 13px/1 var(--ds-font);
+  white-space: nowrap;
+}
+
+.rv-gif-label .ds-ic {
+  flex: none;
+  color: var(--ds-text-3);
+}
+
 .rv-gif-read,
 .rv-gif-est {
-  color: var(--muted);
-  font: 400 12px var(--font-body);
+  color: var(--ds-text-3);
+  font: 500 12px/1.35 var(--ds-font);
 }
 
 .rv-gif-est {
   margin: 0;
+  padding: 0 12px;
 }
 
+.rv-gif-est:empty {
+  display: none;
+}
+
+/* Reset / Cancel it: words, not links. */
 .rv-gif-link {
   appearance: none;
   margin-left: auto;
-  padding: 0;
+  height: 28px;
+  padding: 0 12px;
   border: 0;
+  border-radius: var(--ds-r-pill);
   background: none;
-  color: var(--muted);
-  font: 400 12px var(--font-body);
-  text-decoration: underline;
+  color: var(--ds-text-2);
+  font: 600 12px/1 var(--ds-font);
   cursor: pointer;
+  transition: background 0.15s, color 0.15s;
 }
 
 .rv-gif-link:hover {
-  color: var(--text);
+  background: var(--ds-fill);
+  color: var(--ds-text);
+}
+
+.rv-gif-link[hidden] {
+  display: none;
 }
 
 .rv-gif-fps {
   display: flex;
   align-items: center;
-  gap: 6px;
-  color: var(--muted);
-  font: 400 12px var(--font-body);
+  gap: 8px;
+  color: var(--ds-text-2);
+  font: 500 13px/1 var(--ds-font);
 }
 
-.rv-gif-form .rv-gif-fps .site-input {
+.rv-gif-fps .rv-pop-input {
   width: 56px;
   padding: 0 6px;
   text-align: center;
+  -moz-appearance: textfield;
+}
+
+.rv-gif-fps .rv-pop-input::-webkit-inner-spin-button,
+.rv-gif-fps .rv-pop-input::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
 }
 
 .rv-gif-go {
   flex: none;
-  width: 100%;
 }
 
 .rv-gif-go.is-busy {
-  background: #3a1513;
+  background: var(--ds-accent-soft);
 }
 
 .rv-gif-progress {
   height: 4px;
   overflow: hidden;
-  border-radius: 2px;
-  background: #050505;
+  border-radius: var(--ds-r-pill);
+  background: var(--ds-fill);
 }
 
 .rv-gif-progress[hidden],
@@ -2597,54 +3049,30 @@ body.rv-open:has(.side-collapsed) .rv-side-show {
   display: block;
   width: 0;
   height: 100%;
-  background: #e0453c;
+  border-radius: inherit;
+  background: var(--ds-accent);
   transition: width 0.15s linear;
 }
 
 .rv-gif-panel .rv-popover-msg {
+  padding: 0 12px;
   overflow: visible;
   text-overflow: clip;
   white-space: normal;
 }
 
-/* Choosing perspectives (gif/perspectivePicker.js): the note creator and the note editor. */
+/* Busy: the dropdowns cannot be disabled, so they are taken out of reach. */
+.rv-gif-panel.is-busy .rv-pp-summary {
+  opacity: 0.5;
+  pointer-events: none;
+}
+
+/* Choosing perspectives (gif/perspectivePicker.js): the note creator and the
+   note editor. Two dropdowns, Players and Views, each an icon-led pill. */
 .rv-pp {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-}
-
-.rv-pp-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-
-.rv-pp-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  max-width: 100%;
-  padding: 4px 8px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: rgba(255, 255, 255, 0.03);
-  color: var(--muted);
-  font: inherit;
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.rv-pp-chip:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.04);
-  color: var(--text);
-}
-
-.rv-pp-chip.active {
-  background: rgba(255, 255, 255, 0.1);
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12);
-  color: var(--text);
+  gap: 6px;
 }
 
 .rv-pp-name {
@@ -2653,76 +3081,47 @@ body.rv-open:has(.side-collapsed) .rv-side-show {
   white-space: nowrap;
 }
 
-.rv-pp-shots {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px;
-}
-
-.rv-pp-shoot {
-  height: 36px;
-}
-
-.rv-pp-key {
-  padding: 0 4px;
-  border-radius: 3px;
-  background: rgba(255, 255, 255, 0.1);
-  font-size: 11px;
-}
-
-.rv-pp-shot {
-  position: relative;
-  flex: none;
-  width: 64px;
-  height: 36px;
-  overflow: hidden;
-  border-radius: 6px;
-  background: #050505;
-}
-
-.rv-pp-shot img {
-  display: block;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-
-.rv-pp-shot button {
-  position: absolute;
-  top: 2px;
-  right: 2px;
-  width: 16px;
-  height: 16px;
-  padding: 0;
-  border: 0;
-  border-radius: 4px;
-  background: rgba(0, 0, 0, 0.7);
-  color: var(--text);
-  font-size: 12px;
-  line-height: 1;
-  cursor: pointer;
-}
-
 .rv-pp-summary {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  gap: 10px;
   box-sizing: border-box;
   height: 32px;
-  padding: 0 10px;
-  border-radius: var(--radius-sm);
-  background: #050505;
-  color: #5c5c62;
-  font: 400 13px var(--font-body);
+  padding: 0 10px 0 12px;
+  border-radius: var(--ds-r-pill);
+  background: var(--ds-fill);
+  color: var(--ds-text-2);
+  font: 500 13px/1 var(--ds-font);
   list-style: none;
   cursor: pointer;
   user-select: none;
+  transition: background 0.15s, color 0.15s;
 }
 
+.rv-pp-summary > .ds-ic {
+  flex: none;
+  color: var(--ds-text-3);
+  transition: color 0.15s;
+}
+
+.rv-pp-summary > .rv-pp-name {
+  flex: 1;
+  min-width: 0;
+}
+
+.rv-pp-summary:hover,
+.rv-pp-dd[open] > .rv-pp-summary {
+  background: var(--ds-fill-2);
+  color: var(--ds-text);
+}
+
+/* Something picked: white text and a red icon, as a set filter shows. */
 .rv-pp-summary.has-picks {
-  color: var(--text);
+  color: var(--ds-text);
+}
+
+.rv-pp-summary.has-picks > .ds-ic {
+  color: var(--ds-accent);
 }
 
 .rv-pp-summary::-webkit-details-marker,
@@ -2733,11 +3132,16 @@ body.rv-open:has(.side-collapsed) .rv-side-show {
 
 .rv-pp-summary::after {
   content: '';
-  flex: 0 0 auto;
-  width: 10px;
-  height: 6px;
-  background: #5c5c62;
-  clip-path: polygon(0 0, 100% 0, 50% 100%);
+  flex: none;
+  width: 18px;
+  height: 18px;
+  background: url("data:image/svg+xml,%3Csvg xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox%3D'0 -960 960 960'%3E%3Cpath fill%3D'%236e6e73' d%3D'M465-349.5q-7.2-3.1-13.3-9.2L254.2-556.2q-11.8-11.8-11.3-28.2t12.3-28.2q11.8-11.8 28.2-11.8t28.2 11.8L480-443.5l169.2-169.2q11.8-11.8 27.7-11.3t27.7 12.3q11.8 11.8 11.8 28.2t-11.8 28.2L508.3-358.7q-6.1 6.1-13.3 9.2-7.2 3.1-14.9 3.1-7.7 0-14.9-3.1Z'%2F%3E%3C%2Fsvg%3E")
+    center / 18px 18px no-repeat;
+  transition: transform 0.15s;
+}
+
+.rv-pp-dd[open] > .rv-pp-summary::after {
+  transform: rotate(180deg);
 }
 
 .rv-pp-menu {
@@ -2746,14 +3150,15 @@ body.rv-open:has(.side-collapsed) .rv-side-show {
   top: 0;
   left: 0;
   box-sizing: border-box;
-  max-height: min(360px, 70vh);
+  max-height: min(380px, 70vh);
   overflow-x: hidden;
   overflow-y: auto;
   padding: 6px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--surface-solid, #19191c);
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+  border: 0;
+  border-radius: 14px;
+  background: var(--ds-pop);
+  box-shadow: var(--ds-shadow);
+  scrollbar-width: thin;
 }
 
 .rv-pp-dd:not([open]) > .rv-pp-menu {
@@ -2767,32 +3172,42 @@ body.rv-open:has(.side-collapsed) .rv-side-show {
 }
 
 .rv-pp-group + .rv-pp-group {
-  margin-top: 6px;
-  padding-top: 6px;
-  border-top: 1px solid var(--border);
+  margin-top: 8px;
 }
 
+/* A player: the name turns them on (tinted, as picked rows are), 1st / 3rd beside it. */
 .rv-pp-opt {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding-right: 2px;
-  border-radius: var(--radius-sm);
+  height: 32px;
+  padding-right: 3px;
+  border-radius: var(--ds-r-pill);
+  transition: background 0.15s;
 }
 
 .rv-pp-opt:hover {
-  background: rgba(255, 255, 255, 0.06);
+  background: var(--ds-fill);
+}
+
+.rv-pp-opt.active {
+  background: var(--ds-accent-soft);
+}
+
+.rv-pp-opt.active:hover {
+  background: rgba(255, 43, 54, 0.22);
 }
 
 .rv-pp-opt-name {
   flex: 1;
   min-width: 0;
-  padding: 5px 8px;
+  height: 100%;
+  padding: 0 8px 0 12px;
   overflow: hidden;
   border: 0;
   background: none;
-  color: var(--muted);
-  font: 400 13px var(--font-body);
+  color: var(--ds-text-2);
+  font: 500 13px/1 var(--ds-font);
   text-align: left;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2804,7 +3219,7 @@ body.rv-open:has(.side-collapsed) .rv-side-show {
   display: inline-block;
   width: 6px;
   height: 6px;
-  margin-right: 8px;
+  margin-right: 10px;
   border-radius: 50%;
   vertical-align: middle;
 }
@@ -2818,8 +3233,8 @@ body.rv-open:has(.side-collapsed) .rv-side-show {
 }
 
 .rv-pp-opt.active .rv-pp-opt-name,
-.rv-pp-opt-name:hover {
-  color: var(--text);
+.rv-pp-opt:hover .rv-pp-opt-name {
+  color: var(--ds-text);
 }
 
 .rv-pp-views {
@@ -2828,8 +3243,193 @@ body.rv-open:has(.side-collapsed) .rv-side-show {
 }
 
 .rv-pp-views .rp-seg-btn {
-  padding: 5px 8px;
-  font-size: 11px;
+  min-height: 26px;
+  height: 26px;
+  padding: 0 9px;
+  font-size: 11.5px;
+}
+
+/* A view in the Views dropdown: its icon and name, tinted with a red icon when picked. */
+.rv-pp-item {
+  appearance: none;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 32px;
+  margin: 0;
+  padding: 0 14px 0 12px;
+  border: 0;
+  border-radius: var(--ds-r-pill);
+  background: transparent;
+  color: var(--ds-text-2);
+  font: 500 13px/1 var(--ds-font);
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+
+.rv-pp-item + .rv-pp-item {
+  margin-top: 2px;
+}
+
+.rv-pp-item > .ds-ic {
+  flex: none;
+  color: var(--ds-text-3);
+}
+
+.rv-pp-item:hover {
+  background: var(--ds-fill);
+  color: var(--ds-text);
+}
+
+.rv-pp-item.active {
+  background: var(--ds-accent-soft);
+  color: var(--ds-text);
+}
+
+.rv-pp-item.active > .ds-ic {
+  color: var(--ds-accent);
+}
+
+.rv-pp-item.active:hover {
+  background: rgba(255, 43, 54, 0.22);
+}
+
+.rv-pp-item:disabled,
+.rv-pp-opt-name:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* Camera shots: Take shot, then a thumbnail per shot. */
+.rv-pp-shots {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.rv-pp-key {
+  margin-left: 2px;
+  color: var(--ds-text-3);
+  font: 600 11px/1 var(--ds-font);
+}
+
+.rv-pp-shot {
+  position: relative;
+  flex: none;
+  width: 64px;
+  height: 36px;
+  overflow: hidden;
+  border-radius: 10px;
+  background: var(--ds-fill);
+}
+
+.rv-pp-shot img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.rv-pp-shot button {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.7);
+  color: var(--ds-text);
+  cursor: pointer;
+}
+
+/* The made note: what can be done with it, each a filled row. */
+.rv-gif-result {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.rv-gif-result-head {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 0 12px 4px;
+}
+
+.rv-gif-result-title {
+  color: var(--ds-text);
+  font: 600 13px/1.3 var(--ds-font);
+  text-decoration: none;
+}
+
+a.rv-gif-result-title:hover {
+  color: var(--ds-accent);
+}
+
+.rv-gif-result-facts {
+  color: var(--ds-text-3);
+  font: 500 12px/1.35 var(--ds-font);
+}
+
+.rv-gif-action {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  width: 100%;
+  padding: 9px 14px;
+  border: 0;
+  border-radius: 16px;
+  background: var(--ds-fill);
+  color: var(--ds-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+
+.rv-gif-action[hidden] {
+  display: none;
+}
+
+.rv-gif-action:hover:not(:disabled) {
+  background: var(--ds-fill-2);
+}
+
+.rv-gif-action:disabled {
+  cursor: default;
+  opacity: 0.7;
+}
+
+.rv-gif-action-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font: 600 13px/1.2 var(--ds-font);
+}
+
+.rv-gif-action-name .ds-ic {
+  flex: none;
+  color: var(--ds-text-2);
+}
+
+.rv-gif-action-detail {
+  padding-left: 26px;
+  color: var(--ds-text-3);
+  font: 500 12px/1.35 var(--ds-font);
+}
+
+.rv-gif-action-detail.is-done {
+  color: var(--ds-text);
 }
 
 /* Hover + Q in 2D: where it has got to, and the part it will be. */
@@ -2863,78 +3463,6 @@ body.rv-open:has(.side-collapsed) .rv-side-show {
   border-radius: 2px;
   background: rgba(224, 69, 60, 0.75);
   pointer-events: none;
-}
-
-.rv-gif-result {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.rv-gif-result-head {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  margin-bottom: 2px;
-}
-
-.rv-gif-result-title {
-  color: var(--text);
-  font-size: 13px;
-  font-weight: 600;
-  text-decoration: none;
-}
-
-a.rv-gif-result-title:hover {
-  text-decoration: underline;
-}
-
-.rv-gif-result-facts {
-  color: var(--muted);
-  font-size: 12px;
-}
-
-.rv-gif-action {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-  width: 100%;
-  padding: 8px 10px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: rgba(255, 255, 255, 0.07);
-  color: var(--text);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-
-.rv-gif-action[hidden] {
-  display: none;
-}
-
-.rv-gif-action:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.12);
-}
-
-.rv-gif-action:disabled {
-  cursor: default;
-  opacity: 0.7;
-}
-
-.rv-gif-action-name {
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.rv-gif-action-detail {
-  color: var(--muted);
-  font-size: 12px;
-}
-
-.rv-gif-action-detail.is-done {
-  color: var(--text);
 }
 
 /* The area picker over the radar: crosshair while picking, the chosen box
@@ -3210,7 +3738,7 @@ a.rv-gif-result-title:hover {
   aspect-ratio: 16 / 9;
   height: auto;
   border-radius: 8px;
-  background: #050505;
+  background: var(--ds-fill);
   object-fit: contain;
 }
 
@@ -3535,179 +4063,6 @@ a.rv-gif-result-title:hover {
 
 .bm-menu-item.danger {
   color: #ff6b81;
-}
-
-.rv-playlist-newbox {
-  position: relative;
-  display: flex;
-  align-items: center;
-  flex: 0 1 108px;
-  min-width: 84px;
-  height: 32px;
-  padding-right: 2px;
-  border-radius: var(--radius-sm);
-  background: #050505;
-}
-
-.rv-playlist-newbox .site-input {
-  flex: 1;
-  width: auto;
-  min-width: 0;
-  height: 32px;
-  padding: 0 4px 0 10px;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: #5c5c62;
-  font-size: 13px;
-  font-weight: 400;
-  line-height: 32px;
-}
-
-.rv-playlist-newbox .site-input:focus {
-  outline: none;
-  box-shadow: none;
-  border: 0;
-}
-
-.rv-playlist-newbox .site-input::placeholder {
-  color: #5c5c62;
-  font-weight: 400;
-}
-
-.rv-playlist-gear {
-  appearance: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: 0 0 28px;
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: #5c5c62;
-  cursor: pointer;
-}
-
-.rv-playlist-gear svg {
-  display: block;
-  width: 15px;
-  height: 15px;
-}
-
-.rv-playlist-gear:hover,
-.rv-playlist-gear[aria-expanded='true'] {
-  color: var(--text);
-}
-
-.rv-playlist-scope-menu {
-  position: absolute;
-  right: 0;
-  bottom: calc(100% + 6px);
-  z-index: 2;
-  min-width: 148px;
-  padding: 6px;
-  border-radius: var(--radius-sm);
-  background: var(--surface);
-  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.5);
-}
-
-.rv-playlist-scope-menu[hidden] {
-  display: none;
-}
-
-.btn.primary.rv-playlist-add {
-  box-sizing: border-box;
-  flex: 0 0 32px;
-  width: 32px;
-  height: 32px;
-  padding: 0;
-  border-radius: var(--radius-sm);
-  color: #fff;
-  line-height: 0;
-}
-
-.btn.primary.rv-playlist-add svg {
-  display: block;
-}
-
-.rv-playlist-scope-menu .rv-az-seg-btn {
-  padding: 7px 8px;
-  font-size: 12px;
-}
-
-.rv-note-count {
-  color: var(--muted);
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-}
-
-.rv-popover-msg {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  color: var(--muted);
-  font-size: 11px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.rv-popover-empty {
-  margin: 0;
-  padding: 6px 2px;
-  color: var(--muted);
-  font-size: 12px;
-}
-
-.rv-playlist-list {
-  display: flex;
-  flex-direction: column;
-  gap: 0;
-  max-height: 200px;
-  overflow-y: auto;
-  scrollbar-gutter: stable;
-}
-
-.rv-playlist-item {
-  appearance: none;
-  box-sizing: border-box;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  margin: 0;
-  padding: 7px 8px;
-  border: 0;
-  border-radius: var(--radius-xs);
-  background: transparent;
-  color: var(--text);
-  font: 400 13px/1.2 var(--font-body);
-  text-align: left;
-  cursor: pointer;
-}
-
-.rv-playlist-item:hover,
-.rv-playlist-item.on {
-  background: rgba(255, 255, 255, 0.07);
-}
-
-.rv-playlist-name {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.rv-playlist-count {
-  flex: 0 0 auto;
-  min-width: 1.25em;
-  color: var(--muted);
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-  text-align: right;
 }
 
 .rv-map {
@@ -4067,7 +4422,7 @@ a.rv-gif-result-title:hover {
   overflow-x: hidden;
   overflow-y: auto;
   padding: 12px 14px;
-  border-radius: var(--radius);
+  border-radius: var(--ds-r-lg, 20px);
   background: rgba(10, 10, 10, 0.9);
 }
 
@@ -4087,7 +4442,7 @@ a.rv-gif-result-title:hover {
 .rv-player {
   padding: 4px 6px;
   margin: 0 -6px;
-  border-radius: var(--radius-xs);
+  border-radius: 15px;
   background: transparent;
   transition: opacity 0.2s var(--ease-smooth), background 0.15s var(--ease-smooth);
 }
@@ -4164,7 +4519,7 @@ a.rv-gif-result-title:hover {
   flex: 1;
   min-width: 0;
   height: 22px;
-  border-radius: 3px;
+  border-radius: var(--ds-r-pill, 999px);
   background: rgba(0, 0, 0, 0.55);
   overflow: hidden;
 }
@@ -4175,6 +4530,8 @@ a.rv-gif-result-title:hover {
   left: 0;
   bottom: 0;
   width: 100%;
+  /* Round at the health end too, so a low bar is a small ellipse. */
+  border-radius: inherit;
   transition: width 0.12s linear;
 }
 
@@ -4191,7 +4548,7 @@ a.rv-gif-result-title:hover {
   z-index: 1;
   display: block;
   overflow: hidden;
-  padding: 0 8px;
+  padding: 0 11px;
   color: #ffffff;
   font-family: var(--font-body);
   font-size: 13px;
@@ -4321,6 +4678,11 @@ a.rv-gif-result-title:hover {
   font-variant-numeric: tabular-nums;
   cursor: pointer;
   overflow: visible;
+}
+
+/* A round without the picked player's kills or deaths leaves the strip. */
+.rv-round[hidden] {
+  display: none;
 }
 
 .rv-round:last-child {
@@ -4632,6 +4994,11 @@ a.rv-gif-result-title:hover {
 
 .rv-scrub-phase.defused {
   background: #1f3d2f;
+}
+
+/* The parts a picked player's kills or deaths play (the skull). */
+.rv-scrub-phase.cut {
+  background: rgba(255, 255, 255, 0.3);
 }
 
 .rv-scrub-fill {
@@ -5602,7 +5969,7 @@ a.rv-gif-result-title:hover {
 
 .st-filters {
   --st-ctrl-h: 32px;
-  --st-ctrl-bg: #050505;
+  --st-ctrl-bg: var(--ds-fill);
   --st-ctrl-bg-on: #141414;
   --st-ctrl-radius: var(--radius-sm);
   --st-ctrl-text: #5c5c62;
@@ -6128,7 +6495,7 @@ a.rv-gif-result-title:hover {
   padding: 0 10px;
   border: 0;
   border-radius: var(--radius-sm);
-  background: #050505;
+  background: var(--ds-fill);
   color: #5c5c62;
   font: 400 13px var(--font-body);
 }
@@ -6168,7 +6535,7 @@ a.rv-gif-result-title:hover {
   padding: 0 10px;
   border: 0;
   border-radius: var(--radius-sm);
-  background: #050505;
+  background: var(--ds-fill);
   color: #5c5c62;
   font-weight: 400;
 }
@@ -6385,7 +6752,7 @@ a.rv-gif-result-title:hover {
   padding: 0 4px;
   border: 0;
   border-radius: 6px;
-  background: #050505;
+  background: var(--ds-fill);
   color: var(--text);
   font: inherit;
   font-variant-numeric: tabular-nums;
@@ -7628,7 +7995,7 @@ a.rv-similar-item:hover {
   height: 32px;
   min-height: 32px;
   border: 0;
-  background: #050505;
+  background: var(--ds-fill);
   color: #5c5c62;
   font-weight: 400;
   font-size: 12px;
@@ -8251,7 +8618,7 @@ a.rv-similar-item:hover {
 
 .ch-side {
   --ch-ctrl-h: 32px;
-  --ch-ctrl-bg: #050505;
+  --ch-ctrl-bg: var(--ds-fill);
   --ch-ctrl-bg-on: #141414;
   --ch-ctrl-radius: var(--radius-sm);
   --ch-ctrl-text: #5c5c62;
@@ -9449,7 +9816,7 @@ table.ch-table tbody tr:hover {
 .st-scope,
 .rp-demo-empty,
 .rp-section-hint {
-  font-weight: 200;
+  font-weight: 400;
 }
 
 /* ---- Ownership: date over "by @user" ------------------------------------ */
@@ -9843,7 +10210,7 @@ table.rp-mine-table td.rp-mine-match {
   padding: 0 28px 0 10px;
   border: 0;
   border-radius: var(--radius-sm);
-  background-color: #050505;
+  background-color: var(--ds-fill);
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath fill='%235c5c62' d='M1 1l4 4 4-4'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
   background-position: right 10px center;
@@ -10673,7 +11040,7 @@ table.rp-mine-table td.rp-mine-match {
 .tm-member-name {
   color: var(--text);
   flex: 1 1 auto;
-  min-width: 96px;
+  min-width: 84px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -10768,7 +11135,7 @@ table.rp-mine-table td.rp-mine-match {
 
 .tm-demo-when {
   color: var(--muted);
-  font: 200 12px var(--font-body);
+  font: 400 12px var(--font-body);
   font-variant-numeric: tabular-nums;
   width: 62px;
 }
@@ -10783,11 +11150,11 @@ table.rp-mine-table td.rp-mine-match {
 
 .tm-demo-map {
   color: var(--muted);
-  font: 200 12px var(--font-body);
+  font: 400 12px var(--font-body);
 }
 
 .tm-demo .rp-by {
-  font: 200 11px var(--font-body);
+  font: 400 11px var(--font-body);
 }
 
 .tm-row {
@@ -11725,7 +12092,7 @@ table.rp-mine-table td.rp-mine-match {
   max-width: min(100%, 640px);
   height: auto;
   border-radius: var(--radius-sm);
-  background: #050505;
+  background: var(--ds-fill);
 }
 
 .doc-embed-gif figcaption {
@@ -12072,209 +12439,106 @@ table.rp-mine-table td.rp-mine-match {
 }
 
 .sb-table {
-  --sb-cols: 10;
+  --sb-cols: 7;
   width: 100%;
   /*
-   * A floor for the role columns.
-   *
-   * The fixed columns below add up to 672px and do not shrink, so in a narrow
-   * container (a small window, or zoomed in, where the section's CSS width
-   * halves) they would take everything and leave the role columns 30px wide to
-   * hold a whole round of instructions. Past this width the wrapper scrolls
-   * instead, which is the right trade: horizontal scroll is a nuisance, an
-   * unreadable column is useless. `--sb-cols` counts every column and seven of
-   * them are the fixed ones, so the rest are the roles.
+   * A floor for the role columns. Name, description and the row's buttons
+   * keep their widths, so in a narrow container (a small window, or zoomed
+   * in) the wrapper scrolls instead of squeezing the notes. `--sb-cols`
+   * counts every column; three of them are the fixed ones.
    */
-  min-width: calc(672px + (var(--sb-cols) - 7) * 150px);
-  border-collapse: collapse;
+  min-width: calc(474px + (var(--sb-cols) - 3) * 130px);
+  border-collapse: separate;
+  border-spacing: 0;
   table-layout: fixed;
   font: 500 12px var(--font-body);
 }
 
 /*
- * Column widths.
- *
- * These used to be an even `100% / cols` split, which is why Economy sat in a
- * column three times wider than the longest thing it can ever hold ("Full buy
- * + AWP") while the role columns, the ones actually holding writing, were the
- * same narrow width as everything else.
- *
- * So: the fixed columns are sized to their own content and the role columns
- * are left `auto`. Under `table-layout: fixed` the auto columns split whatever
- * is left EQUALLY, which is both what makes them wide and what keeps them
- * matched to each other however many players a side has.
- *
- * The widths are px against the table's own 12px body font, and the section is
- * scaled with `zoom`, so text and column scale together and the fit holds at
- * every zoom step. Zooming out gives the role columns proportionally more,
- * because the fixed ones stop growing once their content fits.
+ * Column widths: the fixed columns are sized to what they hold and the role
+ * columns are left `auto`, so under `table-layout: fixed` they split the rest
+ * equally. The section is scaled with `zoom`, so the fit holds at every zoom.
  */
 .sb-table col.sb-col-name {
-  width: 130px;
-}
-
-/* Sized to "Full buy + AWP" and "Cheap exec", the longest option in each. */
-.sb-table col.sb-col-econ {
-  width: 106px;
-}
-
-.sb-table col.sb-col-cat {
-  width: 96px;
+  width: 180px;
 }
 
 .sb-table col.sb-col-desc {
-  width: 120px;
+  width: 210px;
 }
 
-.sb-table col.sb-col-links {
-  width: 68px;
+/* The settings and delete buttons, side by side. */
+.sb-table col.sb-col-actions {
+  width: 84px;
 }
 
-.sb-table col.sb-col-players {
-  width: 112px;
-}
-
-/* The icon and its hit area, nothing more. */
-.sb-table col.sb-col-del {
-  width: 40px;
-}
-
+/* No grid: each row is a line of fields with space around them. */
 .sb-table th,
 .sb-table td {
-  padding: 6px 8px;
+  padding: 5px 4px;
   text-align: left;
   vertical-align: top;
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  border: 0;
+  background: transparent;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
+.sb-table th:first-child,
+.sb-table td:first-child {
+  padding-left: 0;
+}
+
+.sb-table th:last-child,
+.sb-table td:last-child {
+  padding-right: 0;
+}
+
 .sb-table th {
-  color: var(--muted);
-  font: 500 10px var(--font-body);
-  letter-spacing: 0.02em;
+  padding-top: 0;
+  padding-bottom: 2px;
   white-space: nowrap;
-  background: rgba(0, 0, 0, 0.25);
 }
 
 .sb-table td {
   white-space: nowrap;
 }
 
-.sb-row.sb-t td,
-.sb-empty.sb-t td,
-.sb-add-row.sb-t td {
-  background: #1c0606;
-}
-
-.sb-row.sb-ct td,
-.sb-empty.sb-ct td,
-.sb-add-row.sb-ct td {
-  background: #091626;
-}
-
 .sb-empty td {
-  color: var(--muted);
+  padding: 8px 0;
   font: 500 12px var(--font-body);
-  padding: 10px 8px;
 }
 
 .sb-add-row td {
-  padding: 6px 8px;
-}
-
-.sb-select {
-  min-width: 0;
-  max-width: none;
-  width: 100%;
-}
-
-.sb-cell-econ,
-.sb-cell-cat {
-  padding: 0 !important;
-  text-align: center;
-  vertical-align: middle !important;
-  font: 600 11px var(--font-body);
-  color: #fff;
-}
-
-.sb-cell-select {
-  appearance: none;
-  -webkit-appearance: none;
-  box-sizing: border-box;
-  display: block;
-  width: 100%;
-  min-height: 34px;
-  height: 100%;
-  margin: 0;
-  padding: 6px 8px;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  text-align: center;
-  text-align-last: center;
-  cursor: pointer;
-}
-
-.sb-cell-select:focus {
-  outline: 1px solid rgba(255, 255, 255, 0.25);
-  outline-offset: -1px;
-}
-
-.sb-cell-select option {
-  color: #111;
-  background: #fff;
+  padding: 10px 0 0;
 }
 
 .sb-input {
   box-sizing: border-box;
+  display: block;
   width: 100%;
   min-width: 0;
   max-width: none;
-  height: 28px;
+  height: 32px;
   margin: 0;
-  padding: 0 8px;
+  padding: 0 14px;
   border: 0;
-  border-radius: 3px;
-  background: rgba(0, 0, 0, 0.35);
-  color: var(--text);
   font: 500 12px var(--font-body);
 }
 
-.sb-input:focus {
-  outline: 1px solid rgba(255, 255, 255, 0.18);
-}
-
-.sb-cell-name .sb-input,
 .sb-cell-desc .sb-input {
-  min-width: 0;
-  max-width: none;
+  min-height: 32px;
 }
 
-.sb-cell-name {
-  vertical-align: middle;
-}
-
-.sb-cell-name .sb-input {
-  height: 28px;
-}
-
-.sb-cell-desc .sb-input {
-  min-height: 28px;
-}
-
-.sb-cell-links {
+.sb-cell-actions {
   position: relative;
   overflow: visible;
-  vertical-align: middle;
-  text-align: center;
 }
 
-.sb-role-h,
-.sb-cell-role {
-  box-sizing: border-box;
+.sb-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 4px;
 }
 
 .sb-role-h-text {
@@ -12282,33 +12546,22 @@ table.rp-mine-table td.rp-mine-match {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  text-align: center;
 }
 
 .sb-cell-role {
   white-space: normal;
-  vertical-align: top;
 }
 
 .sb-role-wrap {
   display: block;
   min-width: 0;
   height: 100%;
-  padding: 3px;
-  border-radius: 5px;
-  box-shadow: inset 0 0 0 1px rgba(255, 70, 70, 0.55);
   cursor: grab;
-}
-
-.sb-row.sb-ct .sb-role-wrap {
-  box-shadow: inset 0 0 0 1px rgba(91, 159, 212, 0.55);
 }
 
 .sb-role-wrap.is-dragging {
   opacity: 0.5;
-}
-
-.sb-role-wrap.is-drop-target {
-  box-shadow: inset 0 0 0 1px var(--text);
 }
 
 .sb-role-note {
@@ -12316,39 +12569,44 @@ table.rp-mine-table td.rp-mine-match {
   width: 100%;
   min-width: 0;
   max-width: none;
-  min-height: 28px;
-  height: 28px;
-  padding: 5px 8px;
+  min-height: 32px;
+  height: 32px;
+  padding: 8px 14px;
   resize: none;
   overflow: hidden;
   white-space: pre-wrap;
-  line-height: 1.35;
+  line-height: 16px;
   box-sizing: border-box;
   cursor: grab;
 }
 
+/* Read only: the same shapes, as text. */
+.sb-text,
+.sb-role-text {
+  box-sizing: border-box;
+  min-height: 32px;
+  padding: 8px 14px;
+  line-height: 16px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 /* Compact: clip role text until hover/focus. Full: always expanded. */
 .sb-maps.is-compact .sb-row:not(:hover):not(:focus-within) .sb-role-note {
-  height: 28px !important;
-  max-height: 28px;
+  height: 32px !important;
+  max-height: 32px;
   white-space: nowrap;
   text-overflow: ellipsis;
+  /* A note's second line would show in the bottom padding: cut there. The
+     pill is the wrap's fill, so only text is clipped. */
+  clip-path: inset(0 0 8px 0);
 }
 
-.sb-maps.is-compact .sb-row:not(:hover):not(:focus-within) input[data-sb-field="description"] {
-  height: 28px !important;
-}
-
-.sb-maps.is-compact .sb-row:not(:hover):not(:focus-within) .sb-cell-role {
-  max-height: 40px;
+.sb-maps.is-compact .sb-row:not(:hover):not(:focus-within) .sb-role-text {
+  max-height: 32px;
   overflow: hidden;
-}
-
-.sb-maps.is-compact .sb-row:hover .sb-cell-role,
-.sb-maps.is-compact .sb-row:focus-within .sb-cell-role,
-.sb-maps.is-full .sb-cell-role {
-  max-height: none;
-  overflow: visible;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .sb-maps.is-compact .sb-row:hover .sb-role-note,
@@ -12359,277 +12617,9 @@ table.rp-mine-table td.rp-mine-match {
   max-height: none;
 }
 
-.sb-links {
-  position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 100%;
-  min-width: 0;
-}
-
-.sb-cell-visible,
-.sb-cell-del {
-  text-align: center;
-  vertical-align: middle;
-}
-
-/* ---- delete ------------------------------------------------------------- */
-
-/* An icon, not a word: the column is now as wide as the icon and no wider. */
-.sb-del-btn {
-  appearance: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  border: 0;
-  border-radius: 3px;
-  background: transparent;
-  color: var(--muted);
-  cursor: pointer;
-}
-
-.sb-del-btn svg {
-  display: block;
-  width: 16px;
-  height: 16px;
-  /* The file ships a hard-coded grey fill; follow the button instead. */
-  fill: currentColor;
-}
-
-.sb-del-btn:hover {
-  background: rgba(224, 68, 68, 0.14);
-  color: #e07070;
-}
-
-.sb-del-btn:focus-visible {
-  outline: 1px solid rgba(255, 255, 255, 0.35);
-  outline-offset: -1px;
-}
-
-/* ---- links -------------------------------------------------------------- */
-
-.sb-link-btn {
-  appearance: none;
-  box-sizing: border-box;
-  width: 100%;
-  height: 24px;
-  padding: 0 6px;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  border-radius: 3px;
-  background: rgba(0, 0, 0, 0.35);
-  color: var(--text);
-  font: 500 11px var(--font-body);
-  text-align: center;
-  cursor: pointer;
-}
-
-.sb-link-btn.is-empty {
-  color: var(--muted);
-}
-
-.sb-link-btn:hover {
-  border-color: rgba(255, 255, 255, 0.3);
-}
-
-.sb-links-menu {
-  position: absolute;
-  top: calc(100% + 4px);
-  left: 0;
-  z-index: 20;
-  min-width: 180px;
-  max-height: 220px;
-  overflow-y: auto;
-  padding: 6px;
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  background: #121212;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
-  text-align: left;
-}
-
-.sb-links-item {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.sb-links-open {
-  appearance: none;
-  flex: 1;
-  min-width: 0;
-  padding: 5px 6px;
-  border: 0;
-  border-radius: 3px;
-  background: transparent;
-  color: var(--text);
-  font: 500 11px var(--font-body);
-  text-align: left;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.sb-links-open:hover {
-  background: rgba(255, 255, 255, 0.06);
-}
-
-.sb-links-del {
-  appearance: none;
-  width: 20px;
-  height: 20px;
-  padding: 0;
-  border: 0;
-  border-radius: 3px;
-  background: transparent;
-  color: var(--muted);
-  font: 600 13px/1 var(--font-body);
-  cursor: pointer;
-}
-
-.sb-links-del:hover {
-  color: #e07070;
-}
-
-.sb-links-add {
-  appearance: none;
-  width: 100%;
-  margin-top: 4px;
-  padding: 5px 6px;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  border-radius: 3px;
-  background: transparent;
-  color: var(--text);
-  font: 500 11px var(--font-body);
-  text-align: center;
-  cursor: pointer;
-}
-
-.sb-links-add:hover {
-  border-color: rgba(255, 255, 255, 0.3);
-}
-
-/* The All row sits above the players it overrides. */
-.sb-visible-all {
-  border-bottom: 1px solid var(--border);
-  margin-bottom: 4px;
-  padding-bottom: 6px;
-}
-
-.sb-check {
-  width: 16px;
-  height: 16px;
-  margin: 0;
-  accent-color: #c44;
-  cursor: pointer;
-}
-
-.sb-row.sb-ct .sb-check {
-  accent-color: #4a7ec8;
-}
-
-.sb-cell-visible {
-  position: relative;
-  overflow: visible;
-}
-
-.sb-visible {
-  position: relative;
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  width: 100%;
-}
-
-.sb-visible-btn {
-  appearance: none;
-  box-sizing: border-box;
-  width: 100%;
-  min-width: 0;
-  max-width: none;
-  height: 28px;
-  padding: 0 8px;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  border-radius: 3px;
-  background: rgba(0, 0, 0, 0.35);
-  color: var(--text);
-  font: 500 11px var(--font-body);
-  text-align: left;
-  cursor: pointer;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.sb-visible-btn:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
-}
-
-.sb-visible-menu {
-  position: absolute;
-  top: calc(100% + 4px);
-  left: 0;
-  z-index: 20;
-  min-width: 160px;
-  max-height: 220px;
-  overflow-y: auto;
-  padding: 6px;
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  background: #121212;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
-}
-
-.sb-visible-item {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 5px 6px;
-  border-radius: 3px;
-  font: 500 12px var(--font-body);
-  color: var(--text);
-  cursor: pointer;
-}
-
-.sb-visible-item:hover {
-  background: rgba(255, 255, 255, 0.06);
-}
-
-.sb-cell-del {
-  text-align: center;
-}
-
 .sb-add {
   appearance: none;
-  display: block;
-  box-sizing: border-box;
-  width: 100%;
-  height: 30px;
-  margin: 0;
-  padding: 0;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: 3px;
-  background: rgba(0, 0, 0, 0.25);
-  color: var(--text);
-  font: 600 12px/1 var(--font-body);
-  letter-spacing: 0.02em;
-  text-align: center;
   cursor: pointer;
-}
-
-.sb-add-row.sb-t .sb-add:hover {
-  border-color: rgba(224, 112, 112, 0.5);
-  color: #e07070;
-}
-
-.sb-add-row.sb-ct .sb-add:hover {
-  border-color: rgba(111, 154, 214, 0.5);
-  color: #6f9ad6;
 }
 
 .sb-maps > .sb-map + .sb-map,
@@ -13506,7 +13496,7 @@ table.rp-mine-table td.rp-mine-match {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   overflow: hidden;
-  background: #050505;
+  background: var(--ds-fill);
 }
 
 @media (max-width: 1100px) {
@@ -13659,7 +13649,7 @@ table.rp-mine-table td.rp-mine-match {
   position: relative;
   min-width: 0;
   min-height: 280px;
-  background: #050505;
+  background: var(--ds-fill);
   overscroll-behavior: none;
 }
 
@@ -13952,7 +13942,7 @@ a.ua-link:visited {
   }
 
   .rv-player-name {
-    padding: 0 6px;
+    padding: 0 8px;
     font-size: 11px;
     line-height: 18px;
   }
@@ -14043,8 +14033,8 @@ a.ua-link:visited {
 
   .rv-clock-row {
     column-gap: 8px;
-    width: min(420px, calc(100% - 16px));
-    padding: 5px 12px;
+    max-width: calc(100% - 16px);
+    padding: 5px 14px;
   }
 
   .rv-clock-side {
@@ -14424,7 +14414,7 @@ a.ua-link:visited {
   .tm-shell
 ) {
   --aim-ctrl-h: 32px;
-  --aim-ctrl-bg: #050505;
+  --aim-ctrl-bg: var(--ds-fill);
   --aim-ctrl-text: #5c5c62;
 }
 
@@ -14468,7 +14458,7 @@ a.ua-link:visited {
   min-height: 72px;
   border: 0;
   border-radius: var(--radius-sm);
-  background: var(--aim-ctrl-bg, #050505);
+  background: var(--aim-ctrl-bg, var(--ds-fill));
   color: var(--aim-ctrl-text, #5c5c62);
   font-weight: 400;
   outline: none;
@@ -15201,4 +15191,739 @@ a.ua-link:visited {
    on. Amber rather than the active colour, matching the dialog's sync bar. */
 .rv-tool#rv-comms.needs-sync {
   color: #fbbf24;
+}
+
+/* ---- 3D: volume and aim analysis ------------------------------------------ */
+/* The volume slider opens out of its speaker on hover; the aim analysis button
+   lights red while the analysis is on, and its options sit in a menu above. */
+[data-only3d][hidden] {
+  display: none !important;
+}
+.rv-volume {
+  display: flex;
+  align-items: center;
+}
+.rv-volume .rv-volume-range {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 0;
+  height: 30px;
+  margin: 0;
+  padding: 0;
+  opacity: 0;
+  background: transparent;
+  cursor: pointer;
+  transition: width 0.15s ease, opacity 0.15s ease, margin 0.15s ease;
+}
+.rv-volume:hover .rv-volume-range,
+.rv-volume:focus-within .rv-volume-range {
+  width: 88px;
+  margin: 0 8px 0 4px;
+  opacity: 1;
+}
+.rv-volume .rv-volume-range::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: linear-gradient(
+    to right,
+    var(--ds-text-2) var(--fill, 100%),
+    rgba(255, 255, 255, 0.14) var(--fill, 100%)
+  );
+}
+.rv-volume .rv-volume-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 12px;
+  height: 12px;
+  margin-top: -4px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--ds-text);
+}
+.rv-volume .rv-volume-range::-moz-range-track {
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.14);
+}
+.rv-volume .rv-volume-range::-moz-range-progress {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--ds-text-2);
+}
+.rv-volume .rv-volume-range::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--ds-text);
+}
+
+/* The lines and calls over the 3D view: above the flash, under the crosshair. */
+.rv-map .c3-aim-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 6;
+  pointer-events: none;
+}
+/* The numbers, in a strip under the clock and as wide as it, kept clear of
+   the mini radar in the top left corner. */
+.rv-map .c3-aim-stats {
+  position: absolute;
+  top: 58px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 6;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px 4px;
+  width: min(560px, calc(100% - 600px));
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: rgba(0, 0, 0, 0.72);
+  color: var(--ds-text);
+  font: 500 12px/1.2 var(--ds-font);
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  transition: opacity 0.15s;
+}
+.rv-map .c3-aim-canvas[hidden],
+.rv-map .c3-aim-stats[hidden] {
+  display: none;
+}
+.rv-map .c3-aim-stats.is-busy {
+  opacity: 0.5;
+}
+.c3-aim-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  min-width: 84px;
+}
+.c3-aim-k {
+  color: var(--ds-text-3);
+  font-size: 11px;
+}
+.c3-aim-v {
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.c3-aim-v > span + span {
+  margin-left: 7px;
+}
+.c3-aim-over {
+  color: #f5a623;
+}
+.c3-aim-good {
+  color: #3ddc6b;
+}
+.c3-aim-under {
+  color: #46c8ff;
+}
+.rv-map.is-3d.is-radar-overview .c3-aim-canvas,
+.rv-map.is-3d.is-radar-overview .c3-aim-stats {
+  visibility: hidden;
+}
+/* Immerse: the CS2 HUD's clock and player boxes own the top 66px. */
+.rv-timeline.is-3d-immerse .rv-map .c3-aim-stats {
+  top: 76px;
+}
+
+/* ---- Transport, 3D settings, score bar (user, 2026-12-06) -----------------
+   Two pills: playback (rewind, play, forward, speed), then the view's tools
+   (pencil, keypresses, aim analysis, X-ray, sidebars, volume). Circle
+   buttons, the shortcut printed faintly under each icon. */
+.rv-timeline .rv-transport {
+  gap: 8px;
+}
+.rv-timeline .rv-transport-group {
+  gap: 2px;
+  padding: 4px;
+  border-radius: var(--ds-r-pill);
+  background: rgba(12, 12, 12, 0.94);
+}
+.rv-timeline .rv-transport .rv-tp {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--rv-ink);
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+.rv-timeline .rv-transport .rv-tp:hover {
+  background: var(--ds-fill);
+  color: #ffffff;
+}
+.rv-timeline .rv-transport .rv-tp.active {
+  background: var(--ds-accent-soft);
+  color: var(--ds-accent);
+}
+.rv-timeline .rv-transport .rv-speed {
+  width: auto;
+  min-width: 40px;
+  padding: 0 7px;
+  border-radius: var(--ds-r-pill);
+}
+/* The icon sits a little high to leave the bottom of the circle to its key. */
+.rv-tp-ic {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 18px;
+  transform: translateY(-4px);
+  font: 600 12px/1 var(--ds-font);
+  letter-spacing: 0.02em;
+  font-variant-numeric: tabular-nums;
+}
+.rv-timeline .rv-transport .rv-tp-ic svg,
+.rv-timeline .rv-transport .rv-tp-ic .ds-ic {
+  width: 18px;
+  height: 18px;
+}
+.rv-kbd {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 3px;
+  font: 600 8px/1 var(--ds-font);
+  letter-spacing: 0.03em;
+  text-align: center;
+  color: rgba(255, 255, 255, 0.3);
+  pointer-events: none;
+}
+.rv-timeline .rv-transport .rv-tp.active .rv-kbd {
+  color: rgba(255, 43, 54, 0.55);
+}
+.rv-timeline .rv-tools-draw {
+  padding: 4px 6px;
+  border-radius: var(--ds-r-pill);
+}
+.rv-spectating {
+  border-radius: var(--ds-r-pill);
+  padding: 5px 12px;
+}
+
+/* The gear in the bottom right corner, and its menu above it. */
+.rv-map .rv-viewmode {
+  z-index: 9;
+}
+.rv-timeline .rv-viewmode-btn {
+  width: 42px;
+  height: 42px;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(12, 12, 12, 0.94);
+  color: var(--rv-ink);
+  transition: background 0.15s, color 0.15s;
+}
+.rv-timeline .rv-viewmode-btn:hover,
+.rv-timeline .rv-viewmode-btn.is-open {
+  border: 0;
+  background: #1e1e1e;
+  color: #ffffff;
+}
+.rv-timeline .rv-viewmode-btn svg {
+  width: 20px;
+  height: 20px;
+}
+.rv-set3d {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 10px);
+  z-index: 12;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  /* As wide as the page it shows (the grid below), no wider. */
+  box-sizing: border-box;
+  width: max-content;
+  min-width: 220px;
+  max-width: calc(100vw - 24px);
+  max-height: min(560px, calc(100vh - 220px));
+  overflow: hidden;
+}
+/* The pages scroll when a long one (the keys) is taller than the room; the
+   header under them stays put. */
+.rv-set3d-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.rv-set3d-scroll {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 auto;
+  min-height: 0;
+  /* Sideways clipped: a page sliding in would otherwise bring up a
+     horizontal scrollbar for the length of the slide. */
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+/* Only the box moves while it changes size (setTab pins the body). */
+.rv-set3d.is-sizing {
+  transition: width 0.26s cubic-bezier(0.2, 0.8, 0.2, 1), height 0.26s cubic-bezier(0.2, 0.8, 0.2, 1);
+  will-change: width, height;
+}
+.rv-set3d[hidden] {
+  display: none;
+}
+/* A page change: the menu eases to the new page's size while the page
+   slides in from the side it was stepped to (settings3d.js setTab). */
+.rv-set3d-pane.is-entering {
+  animation: rv-set3d-in 0.26s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+@keyframes rv-set3d-in {
+  from {
+    opacity: 0;
+    transform: translateX(var(--rv-set3d-from, 0));
+  }
+}
+/* The menu's footer: < icon Name >, the chevrons stepping round the pages.
+   Under the pages, so it stays put by the gear while the menu grows up and left. */
+.rv-set3d-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 6px;
+}
+.rv-set3d-step {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--ds-text-2);
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+.rv-set3d-step:hover {
+  background: var(--ds-fill);
+  color: var(--ds-text);
+}
+.rv-set3d-title {
+  min-width: 0;
+  display: flex;
+  justify-content: center;
+}
+.rv-set3d-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ds-text);
+  font: 600 14px/1 var(--ds-font);
+  white-space: nowrap;
+}
+.rv-set3d-name[hidden] {
+  display: none;
+}
+/* The camera switch: the icon alone and dimmed until chosen, then the icon
+   and its name in white on a fill a step up from the menu. */
+.rv-set3d-modes {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.rv-set3d-mode {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 32px;
+  min-width: 32px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: var(--ds-r-pill);
+  background: none;
+  color: var(--ds-text);
+  opacity: 0.45;
+  font: 600 13px/1 var(--ds-font);
+  cursor: pointer;
+  transition: opacity 0.15s, background 0.15s, padding 0.2s var(--ds-ease);
+}
+.rv-set3d-mode:hover {
+  opacity: 0.75;
+}
+.rv-set3d-mode .ds-ic {
+  flex: none;
+}
+.rv-set3d-mode-lbl {
+  max-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  opacity: 0;
+  transition: max-width 0.2s var(--ds-ease), margin 0.2s var(--ds-ease), opacity 0.15s;
+}
+.rv-set3d-mode.active {
+  padding: 0 14px 0 10px;
+  background: var(--ds-fill-2);
+  color: #ffffff;
+  opacity: 1;
+}
+.rv-set3d-mode.active .rv-set3d-mode-lbl {
+  max-width: 120px;
+  margin-left: 7px;
+  opacity: 1;
+}
+.rv-set3d-lbl {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+/* Rows that switch something: a red tick on what is drawn, or an icon of
+   their own that turns red when on. The fill only on hover. */
+.rv-set3d-opt {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 32px;
+  margin: 0;
+  padding: 0 14px 0 10px;
+  border: 0;
+  border-radius: var(--ds-r-pill);
+  background: none;
+  color: var(--ds-text-2);
+  font: 500 13px/1 var(--ds-font);
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  transition: background 0.15s, color 0.15s, opacity 0.15s;
+}
+.rv-set3d-opt:hover {
+  background: var(--ds-fill);
+  color: var(--ds-text);
+}
+.rv-set3d-opt > input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.rv-set3d-opt .ds-ic {
+  flex: none;
+  color: var(--ds-accent);
+  opacity: 0;
+}
+.rv-set3d-opt:has(input:checked),
+.rv-set3d-opt.is-on {
+  color: var(--ds-text);
+}
+.rv-set3d-opt:has(input:checked) .ds-ic {
+  opacity: 1;
+}
+.rv-set3d-opt.is-icon .ds-ic {
+  color: var(--ds-text-3);
+  opacity: 1;
+}
+.rv-set3d-opt.is-icon:has(input:checked) .ds-ic,
+.rv-set3d-opt.is-icon.is-on .ds-ic {
+  color: var(--ds-accent);
+}
+.rv-set3d-kbd {
+  margin-left: auto;
+  color: var(--ds-text-3);
+  font: 600 10px/1 var(--ds-font);
+}
+.rv-set3d-pane[data-pane='aim'] {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.rv-set3d-pane[data-pane='aim'][hidden] {
+  display: none;
+}
+/* The parts are kept while the analysis is off, just not drawn. */
+.rv-set3d-pane.is-off .rv-set3d-opt:not(.is-master) {
+  opacity: 0.45;
+}
+.rv-set3d-pane[hidden],
+.rv-set3d-custom[hidden] {
+  display: none;
+}
+/* A page is one grid of label, field and value, and every row takes its
+   columns from it (subgrid): the labels line up, and the page is as wide as
+   its longest label, its widest field and its widest value. */
+.rv-set3d-pane:not([data-pane='aim']):not([hidden]) {
+  display: grid;
+  grid-template-columns: max-content minmax(128px, 1fr) max-content;
+  column-gap: 10px;
+  row-gap: 8px;
+  align-items: center;
+  padding: 0 8px;
+}
+.rv-set3d-row,
+.rv-set3d-custom:not([hidden]) {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: subgrid;
+  align-items: center;
+}
+.rv-set3d-row {
+  min-height: 32px;
+  color: var(--ds-text-2);
+  font: 500 13px/1 var(--ds-font);
+}
+.rv-set3d-row > span {
+  white-space: nowrap;
+}
+/* No sliders on this page, so no room kept for one. */
+.rv-set3d-pane[data-pane='view']:not([hidden]) {
+  grid-template-columns: max-content minmax(0, 1fr) max-content;
+}
+.rv-set3d-row.is-stack {
+  padding: 2px 0 6px;
+}
+.rv-set3d-row.is-stack > .rv-set3d-modes {
+  grid-column: 1 / -1;
+}
+.rv-set3d-row > .ds-seg,
+.rv-set3d-row > .rv-set3d-select,
+.rv-set3d-row > .rv-set3d-num {
+  grid-column: 2 / 4;
+}
+/* The hand is a switch on its own, no label in front of it. */
+.rv-set3d-row > .ds-seg.rv-set3d-hand {
+  grid-column: 1 / -1;
+}
+/* As wide as the option chosen, not the longest one (where field-sizing exists). */
+.rv-set3d-select {
+  field-sizing: content;
+}
+.rv-set3d-select,
+.rv-set3d-num {
+  height: 30px;
+  border-radius: var(--ds-r-pill);
+  background-color: var(--ds-fill);
+  color: var(--ds-text);
+  font-size: 13px;
+}
+/* A slider's value: reads as text, takes a typed number on a fill when
+   pointed at or typed in. Wide enough for -0.15, so the menu never resizes. */
+.rv-set3d-val {
+  box-sizing: border-box;
+  width: 48px;
+  height: 26px;
+  margin: 0;
+  padding: 0 7px;
+  border: 0;
+  border-radius: var(--ds-r-pill);
+  background: transparent;
+  color: var(--ds-text);
+  font: 600 12px/1 var(--ds-font);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  outline: none;
+  cursor: text;
+  transition: background 0.15s;
+}
+.rv-set3d-val:hover,
+.rv-set3d-val:focus {
+  background: var(--ds-fill);
+}
+.rv-set3d-val:focus {
+  text-align: center;
+}
+.rv-set3d-color {
+  grid-column: 2 / 4;
+  justify-self: end;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  cursor: pointer;
+}
+.rv-set3d-color::-webkit-color-swatch-wrapper {
+  padding: 0;
+}
+.rv-set3d-color::-webkit-color-swatch {
+  border: 0;
+  border-radius: 50%;
+}
+.rv-set3d-color::-moz-color-swatch {
+  border: 0;
+  border-radius: 50%;
+}
+.rv-set3d-range {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 24px;
+  margin: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.rv-set3d-range::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.14);
+}
+.rv-set3d-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 12px;
+  height: 12px;
+  margin-top: -4px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--ds-text);
+}
+.rv-set3d-range::-moz-range-track {
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.14);
+}
+.rv-set3d-range::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--ds-text);
+}
+.rv-set3d-chip {
+  grid-column: 1 / -1;
+  justify-self: center;
+  margin: 6px 0 2px;
+}
+.rv-set3d-chip .ds-ic {
+  opacity: 0;
+}
+.rv-set3d-chip:has(input:checked) .ds-ic {
+  opacity: 1;
+}
+
+/* Keys: the action, its key on a pill to the right. A press on the pill
+   waits for the next key (Escape keeps the old one). */
+.rv-set3d-pane[data-pane='keys']:not([hidden]) {
+  grid-template-columns: max-content minmax(24px, 1fr) max-content;
+  row-gap: 2px;
+}
+.rv-set3d-group {
+  grid-column: 1 / -1;
+  padding: 10px 0 4px;
+  color: var(--ds-text-3, var(--ds-text-2));
+  font: 600 11px/1 var(--ds-font);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.rv-set3d-group:first-child {
+  padding-top: 4px;
+}
+.rv-set3d-key {
+  grid-column: 3;
+  justify-self: end;
+  min-width: 44px;
+  height: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--ds-r-pill);
+  background: var(--ds-fill);
+  color: var(--ds-text-2);
+  font: 600 12px/26px var(--ds-font);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.15s var(--ds-ease), color 0.15s var(--ds-ease);
+}
+.rv-set3d-key:hover {
+  background: var(--ds-fill-2);
+  color: var(--ds-text);
+}
+.rv-set3d-key.is-changed {
+  color: var(--ds-text);
+}
+.rv-set3d-key.is-listening {
+  background: var(--ds-accent-soft);
+  color: var(--ds-accent);
+}
+/* The action that gave its key up, so the swap is seen. */
+.rv-set3d-key.is-swapped {
+  animation: rv-set3d-swap 1s var(--ds-ease);
+}
+@keyframes rv-set3d-swap {
+  0%,
+  40% {
+    background: var(--ds-fill-2);
+    color: #ffffff;
+  }
+}
+.rv-set3d-reset {
+  grid-column: 1 / -1;
+  justify-self: center;
+  height: 30px;
+  margin: 10px 0 4px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--ds-r-pill);
+  background: var(--ds-fill);
+  color: var(--ds-text);
+  font: 500 13px/30px var(--ds-font);
+  cursor: pointer;
+}
+.rv-set3d-reset:hover:not(:disabled) {
+  background: var(--ds-fill-2);
+}
+.rv-set3d-reset:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+/* The pencil's lines over the 3D view: on the screen, under the controls. */
+.rv-map .rv-ink3d {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 6;
+  pointer-events: none;
+}
+.rv-map .rv-ink3d[hidden] {
+  display: none;
+}
+.rv-map.is-3d.drawing .rv-3d-canvas {
+  cursor: crosshair;
+}
+.rv-map.is-3d.erasing .rv-3d-canvas {
+  cursor: cell;
+}
+
+/* The score bar as wide as what is in it: the odds sit beside the names
+   instead of out at the ends of a fixed width. The two sides stay equal,
+   so the clock stays in the middle. */
+.rv-clock-row {
+  width: max-content;
+  max-width: calc(100% - 32px);
+  border-radius: var(--ds-r-pill);
+  padding: 6px 20px;
+}
+.rv-clock-side.is-left {
+  justify-content: flex-end;
+}
+.rv-clock-team {
+  flex: 0 1 auto;
 }

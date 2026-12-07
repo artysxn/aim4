@@ -21,7 +21,11 @@
 // ---------------------------------------------------------------------------
 
 import * as THREE from 'three/webgpu';
-import { Fn, clamp, float, luminance, max, min, mix, pow, texture3D, uniform, vec3 } from 'three/webgpu';
+import { Fn, clamp, float, luminance, max, min, mix, pow, step, texture3D, uniform, vec3 } from 'three/webgpu';
+
+/** The exact sRGB curves, per channel, for a vec3 node in 0..1. */
+const linearToSrgb = (c) => mix(pow(max(c, vec3(0)), vec3(1 / 2.4)).mul(1.055).sub(0.055), c.mul(12.92), step(c, vec3(0.0031308)));
+const srgbToLinear = (d) => mix(pow(max(d, vec3(0)).add(0.055).div(1.055), vec3(2.4)), d.div(12.92), step(d, vec3(0.04045)));
 
 /**
  * The map's colour-correction volume as a 3D texture.
@@ -44,6 +48,86 @@ export function makeLut(bytes, dim) {
   return tex;
 }
 
+/**
+ * The game's own picture pipeline, as Source 2 runs it (ValveResourceFormat's
+ * renderer carries it step for step: post_processing.frag, PostProcessRenderer):
+ *
+ *   linear scene × exposure × 2^exposureBias × 2.8, clamped at the white point
+ *   (2^m_flWhitePoint, in stops), through the post volume's rational filmic
+ *   curve, divided by the curve at the white point, then sRGB.
+ *
+ * Four of the seven maps ship the usual filmic shoulder and toe (0.15, 0.5,
+ * 0.1, 0.2, 0.02, 0.3) with a white point of 4 stops; Dust 2, Mirage and Nuke
+ * ship a shoulder of 0, which leaves a straight line through the origin that
+ * clips at the white point. One Neutral curve tuned on Dust 2 drew all seven,
+ * which is why the filmic maps (Ancient, Anubis, Inferno, Cache) never looked
+ * like themselves: wrong toe, wrong shoulder, wrong exposure.
+ *
+ * On by default; `?cs2look=0` brings back the hand-tuned curve for comparison.
+ */
+export const CS2_LOOK = (() => {
+  try {
+    return new URLSearchParams(globalThis.location?.search || '').get('cs2look') !== '0';
+  } catch {
+    return true;
+  }
+})();
+
+/** Source 2's pre-tonemap scale (PostProcessRenderer PreTonemapScale). */
+const PRE_TONEMAP_SCALE = 2.8;
+/** Source 2's default post volume, for a pack that has none. */
+const DEFAULT_TONEMAP = { exposureBias: 0, shoulderStrength: 0.15, linearStrength: 0.5, linearAngle: 0.1, toeStrength: 0.2, toeNum: 0.02, toeDenom: 0.3, whitePoint: 4 };
+
+/**
+ * The curve's numbers, one set per page: a page shows one map at a time, and
+ * MapLighting writes them for the map it lights (setTonemap) before anything
+ * draws. Uniforms, so a map change is a write and not a rebuild of every
+ * material's tone mapping.
+ */
+const curve = {
+  pre: uniform(PRE_TONEMAP_SCALE),
+  white: uniform(16),
+  a: uniform(0.15),
+  /** The numerator's linear term with the toe's constant folded out: B·(C - E/F). */
+  lin: uniform(0.5 * (0.1 - 0.02 / 0.3)),
+  /** A·(1 - E/F). */
+  quad: uniform(0.15 * (1 - 0.02 / 0.3)),
+  b: uniform(0.5),
+  df: uniform(0.2 * 0.3),
+  scale: uniform(1)
+};
+
+/**
+ * The rational filmic curve, written so its constant cancels exactly:
+ * (x(Ax + CB) + DE) / (x(Ax + B) + DF) - E/F equals
+ * x(A(1 - E/F)x + B(C - E/F)) / (x(Ax + B) + DF). The maps with no shoulder
+ * set A = 0 and E/F = 1, and the subtraction form loses most of its digits on
+ * dark pixels there.
+ */
+function filmic(x, t) {
+  const ef = t.toeNum / t.toeDenom;
+  return (x * (t.shoulderStrength * (1 - ef) * x + t.linearStrength * (t.linearAngle - ef))) / (x * (t.shoulderStrength * x + t.linearStrength) + t.toeStrength * t.toeDenom);
+}
+
+/**
+ * Point the curve at a map's post volume (manifest.post.tonemap).
+ * @param {object} [tonemap]
+ */
+export function setTonemap(tonemap) {
+  const t = { ...DEFAULT_TONEMAP, ...(tonemap || {}) };
+  const ef = t.toeNum / t.toeDenom;
+  const white = Math.pow(2, t.whitePoint);
+  const atWhite = filmic(white, t);
+  curve.pre.value = PRE_TONEMAP_SCALE * Math.pow(2, t.exposureBias || 0);
+  curve.white.value = white;
+  curve.a.value = t.shoulderStrength;
+  curve.quad.value = t.shoulderStrength * (1 - ef);
+  curve.lin.value = t.linearStrength * (t.linearAngle - ef);
+  curve.b.value = t.linearStrength;
+  curve.df.value = t.toeStrength * t.toeDenom;
+  curve.scale.value = Math.abs(atWhite) > 1e-12 ? 1 / atWhite : 1;
+}
+
 /** Scene-linear value that stays put under the curve (18% grey, scene-referred). */
 const PIVOT = 0.18;
 /** >1 steepens the S. CS2's curve is around here; past ~1.2 shadows block up. */
@@ -58,6 +142,24 @@ const BRIGHTNESS = 1;
 const VIBRANCE = 0;
 
 const num = (v, d) => (v !== null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : d);
+
+/**
+ * The display gamma CS2 finishes with (`r_fullscreen_gamma`, the Brightness
+ * setting): after the tone curve and the sRGB encode, every channel is raised
+ * to gamma / 2.2 (VRF post_processing.frag). 2.2 leaves the picture alone.
+ *
+ * 2.86 is measured, not read: against the user's CS2 screenshots at seven
+ * spots, the authored exposure and tone curve alone left every map's shade
+ * and mid-tones 25-45% too bright while the skies already matched, and Dust 2
+ * held d^1.29 from its darkest band to its brightest. A per-channel power is
+ * also what the "needs 1.3x saturation" reading was: it darkens the low
+ * channels of a colour more than the high one. Fitting exposure and this
+ * power together gave 1.2-1.33 on five maps; 1.3 x 2.2 with the authored
+ * exposures leaves Dust 2 and Mirage within 7%.
+ *
+ * `?gamma=2.2` turns it off.
+ */
+const DISPLAY_GAMMA = 2.86;
 
 /**
  * Register the graded tone mapping on a renderer and select it.
@@ -101,12 +203,13 @@ export function installGrade(renderer, params, post) {
   // still ours to supply, and dropping them only made the picture flatter.
   const knobs = {
     brightness: uniform(Math.max(0, num(params?.get('brightness'), BRIGHTNESS))),
-    contrast: uniform(Math.max(0.1, num(params?.get('contrast'), CONTRAST))),
-    saturation: uniform(Math.max(0, num(params?.get('saturation'), SATURATION))),
-    vibrance: uniform(num(params?.get('vibrance'), VIBRANCE)),
-    lift: uniform(Math.max(0, num(params?.get('lift'), LIFT)))
+    contrast: uniform(Math.max(0.1, num(params?.get('contrast'), CS2_LOOK ? 1 : CONTRAST))),
+    saturation: uniform(Math.max(0, num(params?.get('saturation'), CS2_LOOK ? 1 : SATURATION))),
+    vibrance: uniform(num(params?.get('vibrance'), CS2_LOOK ? 0 : VIBRANCE)),
+    lift: uniform(Math.max(0, num(params?.get('lift'), CS2_LOOK ? 0 : LIFT))),
+    gamma: uniform(Math.min(4, Math.max(1, num(params?.get('gamma'), CS2_LOOK ? DISPLAY_GAMMA : 2.2))))
   };
-  const { brightness, contrast, saturation, vibrance, lift } = knobs;
+  const { brightness, contrast, saturation, vibrance, lift, gamma } = knobs;
   const pivot = float(PIVOT);
 
   const graded = Fn(([color, exposure]) => {
@@ -124,8 +227,21 @@ export function installGrade(renderer, params, post) {
     const l2 = luminance(contrasted);
     const chroma = clamp(max(max(contrasted.r, contrasted.g), contrasted.b).sub(min(min(contrasted.r, contrasted.g), contrasted.b)), 0, 1);
     const saturated = mix(vec3(l2), contrasted, saturation.add(vibrance.mul(chroma.oneMinus())));
-    // Exposure is already applied; hand Neutral a factor of 1.
-    const mapped = neutral(max(saturated, vec3(0)), float(1));
+    let mapped;
+    if (CS2_LOOK) {
+      // The game's curve (see CS2_LOOK). The knobs above stay live for the
+      // grade panel but default to doing nothing in this mode.
+      const x = min(max(saturated, vec3(0)).mul(curve.pre), vec3(curve.white));
+      const num = x.mul(x.mul(curve.quad).add(curve.lin));
+      const den = x.mul(x.mul(curve.a).add(curve.b)).add(curve.df);
+      mapped = clamp(num.div(den).mul(curve.scale), 0, 1);
+      // The Brightness setting (DISPLAY_GAMMA), on the encoded value as the
+      // game applies it, then back to linear for three's own sRGB encode.
+      mapped = srgbToLinear(pow(linearToSrgb(mapped), vec3(gamma.div(2.2))));
+    } else {
+      // Exposure is already applied; hand Neutral a factor of 1.
+      mapped = neutral(max(saturated, vec3(0)), float(1));
+    }
     if (!lut) return mapped;
     // The LUT is a lookup, so it has to be sampled at texel centres: a 32³
     // volume addressed 0..1 would read half a texel off at both ends and skew

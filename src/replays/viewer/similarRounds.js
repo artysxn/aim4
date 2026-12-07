@@ -16,6 +16,8 @@ import { scanSimilarRounds } from '../api.js';
 import { radarToWorld } from './mapCalibration.js';
 import { DRAW_COLORS } from './drawing.js';
 import { clockAt, timingFor } from './roundClock.js';
+import { icon as dsIcon } from '../../ui/icons.js';
+import { viewerHref } from '../shared/viewerLink.js';
 
 const PREFS_KEY = 'aim4.similar';
 const PEN_SIDE = Object.fromEntries(
@@ -81,7 +83,7 @@ export function createSimilarRounds({ escapeHtml, getContext }) {
       <span class="rv-sec-title">Similar rounds</span>
       <span class="rv-sec-val">
         <span class="rv-similar-at" data-sim-at title="The moment the scan compares"></span>
-        <button type="button" class="rp-btn-icon" data-sim-close aria-label="Close">✕</button>
+        <button type="button" class="rp-btn-icon" data-sim-close aria-label="Close">${dsIcon('close', { size: 16 })}</button>
       </span>
     </div>
     <div class="rv-similar-row">
@@ -251,7 +253,7 @@ export function createSimilarRounds({ escapeHtml, getContext }) {
     const body = rows
       .slice(0, 200)
       .map((r) => {
-        const href = `/demos?round=${encodeURIComponent(r.file)}&tick=${r.tick}`;
+        const href = viewerHref({ file: r.file, tick: r.tick });
         const t = r.teams?.T || {};
         const ct = r.teams?.CT || {};
         return `

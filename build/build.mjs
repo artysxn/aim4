@@ -335,6 +335,91 @@ const WEBGPU_ADDONS = new Set([
   'utils/SkeletonUtils.js'
 ]);
 
+/**
+ * One property lookup per access through a TSL node's proxy instead of two.
+ *
+ * Every node a shader is built from sits behind a Proxy whose `get` trap
+ * first reads `node[prop]` to see whether it is undefined (the trap answers a
+ * few names itself: swizzles, `assign`, the chained TSL calls) and then reads
+ * it again with Reflect.get. Shader building goes through that trap for nearly
+ * every property and method it touches: 1.6 of the 7.3 s Cache spent building
+ * its shaders on the main thread. The value is now read once and returned when
+ * it is defined; the trap's own answers are unchanged.
+ *
+ * Pinned to r169's text. A three without it builds as it is, with a warning.
+ */
+function fastNodeProxy(source) {
+  const from = "\tget( node, prop, nodeObj ) {\n\n\t\tif ( typeof prop === 'string' && node[ prop ] === undefined ) {\n";
+  const to = "\tget( node, prop, nodeObj ) {\n\n\t\tconst value = Reflect.get( node, prop, nodeObj );\n\t\tif ( value !== undefined || typeof prop !== 'string' ) return value;\n\n\t\t{\n";
+  const at = source.indexOf(from);
+  if (at < 0 || source.indexOf(from, at + 1) >= 0) {
+    console.warn('build: three.webgpu.js node proxy not found, left as is (fastNodeProxy)');
+    return source;
+  }
+  return source.slice(0, at) + to + source.slice(at + from.length);
+}
+
+/**
+ * The environment probe's cube-face UV maths as a WGSL function of its own.
+ *
+ * Every lit surface samples the PMREM environment through `bilinearCubeUV`,
+ * twice, and that is an inline TSL Fn: its face/mip/UV maths was set up and
+ * generated afresh inside each of a map's ~200 shaders. The maths moves into a
+ * layout function, which three builds once and every shader calls; the texture
+ * read stays outside it (a layout function cannot take a texture). Same
+ * operations in the same order, so the same pixels.
+ *
+ * Pinned to r169's text. A three without it builds as it is, with a warning.
+ */
+function sharedCubeUV(source) {
+  const head = 'const bilinearCubeUV = /*@__PURE__*/ Fn( ( [ envMap, direction_immutable, mipInt_immutable, CUBEUV_TEXEL_WIDTH, CUBEUV_TEXEL_HEIGHT, CUBEUV_MAX_MIP ] ) => {\n';
+  const body = [
+    '',
+    '\tconst mipInt = float( mipInt_immutable ).toVar();',
+    '\tconst direction = vec3( direction_immutable );',
+    '\tconst face = float( getFace( direction ) ).toVar();',
+    '\tconst filterInt = float( max$1( cubeUV_minMipLevel.sub( mipInt ), 0.0 ) ).toVar();',
+    '\tmipInt.assign( max$1( mipInt, cubeUV_minMipLevel ) );',
+    '\tconst faceSize = float( exp2( mipInt ) ).toVar();',
+    '\tconst uv = vec2( getUV( direction, face ).mul( faceSize.sub( 2.0 ) ).add( 1.0 ) ).toVar();',
+    '',
+    '\tIf( face.greaterThan( 2.0 ), () => {',
+    '',
+    '\t\tuv.y.addAssign( faceSize );',
+    '\t\tface.subAssign( 3.0 );',
+    '',
+    '\t} );',
+    '',
+    '\tuv.x.addAssign( face.mul( faceSize ) );',
+    '\tuv.x.addAssign( filterInt.mul( mul( 3.0, cubeUV_minTileSize ) ) );',
+    '\tuv.y.addAssign( mul( 4.0, exp2( CUBEUV_MAX_MIP ).sub( faceSize ) ) );',
+    '\tuv.x.mulAssign( CUBEUV_TEXEL_WIDTH );',
+    '\tuv.y.mulAssign( CUBEUV_TEXEL_HEIGHT );',
+    ''
+  ].join('\n') + '\n';
+  const tail = '\treturn envMap.uv( uv ).grad( vec2(), vec2() ); // disable anisotropic filtering\n\n} );\n';
+  const from = head + body + tail;
+  const to =
+    'const bilinearCubeUV_uv = /*@__PURE__*/ Fn( ( [ direction_immutable, mipInt_immutable, CUBEUV_TEXEL_WIDTH, CUBEUV_TEXEL_HEIGHT, CUBEUV_MAX_MIP ] ) => {\n' +
+    body +
+    '\treturn uv;\n\n} ).setLayout( {\n' +
+    "\tname: 'bilinearCubeUV_uv',\n\ttype: 'vec2',\n\tinputs: [\n" +
+    "\t\t{ name: 'cubeDirection', type: 'vec3' },\n" +
+    "\t\t{ name: 'cubeMipInt', type: 'float' },\n" +
+    "\t\t{ name: 'cubeTexelWidth', type: 'float' },\n" +
+    "\t\t{ name: 'cubeTexelHeight', type: 'float' },\n" +
+    "\t\t{ name: 'cubeMaxMip', type: 'float' }\n" +
+    '\t]\n} );\n\n' +
+    head +
+    '\n\treturn envMap.uv( bilinearCubeUV_uv( direction_immutable, mipInt_immutable, CUBEUV_TEXEL_WIDTH, CUBEUV_TEXEL_HEIGHT, CUBEUV_MAX_MIP ) ).grad( vec2(), vec2() ); // disable anisotropic filtering\n\n} );\n';
+  const at = source.indexOf(from);
+  if (at < 0 || source.indexOf(from, at + 1) >= 0) {
+    console.warn('build: three.webgpu.js bilinearCubeUV not found, left as is (sharedCubeUV)');
+    return source;
+  }
+  return source.slice(0, at) + to + source.slice(at + from.length);
+}
+
 function threeFlavors() {
   return {
     name: 'aim4-three-flavors',
@@ -369,11 +454,11 @@ function threeFlavors() {
       });
 
       for (const namespace of Object.keys(FLAVORS)) {
-        build.onLoad({ filter: /.*/, namespace }, (args) => ({
-          contents: fs.readFileSync(args.path, 'utf8'),
-          loader: 'js',
-          resolveDir: path.dirname(args.path)
-        }));
+        build.onLoad({ filter: /.*/, namespace }, (args) => {
+          let contents = fs.readFileSync(args.path, 'utf8');
+          if (args.path === THREE_WEBGPU) contents = sharedCubeUV(fastNodeProxy(contents));
+          return { contents, loader: 'js', resolveDir: path.dirname(args.path) };
+        });
       }
     }
   };

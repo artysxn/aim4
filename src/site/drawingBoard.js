@@ -6,7 +6,9 @@
 
 import { RadarRenderer, SIDE_COLORS } from '../replays/viewer/radarRenderer.js';
 import { radarToWorld, worldToRadar } from '../replays/viewer/mapCalibration.js';
-import { MAPS, MAP_CODES } from '../replays/shared/roundId.js';
+import { MAPS, MAP_CODES, mapIcon } from '../replays/shared/roundId.js';
+import { mapMenuHtml, bindMapMenus } from '../ui/controls.js';
+import { icon as dsIcon } from '../ui/icons.js';
 import {
   deleteDrawingBoard,
   fetchDrawingBoard,
@@ -18,12 +20,10 @@ import { drawUtilityMarker, utilityRadiusUnits } from '../replays/viewer/utility
 
 export const BOARD_COLORS = [
   { id: 'white', value: '#f0f0f0', label: 'White' },
-  { id: 't', value: SIDE_COLORS.T.base, label: 'T' },
-  { id: 'ct', value: SIDE_COLORS.CT.base, label: 'CT' },
   { id: 'red', value: '#d91616', label: 'Red' },
-  { id: 'cyan', value: '#4eb3e6', label: 'Cyan' },
+  { id: 'blue', value: '#4eb3e6', label: 'Blue' },
   { id: 'orange', value: '#ed6d28', label: 'Orange' },
-  { id: 'neon', value: '#f7ef4f', label: 'Neon' },
+  { id: 'yellow', value: '#f7ef4f', label: 'Yellow' },
   { id: 'purple', value: '#8b49e3', label: 'Purple' },
   { id: 'green', value: '#45c73e', label: 'Green' }
 ];
@@ -36,6 +36,28 @@ const NADE_TOOLS = [
 ];
 
 const MIN_ZOOM = 1;
+const MAP_KEY = 'aim4.boardMap';
+const DEFAULT_MAP = 'DD2';
+const DEFAULT_ENTITY_COLOR = BOARD_COLORS[0].value;
+/** Screen distance (CSS px) from a selected player to its rotate handle. */
+const ROTATE_ORBIT = 36;
+
+/** Red and blue still tag a player marker as T or CT. */
+function sideForColor(c) {
+  if (c === '#4eb3e6' || c === SIDE_COLORS.CT.base) return 'CT';
+  if (c === '#d91616' || c === SIDE_COLORS.T.base) return 'T';
+  return '';
+}
+
+function initialMap() {
+  try {
+    const saved = localStorage.getItem(MAP_KEY);
+    if (saved && MAPS[saved]) return saved;
+  } catch {
+    /* ignore */
+  }
+  return MAPS[DEFAULT_MAP] ? DEFAULT_MAP : MAP_CODES[0] || '';
+}
 const MAX_ZOOM = 5;
 
 const emptyBoard = (map = '', id = '', name = '') => ({
@@ -72,15 +94,109 @@ export function mountDrawingBoard({ host, teamId, escapeHtml, headerHtml }) {
   let board = emptyBoard();
   /** @type {{ id: string, name: string, updatedAt: number }[]} */
   let boardList = [];
-  let tool = 'paint'; // paint | erase
   let color = BOARD_COLORS[0].value;
-  let nadeColor = '';
   let status = '';
   let statusBad = false;
   let saving = false;
   let selectedPlayer = -1;
+  /** Grenades are entities too: one of them, or one player, can be selected. */
+  let selectedNade = -1;
+  /** Entity being dragged across the map with the left button. */
+  let moving = null;
   let dirty = false;
+
+  const LABEL_MAX = 40;
+  const REDO_MAX = 10;
+
+  /**
+   * Undo history: whole-board snapshots (strokes, grenades, players), so
+   * Ctrl+Z steps back through every kind of edit. Undo is unbounded; redo keeps
+   * the last ten undone steps.
+   */
+  let history = [];
+  let future = [];
+  /** Snapshot taken when a pointer gesture starts, kept only if it changed something. */
+  let gestureStart = null;
+  /** The entity whose label is being typed, so a word is one undo step. */
+  let labelTarget = null;
+
+  function snapshot() {
+    return JSON.stringify({ strokes: board.strokes || [], nades: board.nades || [], players: board.players || [] });
+  }
+
+  function checkpoint(snap = snapshot()) {
+    history.push(snap);
+    future = [];
+    labelTarget = null;
+  }
+
+  function beginGesture() {
+    gestureStart = snapshot();
+  }
+
+  function commitGesture() {
+    if (gestureStart == null) return;
+    if (gestureStart !== snapshot()) checkpoint(gestureStart);
+    gestureStart = null;
+  }
+
+  function resetHistory() {
+    history = [];
+    future = [];
+    gestureStart = null;
+    labelTarget = null;
+  }
+
+  function restore(snap) {
+    const data = JSON.parse(snap);
+    board.strokes = data.strokes;
+    board.nades = data.nades;
+    board.players = data.players;
+    syncDrawingFromBoard();
+    selectNone();
+    labelTarget = null;
+    dirty = true;
+    paint();
+    renderTools();
+  }
+
+  function undo() {
+    if (!history.length) return;
+    future.push(snapshot());
+    if (future.length > REDO_MAX) future.shift();
+    restore(history.pop());
+  }
+
+  function redo() {
+    if (!future.length) return;
+    history.push(snapshot());
+    restore(future.pop());
+  }
+
+  function selectNone() {
+    selectedPlayer = -1;
+    selectedNade = -1;
+  }
+
+  /** The selected grenade or player object, or null. */
+  function selectedEntity() {
+    if (selectedNade >= 0) return board.nades[selectedNade] || null;
+    if (selectedPlayer >= 0) return board.players[selectedPlayer] || null;
+    return null;
+  }
   let saveName = '';
+
+  /** The colour the swatches show: the selected entity's, else the brush. */
+  function swatchColor() {
+    const ent = selectedEntity();
+    if (!ent) return color;
+    return (selectedNade >= 0 ? ent.playerColor : ent.color) || DEFAULT_ENTITY_COLOR;
+  }
+
+  function syncSwatches() {
+    const c = swatchColor();
+    toolsEl.querySelectorAll('.db-swatch').forEach((b) => b.classList.toggle('active', b.dataset.color === c));
+  }
 
   /** @type {{ kind: 'nade'|'player', type?: string, color?: string }|null} */
   let dragPalette = null;
@@ -97,11 +213,14 @@ export function mountDrawingBoard({ host, teamId, escapeHtml, headerHtml }) {
   host.innerHTML = `
     ${headerHtml('')}
     <div class="db-shell">
-      <aside class="db-tools" id="db-tools"></aside>
+      <div class="db-side">
+        <aside class="db-tools sc-side" id="db-tools"></aside>
+        <aside class="db-library sc-side" id="db-library"></aside>
+      </div>
       <div class="db-stage">
         <canvas class="db-canvas" id="db-canvas"></canvas>
+        <p class="db-hint" id="db-hint">Left click to draw, right click over anything to erase it.<br />Middle click to pan and scroll to zoom.</p>
       </div>
-      <aside class="db-library" id="db-library"></aside>
     </div>`;
 
   const toolsEl = host.querySelector('#db-tools');
@@ -109,6 +228,15 @@ export function mountDrawingBoard({ host, teamId, escapeHtml, headerHtml }) {
   const canvas = host.querySelector('#db-canvas');
   const stageEl = host.querySelector('.db-stage');
   const renderer = new RadarRenderer(canvas);
+
+  // How-to line over the board: gone after 8 seconds or the first click.
+  const hintEl = host.querySelector('#db-hint');
+  function hideHint() {
+    if (!hintEl || hintEl.classList.contains('gone')) return;
+    hintEl.classList.add('gone');
+    clearTimeout(hintTimer);
+  }
+  const hintTimer = setTimeout(hideHint, 8000);
 
   function setStatus(text, bad = false) {
     status = text || '';
@@ -134,33 +262,37 @@ export function mountDrawingBoard({ host, teamId, escapeHtml, headerHtml }) {
   }
 
   function renderTools() {
-    const mapOpts = MAP_CODES.map(
-      (c) =>
-        `<option value="${c}"${c === map ? ' selected' : ''}>${escapeHtml(MAPS[c]?.name || c)}</option>`
-    ).join('');
+    const mapMenu = mapMenuHtml({
+      value: map || '',
+      maps: MAP_CODES.map((c) => ({ code: c, name: MAPS[c]?.name || c, logo: mapIcon(c) })),
+      placeholder: 'Map',
+    });
+    // The Demo Manager's filter panel: a title with its one action, then one
+    // filled box per kind of control.
     toolsEl.innerHTML = `
-      <div class="db-block">
-        <select class="site-select" data-map>
-          <option value="">Map</option>${mapOpts}
-        </select>
+      <div class="rp-filters-head">
+        <h2 class="rp-filters-title">${dsIcon('team-drawing-board', { size: 18 })}<span>Board</span></h2>
+        <button type="button" class="rp-filters-clear" data-clear ${!map ? 'disabled' : ''}>${dsIcon('delete', {
+          size: 16,
+        })}<span>Clear</span></button>
       </div>
-      <div class="db-block">
-        <div class="rp-seg" role="group" aria-label="Tool">
-          <button type="button" class="rp-seg-btn${tool === 'paint' ? ' active' : ''}" data-tool="paint">Paint</button>
-          <button type="button" class="rp-seg-btn${tool === 'erase' ? ' active' : ''}" data-tool="erase">Erase</button>
-        </div>
+      <div class="rp-fbox">
+        ${mapMenu}
+        <div class="mb-control">${dsIcon('edit', { size: 18, cls: 'mb-icon' })}<input class="site-input" data-save-name maxlength="80" value="${escapeHtml(
+          saveName || board.name || ''
+        )}" placeholder="Board name" aria-label="Board name" ${map ? '' : 'disabled'} /></div>
       </div>
-      <div class="db-block">
+      <div class="rp-fbox">
         <div class="db-swatches">
           ${BOARD_COLORS.map(
             (c) =>
               `<button type="button" class="db-swatch${
-                color === c.value ? ' active' : ''
-              }" data-color="${c.value}" title="${escapeHtml(c.label)}" style="background:${c.value}"></button>`
+                swatchColor() === c.value ? ' active' : ''
+              }" data-color="${c.value}" title="${escapeHtml(c.label)}" aria-label="${escapeHtml(c.label)}" style="background:${c.value}"></button>`
           ).join('')}
         </div>
       </div>
-      <div class="db-block">
+      <div class="rp-fbox">
         <div class="db-nade-row">
           ${NADE_TOOLS.map(
             (n) =>
@@ -175,32 +307,33 @@ export function mountDrawingBoard({ host, teamId, escapeHtml, headerHtml }) {
           </button>
         </div>
       </div>
-      <div class="db-block">
-        <input class="site-input" data-save-name maxlength="80" value="${escapeHtml(
-          saveName || board.name || ''
-        )}" placeholder="Board name" aria-label="Board name" ${map ? '' : 'disabled'} />
-        <div class="db-actions-row">
-          <button type="button" class="btn btn-sm" data-clear ${!map ? 'disabled' : ''}>Clear</button>
-          <button type="button" class="btn btn-sm" data-undo ${!board.strokes.length ? 'disabled' : ''}>Undo</button>
-          <button type="button" class="btn btn-sm primary" data-save ${saving || !map ? 'disabled' : ''}>
-            ${saving ? '…' : 'Save'}
-          </button>
-        </div>
-        <p class="sc-status${statusBad ? ' bad' : ''}" id="db-status">${escapeHtml(status)}</p>
+      <div class="db-actions-row">
+        <button type="button" class="btn btn-sm" data-undo ${!history.length ? 'disabled' : ''} title="Undo (Ctrl+Z)">${dsIcon('undo', {
+          size: 16,
+        })}<span>Undo</span></button>
+        <button type="button" class="btn btn-sm primary" data-save ${saving || !map ? 'disabled' : ''}>${dsIcon('save', {
+          size: 16,
+        })}<span>${saving ? '…' : 'Save'}</span></button>
       </div>
+      <p class="sc-status${statusBad ? ' bad' : ''}" id="db-status">${escapeHtml(status)}</p>
     `;
   }
 
   function renderLibrary() {
+    const head = `<div class="rp-filters-head">
+        <h2 class="rp-filters-title">${dsIcon('bookmarks', { size: 18 })}<span>Saved</span></h2>
+        ${
+          map
+            ? `<button type="button" class="rp-filters-clear" data-new-board>${dsIcon('add', { size: 16 })}<span>New</span></button>`
+            : ''
+        }
+      </div>`;
     if (!map) {
-      libraryEl.innerHTML = `<div class="db-block"><p class="sc-note">Pick a map to load saved boards.</p></div>`;
+      libraryEl.innerHTML = `${head}<div class="rp-fbox"><p class="tm-side-empty">Pick a map first.</p></div>`;
       return;
     }
-    libraryEl.innerHTML = `
-      <div class="db-block">
-        <button type="button" class="btn btn-sm" data-new-board>New blank</button>
-      </div>
-      <ul class="db-board-list">
+    libraryEl.innerHTML = `${head}
+      <ul class="db-board-list rp-fbox">
         ${
           boardList.length
             ? boardList
@@ -210,13 +343,13 @@ export function mountDrawingBoard({ host, teamId, escapeHtml, headerHtml }) {
               <button type="button" class="db-board-load" data-load-board="${escapeHtml(b.id)}">
                 <span class="db-board-name">${escapeHtml(b.name || 'Untitled')}</span>
               </button>
-              <button type="button" class="rp-btn-icon danger" data-del-board="${escapeHtml(
+              <button type="button" class="rp-btn-icon db-board-del" data-del-board="${escapeHtml(
                 b.id
-              )}" title="Delete">×</button>
+              )}" title="Delete" aria-label="Delete">${dsIcon('delete', { size: 16 })}</button>
             </li>`
                 )
                 .join('')
-            : '<li class="sc-note">No saved boards yet.</li>'
+            : '<li class="tm-side-empty">No saved boards yet.</li>'
         }
       </ul>`;
   }
@@ -237,9 +370,17 @@ export function mountDrawingBoard({ host, teamId, escapeHtml, headerHtml }) {
 
   async function loadMap(code) {
     map = code || '';
+    if (map) {
+      try {
+        localStorage.setItem(MAP_KEY, map);
+      } catch {
+        /* ignore */
+      }
+    }
     board = emptyBoard(map);
     saveName = '';
-    selectedPlayer = -1;
+    selectNone();
+    resetHistory();
     dirty = false;
     renderer.zoom = MIN_ZOOM;
     renderer.panX = 0;
@@ -261,7 +402,7 @@ export function mountDrawingBoard({ host, teamId, escapeHtml, headerHtml }) {
       else {
         board = emptyBoard(map);
         syncDrawingFromBoard();
-        setStatus('Empty board. Drag utility or paint, then Save.');
+        setStatus('');
       }
     } catch (err) {
       board = emptyBoard(map);
@@ -282,7 +423,8 @@ export function mountDrawingBoard({ host, teamId, escapeHtml, headerHtml }) {
       saveName = board.name || '';
       syncDrawingFromBoard();
       dirty = false;
-      selectedPlayer = -1;
+      selectNone();
+      resetHistory();
       setStatus(`Loaded “${board.name || 'Untitled'}”.`);
     } catch (err) {
       setStatus(err.message || 'Could not load board.', true);
@@ -297,7 +439,55 @@ export function mountDrawingBoard({ host, teamId, escapeHtml, headerHtml }) {
     return (units / scale) * t.scale;
   }
 
-  function drawNadeMarker(ctx, t, n) {
+  /** Text typed while an entity is selected, written under it. */
+  function drawLabel(ctx, x, y, text) {
+    if (!text) return;
+    const dpr = renderer.dpr;
+    ctx.save();
+    ctx.font = `600 ${12 * dpr}px Inter, system-ui, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = 3 * dpr;
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.85)';
+    ctx.strokeText(text, x, y);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(text, x, y);
+    ctx.restore();
+  }
+
+  /**
+   * A player's text, drawn the way the round viewer draws a name: a pill in
+   * the player's colour above the droplet, dark text.
+   */
+  function drawNamePill(ctx, x, bottomY, text, fill) {
+    if (!text) return;
+    const dpr = renderer.dpr;
+    const pillH = 14 * dpr;
+    ctx.save();
+    ctx.font = `600 ${10 * dpr}px "PP Mori", system-ui, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const padX = 6 * dpr;
+    const pillW = Math.max(ctx.measureText(text).width + padX * 2, pillH * 1.8);
+    const bx = x - pillW / 2;
+    const by = bottomY - pillH;
+    ctx.beginPath();
+    if (typeof ctx.roundRect === 'function') ctx.roundRect(bx, by, pillW, pillH, pillH / 2);
+    else ctx.rect(bx, by, pillW, pillH);
+    ctx.fillStyle = fill;
+    ctx.fill();
+    ctx.fillStyle = '#0b0d10';
+    ctx.fillText(text, x, by + pillH / 2 + 0.5 * dpr);
+    ctx.restore();
+  }
+
+  function nadeScreen(t, n) {
+    const rp = worldToRadar(map, n.x, n.y, {});
+    return { x: rp.x * t.scale + t.ox, y: rp.y * t.scale + t.oy };
+  }
+
+  function drawNadeMarker(ctx, t, n, selected = false) {
     const rp = worldToRadar(map, n.x, n.y, {});
     const x = rp.x * t.scale + t.ox;
     const y = rp.y * t.scale + t.oy;
@@ -314,16 +504,26 @@ export function mountDrawingBoard({ host, teamId, escapeHtml, headerHtml }) {
       dpr,
       onIconLoad: () => paint()
     });
-    if (n.playerColor) {
+    const r = units ? worldRadiusPx(units, t) : 10 * dpr;
+    // The border is the utility's own; the colour picked for it is a dot inside.
+    ctx.beginPath();
+    ctx.arc(x, y, (units ? 4.5 : 3) * dpr, 0, Math.PI * 2);
+    ctx.fillStyle = n.playerColor || DEFAULT_ENTITY_COLOR;
+    ctx.fill();
+    ctx.lineWidth = 1.5 * dpr;
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.7)';
+    ctx.stroke();
+    if (selected) {
       ctx.beginPath();
-      ctx.arc(x, y, 3.2 * dpr, 0, Math.PI * 2);
-      ctx.fillStyle = n.playerColor;
-      ctx.fill();
-      ctx.lineWidth = 1 * dpr;
-      ctx.strokeStyle = '#000';
+      ctx.arc(x, y, r + 3 * dpr, 0, Math.PI * 2);
+      ctx.lineWidth = 1.5 * dpr;
+      ctx.setLineDash([4 * dpr, 3 * dpr]);
+      ctx.strokeStyle = '#ffd66b';
       ctx.stroke();
+      ctx.setLineDash([]);
     }
     ctx.restore();
+    drawLabel(ctx, x, y + r + 4 * dpr, n.label);
   }
 
   function drawPlayerDroplet(ctx, t, p, selected) {
@@ -345,16 +545,40 @@ export function mountDrawingBoard({ host, teamId, escapeHtml, headerHtml }) {
     ctx.fillStyle = '#ffffff';
     ctx.fill();
     ctx.shadowColor = 'transparent';
-    if (selected) {
-      pathDroplet(ctx, tip, bot, halfW);
-      ctx.lineWidth = Math.max(1, 1.5 * renderer.dpr);
-      ctx.strokeStyle = '#ffd66b';
-      ctx.stroke();
-    }
     ctx.beginPath();
     ctx.arc(0, bot * 0.1, r * 0.72, 0, Math.PI * 2);
     ctx.fillStyle = p.color || SIDE_COLORS.T.base;
     ctx.fill();
+    ctx.restore();
+    drawNamePill(ctx, x, y - r * 1.7, p.label, p.color || SIDE_COLORS.T.base);
+    if (selected) drawRotateHandle(ctx, x, y, p);
+  }
+
+  /** Where the rotate handle of player `p` sits on screen (device px). */
+  function rotateHandlePos(x, y, p) {
+    const a = ((Number(p.yaw) || 0) * Math.PI) / 180;
+    const d = ROTATE_ORBIT * renderer.dpr;
+    return { x: x + Math.cos(a) * d, y: y - Math.sin(a) * d };
+  }
+
+  function drawRotateHandle(ctx, x, y, p) {
+    const dpr = renderer.dpr;
+    const h = rotateHandlePos(x, y, p);
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(x, y, ROTATE_ORBIT * dpr, 0, Math.PI * 2);
+    ctx.lineWidth = 1 * dpr;
+    ctx.setLineDash([3 * dpr, 4 * dpr]);
+    ctx.strokeStyle = 'rgba(255, 214, 107, 0.55)';
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.beginPath();
+    ctx.arc(h.x, h.y, 5.5 * dpr, 0, Math.PI * 2);
+    ctx.fillStyle = '#ffd66b';
+    ctx.fill();
+    ctx.lineWidth = 1.5 * dpr;
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.7)';
+    ctx.stroke();
     ctx.restore();
   }
 
@@ -370,9 +594,9 @@ export function mountDrawingBoard({ host, teamId, escapeHtml, headerHtml }) {
     const ctx = renderer.ctx;
     const strokes = drawing.visible();
     if (strokes.length) renderer.drawStrokes(ctx, t, strokes);
-    for (const n of board.nades || []) drawNadeMarker(ctx, t, n);
+    (board.nades || []).forEach((n, i) => drawNadeMarker(ctx, t, n, i === selectedNade));
     board.players.forEach((p, i) => drawPlayerDroplet(ctx, t, p, i === selectedPlayer));
-    stageEl.classList.toggle('can-pan', renderer.zoom > MIN_ZOOM && tool === 'paint');
+    stageEl.classList.toggle('can-pan', renderer.zoom > MIN_ZOOM);
   }
 
   function setZoom(next, anchorX, anchorY) {
@@ -414,17 +638,81 @@ export function mountDrawingBoard({ host, teamId, escapeHtml, headerHtml }) {
     return radarToWorld(map, radar.x, radar.y, {});
   }
 
-  function hitPlayer(world) {
-    let best = -1;
-    let bestD = 40 * 40;
+  /** The grenade or player under the pointer, in screen pixels. */
+  function screenFromEvent(e) {
+    const rect = canvas.getBoundingClientRect();
+    const w = canvas.width;
+    const h = canvas.height;
+    return {
+      t: renderer.viewTransform(w, h),
+      px: ((e.clientX - rect.left) / rect.width) * w,
+      py: ((e.clientY - rect.top) / rect.height) * h
+    };
+  }
+
+  /** True when the pointer is on the selected player's rotate handle. */
+  function hitRotateHandle(e) {
+    const p = selectedPlayer >= 0 ? board.players[selectedPlayer] : null;
+    if (!map || !p) return false;
+    const { t, px, py } = screenFromEvent(e);
+    const c = nadeScreen(t, p);
+    const h = rotateHandlePos(c.x, c.y, p);
+    const reach = 11 * renderer.dpr;
+    return (h.x - px) ** 2 + (h.y - py) ** 2 <= reach * reach;
+  }
+
+  /** Point the selected player at the pointer. */
+  function rotateToEvent(e) {
+    const p = selectedPlayer >= 0 ? board.players[selectedPlayer] : null;
+    if (!p) return;
+    const { t, px, py } = screenFromEvent(e);
+    const c = nadeScreen(t, p);
+    if ((px - c.x) ** 2 + (py - c.y) ** 2 < 4) return;
+    p.yaw = Math.round((Math.atan2(-(py - c.y), px - c.x) * 180) / Math.PI);
+    dirty = true;
+    paint();
+  }
+
+  function hitEntity(e) {
+    if (!map) return null;
+    const { t, px, py } = screenFromEvent(e);
+    const minReach = 16 * renderer.dpr;
+    // Players always win over the utility they stand in.
+    let bestPlayer = null;
+    let bestPlayerD = minReach * minReach;
     board.players.forEach((p, i) => {
-      const d = (p.x - world.x) ** 2 + (p.y - world.y) ** 2;
-      if (d < bestD) {
-        bestD = d;
-        best = i;
+      const c = nadeScreen(t, p);
+      const d = (c.x - px) ** 2 + (c.y - py) ** 2;
+      if (d <= bestPlayerD) {
+        bestPlayerD = d;
+        bestPlayer = { kind: 'player', i };
+      }
+    });
+    if (bestPlayer) return bestPlayer;
+    // A smoke or molotov is grabbed anywhere inside its area; when areas
+    // overlap, the one whose centre is relatively nearest wins.
+    let best = null;
+    let bestScore = Infinity;
+    (board.nades || []).forEach((n, i) => {
+      const c = nadeScreen(t, n);
+      const units = utilityRadiusUnits(n.type);
+      const reach = Math.max(minReach, units ? worldRadiusPx(units, t) : 0);
+      const d = Math.sqrt((c.x - px) ** 2 + (c.y - py) ** 2);
+      if (d > reach) return;
+      const score = d / reach;
+      if (score <= bestScore) {
+        bestScore = score;
+        best = { kind: 'nade', i };
       }
     });
     return best;
+  }
+
+  function removeEntity(hit) {
+    if (hit.kind === 'nade') board.nades.splice(hit.i, 1);
+    else board.players.splice(hit.i, 1);
+    selectNone();
+    dirty = true;
   }
 
   function placeNade(world, type) {
@@ -432,8 +720,11 @@ export function mountDrawingBoard({ host, teamId, escapeHtml, headerHtml }) {
       type,
       x: Math.round(world.x),
       y: Math.round(world.y),
-      playerColor: nadeColor || ''
+      playerColor: color,
+      label: ''
     });
+    selectNone();
+    selectedNade = board.nades.length - 1;
     dirty = true;
   }
 
@@ -443,8 +734,9 @@ export function mountDrawingBoard({ host, teamId, escapeHtml, headerHtml }) {
       y: Math.round(world.y),
       yaw: 0,
       color,
-      side: color === SIDE_COLORS.CT.base ? 'CT' : color === SIDE_COLORS.T.base ? 'T' : ''
+      side: sideForColor(color)
     });
+    selectNone();
     selectedPlayer = board.players.length - 1;
     dirty = true;
   }
@@ -475,6 +767,7 @@ export function mountDrawingBoard({ host, teamId, escapeHtml, headerHtml }) {
   let rotating = false;
 
   canvas.addEventListener('pointerdown', (e) => {
+    if (e.button === 0 || e.button === 2) hideHint();
     if (!map) return;
     e.preventDefault();
 
@@ -490,20 +783,45 @@ export function mountDrawingBoard({ host, teamId, escapeHtml, headerHtml }) {
 
     const world = worldFromEvent(e);
     if (!world) return;
+    beginGesture();
 
-    if (e.button === 0 && selectedPlayer >= 0 && e.shiftKey) {
+    if (e.button === 0 && hitRotateHandle(e)) {
       rotating = true;
       canvas.setPointerCapture(e.pointerId);
       return;
     }
 
-    if (e.button === 0 && tool === 'paint') {
-      const hit = hitPlayer(world);
-      if (hit >= 0) {
-        selectedPlayer = hit;
-        paint();
-        return;
-      }
+    const hit = hitEntity(e);
+    // Right click over a grenade or player takes it away.
+    if (hit && e.button === 2) {
+      removeEntity(hit);
+      commitGesture();
+      paint();
+      renderTools();
+      return;
+    }
+
+    if (e.button === 0 && hit) {
+      // Pressing on an entity selects it and starts the move in one go.
+      selectNone();
+      if (hit.kind === 'nade') selectedNade = hit.i;
+      else selectedPlayer = hit.i;
+      moving = hit;
+      canvas.setPointerCapture(e.pointerId);
+      syncSwatches();
+      paint();
+      return;
+    }
+
+    if (e.button === 0 && selectedEntity()) {
+      // With something selected, a click on the empty map only lets go of it.
+      selectNone();
+      syncSwatches();
+      paint();
+      return;
+    }
+
+    if (e.button === 0) {
       drawing.color = color;
       const radar = renderer.radarFromClient(e.clientX, e.clientY, {});
       drawing.begin(radar);
@@ -513,7 +831,7 @@ export function mountDrawingBoard({ host, teamId, escapeHtml, headerHtml }) {
       return;
     }
 
-    if (tool === 'erase' || e.button === 2) {
+    if (e.button === 2) {
       // `radar.scale` is CSS pixels per radar unit; `viewTransform().scale` is
       // device pixels. Passing the latter shrank the eraser's reach by the
       // device pixel ratio, so on a retina screen you had to land within about
@@ -539,15 +857,24 @@ export function mountDrawingBoard({ host, teamId, escapeHtml, headerHtml }) {
       paint();
       return;
     }
-    if (rotating && selectedPlayer >= 0) {
+    if (moving) {
       const world = worldFromEvent(e);
-      const p = board.players[selectedPlayer];
-      if (world && p) {
-        p.yaw = Math.round((Math.atan2(world.y - p.y, world.x - p.x) * 180) / Math.PI);
+      const ent = moving.kind === 'nade' ? board.nades[moving.i] : board.players[moving.i];
+      if (world && ent) {
+        ent.x = Math.round(world.x);
+        ent.y = Math.round(world.y);
         dirty = true;
         paint();
       }
       return;
+    }
+    if (rotating && selectedPlayer >= 0) {
+      rotateToEvent(e);
+      return;
+    }
+    // Hover feedback for the rotate handle and entities.
+    if (!drawingStroke && !erasingStroke) {
+      canvas.style.cursor = hitRotateHandle(e) ? 'grab' : hitEntity(e) ? 'move' : '';
     }
     if (erasingStroke) {
       const radar = renderer.radarFromClient(e.clientX, e.clientY, {});
@@ -573,6 +900,10 @@ export function mountDrawingBoard({ host, teamId, escapeHtml, headerHtml }) {
       renderTools();
     }
     erasingStroke = false;
+    moving = null;
+    const had = history.length;
+    commitGesture();
+    if (history.length !== had) renderTools();
     if (panning) {
       panning = false;
       stageEl.classList.remove('panning');
@@ -665,6 +996,7 @@ export function mountDrawingBoard({ host, teamId, escapeHtml, headerHtml }) {
     if (over && map) {
       const world = worldFromEvent(e);
       if (world) {
+        checkpoint();
         if (dragPalette.kind === 'nade') placeNade(world, dragPalette.type);
         else placePlayer(world);
         paint();
@@ -677,6 +1009,7 @@ export function mountDrawingBoard({ host, teamId, escapeHtml, headerHtml }) {
   toolsEl.addEventListener('change', (e) => {
     if (e.target.closest('[data-map]')) loadMap(e.target.value);
   });
+  bindMapMenus(toolsEl);
 
   toolsEl.addEventListener('input', (e) => {
     const name = e.target.closest('[data-save-name]');
@@ -685,36 +1018,37 @@ export function mountDrawingBoard({ host, teamId, escapeHtml, headerHtml }) {
 
   toolsEl.addEventListener('click', async (e) => {
     const t = e.target;
-    const toolBtn = t.closest('[data-tool]');
-    if (toolBtn) {
-      tool = toolBtn.dataset.tool;
-      renderTools();
-      paint();
-      return;
-    }
     const swatch = t.closest('[data-color]');
     if (swatch) {
-      color = swatch.dataset.color;
-      nadeColor = color;
-      if (selectedPlayer >= 0) {
-        board.players[selectedPlayer].color = color;
+      const picked = swatch.dataset.color;
+      if (selectedPlayer >= 0 && board.players[selectedPlayer]) {
+        const p = board.players[selectedPlayer];
+        checkpoint();
+        p.color = picked;
+        p.side = sideForColor(picked);
         dirty = true;
         paint();
+        syncSwatches();
+      } else if (selectedNade >= 0 && board.nades[selectedNade]) {
+        checkpoint();
+        board.nades[selectedNade].playerColor = picked;
+        dirty = true;
+        paint();
+        syncSwatches();
+      } else {
+        // Nothing selected: the swatch is the brush.
+        color = picked;
+        renderTools();
       }
-      renderTools();
       return;
     }
     if (t.closest('[data-undo]')) {
-      const list = drawing.strokes();
-      list.pop();
-      board.strokes = list.map((s) => ({ ...s, pts: s.pts.map((p) => ({ ...p })) }));
-      dirty = true;
-      paint();
-      renderTools();
+      undo();
       return;
     }
     if (t.closest('[data-clear]')) {
       if (!window.confirm('Clear this board?')) return;
+      checkpoint();
       const keep = { id: board.id, name: board.name || saveName };
       board = emptyBoard(map, keep.id, keep.name);
       syncDrawingFromBoard();
@@ -758,7 +1092,8 @@ export function mountDrawingBoard({ host, teamId, escapeHtml, headerHtml }) {
       saveName = '';
       syncDrawingFromBoard();
       dirty = false;
-      selectedPlayer = -1;
+      selectNone();
+      resetHistory();
       setStatus('New blank board.');
       renderTools();
       renderLibrary();
@@ -787,14 +1122,69 @@ export function mountDrawingBoard({ host, teamId, escapeHtml, headerHtml }) {
     }
   });
 
+  /**
+   * Typing while a grenade or player is selected writes its label. Backspace
+   * takes a letter off, Delete removes the entity, Escape lets go of it.
+   */
+  function onKeyDown(e) {
+    if (!stageEl.isConnected || !stageEl.offsetParent) return;
+    const tgt = e.target;
+    if (tgt instanceof HTMLElement && (tgt.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(tgt.tagName))) return;
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && String(e.key).toLowerCase() === 'z') {
+      // Ctrl+Z undoes, Ctrl+Shift+Z redoes.
+      e.preventDefault();
+      if (drawingStroke || moving || rotating) return;
+      if (e.shiftKey) redo();
+      else undo();
+      return;
+    }
+    const ent = selectedEntity();
+    if (!ent) return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.key === 'Escape') {
+      selectNone();
+      syncSwatches();
+    } else if (e.key === 'Delete') {
+      checkpoint();
+      removeEntity(selectedNade >= 0 ? { kind: 'nade', i: selectedNade } : { kind: 'player', i: selectedPlayer });
+      renderTools();
+    } else if (e.key === 'Backspace') {
+      if (labelTarget !== ent) {
+        checkpoint();
+        labelTarget = ent;
+      }
+      ent.label = String(ent.label || '').slice(0, -1);
+      dirty = true;
+    } else if (e.key.length === 1) {
+      const next = String(ent.label || '') + e.key;
+      if (next.length > LABEL_MAX) return;
+      if (labelTarget !== ent) {
+        checkpoint();
+        labelTarget = ent;
+      }
+      ent.label = next;
+      dirty = true;
+    } else {
+      return;
+    }
+    e.preventDefault();
+    paint();
+    const undoBtn = toolsEl.querySelector('[data-undo]');
+    if (undoBtn) undoBtn.disabled = !history.length;
+  }
+
+  window.addEventListener('keydown', onKeyDown);
   window.addEventListener('resize', paint);
   renderTools();
   renderLibrary();
   paint();
+  void loadMap(initialMap());
 
   return {
     destroy() {
+      clearTimeout(hintTimer);
       window.removeEventListener('resize', paint);
+      window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('pointermove', onWinMove);
       window.removeEventListener('pointerup', onWinUp);
       clearDrag();

@@ -77,7 +77,7 @@ export class DrawingLayer {
 
   begin(pt) {
     if (!this.file) return;
-    this.active = { color: this.color, width: STROKE_WIDTH, pts: [{ x: pt.x, y: pt.y }] };
+    this.active = { color: this.color, width: STROKE_WIDTH, pts: [point(pt)] };
     this._changed();
   }
 
@@ -89,7 +89,7 @@ export class DrawingLayer {
     // points a second, all inside the same pixel.
     const step = MIN_STEP / Math.max(scale, 1e-6);
     if (Math.hypot(pt.x - last.x, pt.y - last.y) < step) return;
-    this.active.pts.push({ x: pt.x, y: pt.y });
+    this.active.pts.push(point(pt));
     this._changed();
   }
 
@@ -138,6 +138,11 @@ export class DrawingLayer {
   _changed() {
     this.onChange?.();
   }
+}
+
+/** A stored point: where it is, and the world point it marks when there is one (the 3D pencil). */
+function point(pt) {
+  return pt.w ? { x: pt.x, y: pt.y, w: pt.w } : { x: pt.x, y: pt.y };
 }
 
 function strokeHit(stroke, pt, reach) {

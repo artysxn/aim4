@@ -4,6 +4,7 @@
 // are one row per game, and the date cell is the row's handle on that game.
 
 import assert from 'node:assert/strict';
+import { packDemoId, readViewerLink } from '../shared/viewerLink.js';
 import {
   MATCH_IDENTITY_COLUMNS,
   matchHref,
@@ -20,7 +21,8 @@ assert.ok(dateCol, 'the identity columns carry a date');
 
 // ---- the link ---------------------------------------------------------------
 
-assert.equal(matchHref({ demoId: 'feedbead12345678' }), '/demos?demo=feedbead12345678');
+assert.equal(matchHref({ demoId: 'feedbead12345678' }), `/demos?d=${packDemoId('feedbead12345678')}`, 'the whole match, short form');
+assert.equal(readViewerLink({ d: packDemoId('feedbead12345678') }).demoId, 'feedbead12345678');
 assert.equal(matchHref({}), '', 'a row with no match behind it links nowhere');
 assert.equal(matchHref({ demoId: '' }), '');
 assert.equal(
@@ -33,7 +35,7 @@ assert.equal(matchHref({ demoId: 'a'.repeat(65) }), '', 'and one that is absurdl
 const at = Date.UTC(2026, 7, 26, 12);
 {
   const html = dateCol.html({ uploadedAt: at, demoId: 'abc123' });
-  assert.match(html, /<a class="st-link" href="\/demos\?demo=abc123"/, 'the date is the link');
+  assert.match(html, /<a class="st-link" href="\/demos\?d=\*abc123"/, 'the date is the link');
   assert.match(html, /target="_blank"/, 'opening a match keeps the table it came from');
   assert.match(html, /rel="noopener noreferrer"/);
   // Whatever the runner's locale renders, the visible text is the date itself.
@@ -63,12 +65,12 @@ for (const [what, cols] of [['player', playerMatchColumns()], ['team', teamMatch
     { columns: cols.columns, fixedCount: cols.fixedCount, escapeHtml: esc, sortKey: 'date' }
   );
   assert.equal(
-    [...html.matchAll(/href="\/demos\?demo=match0001"/g)].length,
+    [...html.matchAll(/href="\/demos\?d=\*match0001"/g)].length,
     1,
     `${what} table: the row with a match links to it`
   );
   assert.equal(
-    [...html.matchAll(/href="\/demos\?demo=/g)].length,
+    [...html.matchAll(/href="\/demos\?d=/g)].length,
     1,
     `${what} table: the row without one does not`
   );

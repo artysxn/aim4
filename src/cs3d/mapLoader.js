@@ -25,7 +25,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { MeshBVH } from 'three-mesh-bvh';
 import { MaterialLibrary } from './materials.js';
-import { surfaceArea as sumSurfaceArea } from '../../shared/cs3d/flatGreys.js';
+import { normalizeTileArrays, tileRecords, tintIsMasked } from './tileData.js';
 import { decodeRgbeAdd, RGBE_BYTES } from '../../shared/cs3d/rgbe.js';
 import { packFetch, packFetchOk, packFetchStats } from './packFetch.js';
 import { createStaticBundle } from './threePatches.js';
@@ -128,23 +128,7 @@ class ProbeGrid {
   }
 }
 
-/**
- * Whether a material's per-tile tint is applied through a mask (per texel, via
- * COLOR_0.gba) rather than as a BatchedMesh instance colour over the whole
- * tile. True for a dedicated tint mask, for a mask on either blend layer, or
- * for a blend layer whose tint-mask brightness is below 1 without a texture:
- * every one of those needs the per-texel path. Must agree with the check in
- * MaterialLibrary._build, or the tint is applied twice or not at all.
- */
-export function tintIsMasked(m) {
-  if (!m) return false;
-  // csgo_environment applies its tint itself, per texel, with the game's own
-  // luminance-preserving formula — always through COLOR_0.gba, whether or not a
-  // mask texture exists, because "amount 0" and "g_bModelTint off" have to be
-  // able to apply NO tint, which a BatchedMesh colour cannot express.
-  if (m.envTint) return true;
-  return m.tintMask !== undefined;
-}
+export { tintIsMasked };
 
 /** Positions of a (possibly quantized) mesh in world space as float32, plus a copied index. */
 function worldFloatGeometry(mesh) {
@@ -163,6 +147,134 @@ function worldFloatGeometry(mesh) {
   g.setAttribute('position', new THREE.BufferAttribute(out, 3));
   if (src.index) g.setIndex(src.index.clone());
   return g;
+}
+
+/**
+ * `new MeshBVH(geometry, options)`, built in a worker (bvh.worker.js): Inferno's
+ * collision tree took 0.8 s on the main thread, a freeze early in every load.
+ * The worker gets a copy of the positions and index and sends the tree back.
+ * Built here instead if the worker cannot start or fails.
+ * @param {THREE.BufferGeometry} geometry  indexed, position only
+ * @param {object} options  MeshBVH options; plain data
+ * @returns {Promise<MeshBVH>}
+ */
+function buildBvhOffthread(geometry, options) {
+  const here = () => new MeshBVH(geometry, options);
+  let worker;
+  try {
+    worker = new Worker(new URL('./bvh.worker.js', import.meta.url), { type: 'module' });
+  } catch {
+    return Promise.resolve(here());
+  }
+  return new Promise((resolve) => {
+    const done = (bvh) => {
+      worker.terminate();
+      resolve(bvh);
+    };
+    const fallback = (why) => {
+      console.warn('cs3d: collision BVH worker failed, building on the main thread', why);
+      done(here());
+    };
+    worker.onerror = (e) => fallback(e?.message || 'worker error');
+    worker.onmessageerror = () => fallback('message error');
+    worker.onmessage = (e) => {
+      const { ok, data, error } = e.data || {};
+      if (!ok) return fallback(error);
+      try {
+        done(MeshBVH.deserialize(data, geometry, { setIndex: !!data.index }));
+      } catch (err) {
+        fallback(err?.message || err);
+      }
+    };
+    worker.postMessage({ id: 1, position: geometry.getAttribute('position').array, index: geometry.index?.array || null, options });
+  });
+}
+
+/**
+ * Workers that parse and normalize geometry groups (tile.worker.js), so the
+ * main thread only fetches the bytes and copies finished tiles into batches.
+ * A job goes to the worker with the fewest in hand.
+ *
+ * `run()` rejects when a worker fails; the loader's second pass then fetches
+ * that group again and does it on the main thread. A worker that fails before
+ * it ever answered (it could not load) takes the pool down, and every later
+ * group is done on the main thread from the start.
+ */
+class TileWorkers {
+  /**
+   * @param {number} count
+   * @param {{ materials: object[], probeAmbient: boolean }} init
+   */
+  constructor(count, init) {
+    this.dead = false;
+    this.slots = [];
+    this.jobs = new Map();
+    this.nextId = 1;
+    for (let i = 0; i < count; i++) {
+      let w;
+      try {
+        w = new Worker(new URL('./tile.worker.js', import.meta.url), { type: 'module' });
+      } catch {
+        break;
+      }
+      const slot = { w, busy: 0, answered: false };
+      w.onmessage = (e) => {
+        const { id, ok, tiles, error } = e.data || {};
+        const job = this.jobs.get(id);
+        if (!job) return;
+        this.jobs.delete(id);
+        slot.busy--;
+        slot.answered = true;
+        if (ok) job.resolve(tiles);
+        else job.reject(new Error(error));
+      };
+      w.onerror = (e) => {
+        if (!slot.answered) this.dead = true;
+        this._failSlot(slot, e?.message || 'tile worker error');
+      };
+      w.postMessage({ type: 'init', materials: init.materials, probeAmbient: init.probeAmbient });
+      this.slots.push(slot);
+    }
+    if (!this.slots.length) this.dead = true;
+  }
+
+  /** Whether jobs can go to the workers. */
+  get usable() {
+    return !this.dead && this.slots.length > 0;
+  }
+
+  /**
+   * @param {ArrayBuffer} buf  the group's bytes; moved to the worker
+   * @param {boolean} sky
+   * @returns {Promise<object[]>} tileData.js tileRecords
+   */
+  run(buf, sky) {
+    let slot = this.slots[0];
+    for (const s of this.slots) if (s.busy < slot.busy) slot = s;
+    const id = this.nextId++;
+    slot.busy++;
+    return new Promise((resolve, reject) => {
+      this.jobs.set(id, { resolve, reject, slot });
+      slot.w.postMessage({ id, buf, sky }, [buf]);
+    });
+  }
+
+  _failSlot(slot, why) {
+    for (const [id, job] of this.jobs) {
+      if (job.slot !== slot) continue;
+      this.jobs.delete(id);
+      job.reject(new Error(why));
+    }
+    slot.busy = 0;
+  }
+
+  dispose() {
+    for (const s of this.slots) s.w.terminate();
+    for (const job of this.jobs.values()) job.reject(new Error('disposed'));
+    this.jobs.clear();
+    this.slots = [];
+    this.dead = true;
+  }
 }
 
 /** Concatenate position-only indexed geometries into one. */
@@ -198,135 +310,27 @@ function mergePositionGeometries(list) {
 }
 
 /**
- * A pack tile as BatchedMesh wants it: one fixed attribute layout per
- * material regardless of how meshopt quantized this particular tile
- * (positions int16 with a node transform, UVs float or u16 depending on
- * range, ...). Positions are baked to world space so the instance matrix is
- * identity; normals stay 8-bit, lightmap UVs 16-bit, colours 8-bit.
+ * A pack tile as BatchedMesh wants it (tileData.js normalizeTileArrays), as a
+ * geometry with its bounds already set.
+ * @param {THREE.Mesh} mesh  world matrix up to date
+ * @param {THREE.Color|null} tint  the masked tint, or null
  */
-export function normalizeTile(mesh, wantColor, tint, wantAmb) {
-  const src = mesh.geometry;
-  const n = src.getAttribute('position').count;
-  const g = new THREE.BufferGeometry();
-
-  const pos = src.getAttribute('position');
-  const wp = new Float32Array(n * 3);
-  const v = new THREE.Vector3();
-  const m = mesh.matrixWorld;
-  for (let i = 0; i < n; i++) {
-    v.set(pos.getX(i), pos.getY(i), pos.getZ(i)).applyMatrix4(m);
-    wp[i * 3] = v.x;
-    wp[i * 3 + 1] = v.y;
-    wp[i * 3 + 2] = v.z;
-  }
-  g.setAttribute('position', new THREE.BufferAttribute(wp, 3));
-
-  // Normals: 4 × int8 (snorm8x4; WebGPU has no 3-wide 8-bit vertex format).
-  const nrm = src.getAttribute('normal');
-  const nb = new Int8Array(n * 4);
-  if (nrm) {
-    for (let i = 0; i < n; i++) {
-      nb[i * 4] = Math.round(THREE.MathUtils.clamp(nrm.getX(i), -1, 1) * 127);
-      nb[i * 4 + 1] = Math.round(THREE.MathUtils.clamp(nrm.getY(i), -1, 1) * 127);
-      nb[i * 4 + 2] = Math.round(THREE.MathUtils.clamp(nrm.getZ(i), -1, 1) * 127);
-    }
-  } else {
-    for (let i = 0; i < n; i++) nb[i * 4 + 1] = 127;
-  }
-  g.setAttribute('normal', new THREE.BufferAttribute(nb, 4, true));
-
-  const uv0 = src.getAttribute('uv');
-  const uf = new Float32Array(n * 2);
-  if (uv0) {
-    for (let i = 0; i < n; i++) {
-      uf[i * 2] = uv0.getX(i);
-      uf[i * 2 + 1] = uv0.getY(i);
-    }
-  }
-  g.setAttribute('uv', new THREE.BufferAttribute(uf, 2));
-
-  const uv1 = src.getAttribute('uv1');
-  const u1 = new Uint16Array(n * 2);
-  if (uv1) {
-    for (let i = 0; i < n; i++) {
-      u1[i * 2] = Math.round(THREE.MathUtils.clamp(uv1.getX(i), 0, 1) * 65535);
-      u1[i * 2 + 1] = Math.round(THREE.MathUtils.clamp(uv1.getY(i), 0, 1) * 65535);
-    }
-  }
-  g.setAttribute('uv1', new THREE.BufferAttribute(u1, 2, true));
-
-  // COLOR_0 carries two unrelated things, neither of them a vertex colour:
-  //   .r    the blend shaders' vertex paint
-  //   .gba  this tile's instance tint, when the material masks it
-  // The tint rides here rather than on the BatchedMesh's own colour because
-  // three multiplies that into the fragment unconditionally, and a masked tint
-  // has to be applied per texel (see MaterialLibrary._wireTintMask).
-  if (wantColor) {
-    const col = src.getAttribute('color');
-    const cb = new Uint8Array(n * 4);
-    const q = (v) => Math.round(THREE.MathUtils.clamp(v, 0, 1) * 255);
-    const tr = tint ? q(tint.r) : 255;
-    const tg = tint ? q(tint.g) : 255;
-    const tb = tint ? q(tint.b) : 255;
-    for (let i = 0; i < n; i++) {
-      cb[i * 4] = col ? q(col.getX(i)) : 0;
-      cb[i * 4 + 1] = tr;
-      cb[i * 4 + 2] = tg;
-      cb[i * 4 + 3] = tb;
-    }
-    g.setAttribute('color', new THREE.BufferAttribute(cb, 4, true));
-  }
-
-  // Baked probe irradiance, per vertex, for geometry with no lightmap chart.
-  // Float rather than packed: it is HDR and this is the only thing lighting a
-  // prop, so a byte's worth of banding would show.
-  if (wantAmb) {
-    const amb = src.getAttribute('_amb');
-    const ab = new Float32Array(n * 3);
-    if (amb) for (let i = 0; i < n; i++) { ab[i * 3] = amb.getX(i); ab[i * 3 + 1] = amb.getY(i); ab[i * 3 + 2] = amb.getZ(i); }
-    g.setAttribute('_amb', new THREE.BufferAttribute(ab, 3));
-
-    // Baked sun visibility, 1 = daylight. Charted geometry reads this from the
-    // shadow-mask atlas; a prop has no chart, so it rides the vertex instead.
-    // Missing (a pack from before the bake) means full sun, which is the old
-    // behaviour rather than a black map.
-    const svis = src.getAttribute('_sun');
-    const sb = new Float32Array(n);
-    if (svis) for (let i = 0; i < n; i++) sb[i] = svis.getX(i);
-    else sb.fill(1);
-    g.setAttribute('_sun', new THREE.BufferAttribute(sb, 1));
-  }
-
-  const idx = src.index;
-  if (idx) {
-    g.setIndex(new THREE.BufferAttribute(idx.array.slice(), 1));
-  } else {
-    const ia = n > 65535 ? new Uint32Array(n) : new Uint16Array(n);
-    for (let i = 0; i < n; i++) ia[i] = i;
-    g.setIndex(new THREE.BufferAttribute(ia, 1));
-  }
-  return g;
+export function normalizeTile(mesh, wantColor, tint, wantAmb, mat = null) {
+  return geometryFromTile(normalizeTileArrays(mesh, wantColor, tint ? [tint.r, tint.g, tint.b] : null, wantAmb, mat));
 }
 
-/**
- * World-space surface area of a normalized tile.
- *
- * The flat view (src/cs3d/fpsView.js) shades a material by how much of the map
- * it covers, and triangle count is not that number: Nuke's pipe material
- * carries 255k triangles strung around the level and covers less ground than
- * the handful that make the hangar floor. Area has to be measured, and here is
- * the only place it can be — `geom` holds this tile's positions already baked
- * to world space, and the caller disposes it immediately afterwards.
- *
- * ~3.7M triangles for Nuke, spread across 80 group loads, so no frame wears
- * more than a fraction of a millisecond of it.
- *
- * The sum itself is shared/cs3d/flatGreys.js, because the aim trainer's map
- * porter measures the same areas offline and a different sum there would shade
- * a ported map differently from the view it is copying.
- */
-function surfaceArea(geom) {
-  return sumSurfaceArea(geom.getAttribute('position').array, geom.index.array);
+/** Tile arrays (tileData.js) as a geometry, bounds included, so BatchedMesh takes them as given. */
+function geometryFromTile(t) {
+  const g = new THREE.BufferGeometry();
+  for (const a of t.attrs) g.setAttribute(a.name, new THREE.BufferAttribute(a.array, a.itemSize, a.normalized));
+  if (t.box) {
+    const b = t.box;
+    const s = t.sphere;
+    g.boundingBox = new THREE.Box3(new THREE.Vector3(b[0], b[1], b[2]), new THREE.Vector3(b[3], b[4], b[5]));
+    g.boundingSphere = new THREE.Sphere(new THREE.Vector3(s[0], s[1], s[2]), s[3]);
+  }
+  g.setIndex(new THREE.BufferAttribute(t.index, 1));
+  return g;
 }
 
 /**
@@ -604,9 +608,11 @@ export class MapPack {
    * @param {(batch: THREE.BatchedMesh) => void} [o.onBatch]  called for every batch created
    * @param {(collider: object, placeholder: THREE.Mesh) => void} [o.onPhys]
    * @param {number} [o.lightmapIntensity]
+   * @param {number} [o.textureScale]  texture quality: 1 as packed, 0.5 medium, 0.25 low (shrunk at decode)
    */
-  constructor({ slug, scene, renderer, onProgress, onBatch, onPhys, onWorldChanged, lightmapIntensity }) {
+  constructor({ slug, scene, renderer, onProgress, onBatch, onPhys, onWorldChanged, lightmapIntensity, textureScale = 1 }) {
     this.slug = slug;
+    this.textureScale = textureScale;
     this.scene = scene;
     this.renderer = renderer;
     this.onProgress = onProgress || (() => {});
@@ -620,6 +626,10 @@ export class MapPack {
     this.sun = null;
     /** TSL float that shades the world's sun term (bodyShadows.js); set before load(). */
     this.sunShade = null;
+    /** The occlusion pass's switch (ambientOcclusion.js `share`); set before load(). */
+    this.aoShare = null;
+    /** The lights that come and go (dynamicLights.js); set before load(). */
+    this.dynamicLights = null;
     this.base = `${assetBase()}/${slug}`;
     this.manifest = null;
     this.materials = null;
@@ -633,7 +643,7 @@ export class MapPack {
     this.skyBundle = null;
     this.sky3d = null; // Group, when the map has a 3D skybox
     this.batches = new Map(); // matId → TileBatch
-    /** matId → world-space surface area, summed over its tiles (see surfaceArea). */
+    /** matId → world-space surface area, summed over its tiles (tileData.js tileRecords). */
     this.matArea = new Map();
     /**
      * Every instance tint ever applied, as [batch, instanceId, colour].
@@ -722,7 +732,10 @@ export class MapPack {
     this.materials = new MaterialLibrary(manifest, this.base, this.renderer, this.v, {
       lightmapIntensity: this.lightmapIntensity,
       probeAmbient: !!manifest.probeAmbient,
-      sunShade: this.sunShade
+      sunShade: this.sunShade,
+      aoShare: this.aoShare,
+      dynamicLights: this.dynamicLights,
+      textureScale: this.textureScale
     });
     if (this.sun) this.materials.setSun(this.sun);
     if (this.skyAmbient) this.materials.setSkyAmbient(this.skyAmbient);
@@ -898,7 +911,7 @@ export class MapPack {
     const tAll = at;
     const solid = order.map((e) => e.geo);
     const merged = mergePositionGeometries(solid);
-    const bvh = new MeshBVH(merged, { targetLeafSize: 8, indirect: true });
+    const bvh = await buildBvhOffthread(merged, { targetLeafSize: 8, indirect: true });
     merged.boundsTree = bvh;
     // Surface per triangle. u8 while the map has 255 or fewer distinct surfaces
     // — Nuke has 18 — and u16 beyond that, so this is 190 kB rather than 760.
@@ -1021,8 +1034,7 @@ export class MapPack {
       while (next < jobs.length && !this.aborted) {
         const job = jobs[next++];
         try {
-          const gltf = await this._fetchGlb(`${this.base}/${job.g.file}`);
-          this._addGroup(gltf, job);
+          await this._loadGroup(job);
         } catch (e) {
           failed.push({ job, error: e });
         }
@@ -1038,6 +1050,9 @@ export class MapPack {
       }
     };
     await Promise.all(Array.from({ length: GEO_CONCURRENCY }, worker));
+    // Their parsers and buffers are dead weight from here on; the second pass
+    // runs here.
+    this._tilePool?.dispose();
 
     // Second pass: one at a time, with the rest of the load finished. Whatever
     // squeezed the first attempt out is no longer competing with it.
@@ -1158,59 +1173,81 @@ export class MapPack {
     }
   }
 
+  /** A group parsed on the main thread (no tile workers, or the second pass). */
   _addGroup(gltf, job) {
     if (this.aborted) return;
+    this._addTiles(tileRecords(gltf.scene, { materials: this.manifest.materials, probeAmbient: !!this.manifest.probeAmbient, sky: !!job.sky }), job);
+  }
+
+  /** A group's tiles (tileData.js tileRecords) into their batches. */
+  _addTiles(tiles, job) {
+    if (this.aborted) return;
     const root = job.root || this.world;
-    gltf.scene.updateMatrixWorld(true);
-    const meshes = [];
-    gltf.scene.traverse((o) => {
-      if (o.isMesh) meshes.push(o);
-    });
-    for (const o of meshes) {
-      const id = MaterialLibrary.idOf(o);
-      if (id < 0) continue;
+    for (const t of tiles) {
+      const id = t.id;
       const m = this.manifest.materials[id];
       const batch = this._batchFor(id, root);
       if (!batch) continue;
-      // A masked tint cannot go through BatchedMesh.setColorAt: three multiplies
-      // that colour into every fragment of the tile. It goes into the tile's own
-      // COLOR_0.gba instead, and the material applies it through the mask.
       const masked = tintIsMasked(m);
-      const tileTint = o.material?.color || null;
-      // `_amb`/`_sun` only for geometry the pack actually baked them onto. The
-      // 3D skybox is excluded: it sits outside every probe volume, so the pack
-      // skips it and asking here would fill zeros and black it out.
-      const wantAmb = !m.lightmapped && !m.sky && !!this.manifest.probeAmbient;
-      const geom = normalizeTile(o, !!m.blend || masked, masked ? tileTint : null, wantAmb);
-      const need = geom.getAttribute('position').count;
-      const needIdx = geom.index.count;
+      const geom = geometryFromTile(t);
       // The manifest's totals are exact; addGeometry throwing means a stale
       // pack, and dropping the tile beats taking the page down.
       try {
-        const gid = batch.addGeometry(geom, need, needIdx);
+        const gid = batch.addGeometry(geom, t.n, t.index.length);
         const iid = batch.addInstance(gid);
         batch.setMatrixAt(iid, _IDENTITY);
         batch.cacheTileSphere(iid, gid);
         // The tile's own tint: VRF put each prop instance's rendercolor on
-        // its glTF material's baseColorFactor, which GLTFLoader hands us as
-        // material.color (linear). The pack merged those variants into one
-        // material per vmat; the colour survives per tile. Masked materials
-        // already carry it in COLOR_0.gba, and must not take it twice.
-        if (!masked && tileTint && (tileTint.r !== 1 || tileTint.g !== 1 || tileTint.b !== 1)) {
-          this.tints.push([batch, iid, tileTint.clone()]);
-          if (!this.tintsOff) batch.setColorAt(iid, tileTint);
+        // its glTF material's baseColorFactor (tileData.js). The pack merged
+        // those variants into one material per vmat; the colour survives per
+        // tile. Masked materials already carry it in COLOR_0.gba, and must not
+        // take it twice.
+        const c = t.tint;
+        if (!masked && c && (c[0] !== 1 || c[1] !== 1 || c[2] !== 1)) {
+          const tint = new THREE.Color(c[0], c[1], c[2]);
+          this.tints.push([batch, iid, tint]);
+          if (!this.tintsOff) batch.setColorAt(iid, tint);
         }
-        // The flat view's shading input. The 3D skybox is left out: the view
-        // hides it, and its ×16 group scale is not in these positions anyway.
-        if (!job.sky) this.matArea.set(id, (this.matArea.get(id) || 0) + surfaceArea(geom));
+        // The flat view's shading input (0 for the 3D skybox).
+        if (!job.sky) this.matArea.set(id, (this.matArea.get(id) || 0) + t.area);
         this.tileCount++;
       } catch (e) {
         console.warn(`cs3d: tile for m${id} rejected`, e.message);
       }
       geom.dispose();
-      o.geometry.dispose();
     }
     this.onWorldChanged();
+  }
+
+  /**
+   * One group, fetched here and parsed in a tile worker when there are any
+   * (TileWorkers), or parsed here.
+   */
+  async _loadGroup(job) {
+    const pool = this._tileWorkers();
+    if (!pool) {
+      const gltf = await this._fetchGlb(`${this.base}/${job.g.file}`);
+      this._addGroup(gltf, job);
+      return;
+    }
+    const res = await packFetchOk(`${this.base}/${job.g.file}${this.v}`, 'geometry');
+    const buf = await res.arrayBuffer();
+    if (this.aborted) return;
+    this._addTiles(await pool.run(buf, !!job.sky), job);
+  }
+
+  /** The tile workers, started on first use; null when none can run. */
+  _tileWorkers() {
+    if (this._tilePool === undefined) {
+      const cores = (typeof navigator !== 'undefined' && navigator.hardwareConcurrency) || 4;
+      this._tilePool = typeof Worker === 'function' ? new TileWorkers(Math.max(1, Math.min(3, cores - 2)), { materials: this.manifest.materials, probeAmbient: !!this.manifest.probeAmbient }) : null;
+    }
+    if (this._tilePool && !this._tilePool.usable) {
+      if (!this._tilePoolWarned) console.warn('cs3d: tile workers unavailable, geometry is parsed on the main thread');
+      this._tilePoolWarned = true;
+      return null;
+    }
+    return this._tilePool;
   }
 
   /**
@@ -1358,6 +1395,7 @@ export class MapPack {
     this.scene.remove(this.world);
     if (this.sky3d) this.scene.remove(this.sky3d);
     for (const b of this.batches.values()) b.dispose();
+    this._tilePool?.dispose();
     this.materials?.dispose();
     this.collider?.geometry.dispose();
   }

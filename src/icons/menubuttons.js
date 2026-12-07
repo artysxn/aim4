@@ -1,29 +1,25 @@
 // ---------------------------------------------------------------------------
 // icons/menubuttons.js
-// Leading icons for filter controls (map, players, teams, search, winner, rounds).
+// Leading icons for filter controls (map, players, teams, search, rank, buy...).
+// The glyphs come from the design library (src/ui/icons.js); any icon name it
+// knows works as a `kind` here.
 // ---------------------------------------------------------------------------
 
-import mapIcon from './menubuttons/menubutton_map.svg?url';
-import playerIcon from './menubuttons/menubutton_player.svg?url';
-import teamIcon from './menubuttons/menubutton_team.svg?url';
-import searchIcon from './menubuttons/menubutton_search.svg?url';
-import starIcon from './menubuttons/menubutton_star.svg?url';
-import menuIcon from './menubuttons/menubutton_menu.svg?url';
+import { icon } from '../ui/icons.js';
 
+/** The kinds the panels have always used. Kept so callers can list them. */
 export const MENU_BTN = {
-  map: mapIcon,
-  player: playerIcon,
-  team: teamIcon,
-  search: searchIcon,
-  star: starIcon,
-  menu: menuIcon
+  map: 'map',
+  player: 'person',
+  team: 'groups',
+  search: 'search',
+  star: 'star',
+  menu: 'category'
 };
 
-/** Leading `<img>` for buttons, tabs, and summary labels. */
-export function mbIcon(kind, size = 14) {
-  const src = MENU_BTN[kind];
-  if (!src) return '';
-  return `<img class="mb-icon" src="${src}" alt="" width="${size}" height="${size}" draggable="false" />`;
+/** Leading icon for buttons, tabs, and summary labels. */
+export function mbIcon(kind, size = 18) {
+  return icon(MENU_BTN[kind] || kind, { size, cls: 'mb-icon' });
 }
 
 /** Wrap a select / input / toggle so the icon sits left of the text. */

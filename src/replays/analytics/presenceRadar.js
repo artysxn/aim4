@@ -267,7 +267,7 @@ export function createPresenceRadar(els) {
       const p = toCanvas(w.x, w.y);
       ctx.beginPath();
       ctx.arc(p.x, p.y, HANDLE_R, 0, Math.PI * 2);
-      ctx.fillStyle = '#0c0e12';
+      ctx.fillStyle = '#0a0a0a';
       ctx.fill();
       ctx.strokeStyle = 'rgba(255, 226, 150, 0.98)';
       ctx.lineWidth = 1.6;
@@ -279,7 +279,7 @@ export function createPresenceRadar(els) {
       const hot = hoverKind === 'close';
       ctx.beginPath();
       ctx.arc(badge.x, badge.y, badge.r, 0, Math.PI * 2);
-      ctx.fillStyle = hot ? 'rgba(214, 68, 68, 0.95)' : 'rgba(18, 20, 26, 0.9)';
+      ctx.fillStyle = hot ? 'rgba(214, 68, 68, 0.95)' : 'rgba(20, 20, 20, 0.9)';
       ctx.fill();
       ctx.strokeStyle = hot ? 'rgba(255, 180, 180, 0.95)' : 'rgba(232, 184, 74, 0.85)';
       ctx.lineWidth = 1.4;
@@ -325,7 +325,7 @@ export function createPresenceRadar(els) {
     const x = Math.min(Math.max(4, cursor.x + 12), viewW - w - 4);
     let y = cursor.y + 14;
     if (y + h > viewH - 4) y = Math.max(4, cursor.y - h - 10);
-    ctx.fillStyle = 'rgba(10, 12, 16, 0.94)';
+    ctx.fillStyle = 'rgba(12, 12, 12, 0.94)';
     ctx.strokeStyle = 'rgba(232, 184, 74, 0.5)';
     ctx.lineWidth = 1;
     if (ctx.roundRect) {
@@ -357,7 +357,7 @@ export function createPresenceRadar(els) {
     if (!ctx) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-    ctx.fillStyle = '#0c0e12';
+    ctx.fillStyle = '#0a0a0a';
     ctx.fillRect(0, 0, viewW, viewH);
 
     if (imgCode !== mapCode) {
@@ -409,8 +409,8 @@ export function createPresenceRadar(els) {
       const y = Math.min(a.y, b.y);
       const w = Math.abs(b.x - a.x);
       const h = Math.abs(b.y - a.y);
-      ctx.strokeStyle = 'rgba(120, 200, 255, 0.95)';
-      ctx.fillStyle = 'rgba(120, 200, 255, 0.18)';
+      ctx.strokeStyle = 'rgba(242, 242, 242, 0.95)';
+      ctx.fillStyle = 'rgba(242, 242, 242, 0.18)';
       ctx.lineWidth = 1.5;
       ctx.fillRect(x, y, w, h);
       ctx.strokeRect(x, y, w, h);
@@ -424,12 +424,12 @@ export function createPresenceRadar(els) {
         if (i === 0) ctx.moveTo(p.x, p.y);
         else ctx.lineTo(p.x, p.y);
       });
-      ctx.strokeStyle = 'rgba(120, 200, 255, 0.95)';
+      ctx.strokeStyle = 'rgba(242, 242, 242, 0.95)';
       ctx.lineWidth = 1.5;
       ctx.stroke();
       for (const [wx, wy] of polyVerts) {
         const p = toCanvas(wx, wy);
-        ctx.fillStyle = 'rgba(120, 200, 255, 0.95)';
+        ctx.fillStyle = 'rgba(242, 242, 242, 0.95)';
         ctx.beginPath();
         ctx.arc(p.x, p.y, 3.5, 0, Math.PI * 2);
         ctx.fill();
@@ -448,10 +448,10 @@ export function createPresenceRadar(els) {
         const first = toCanvas(lassoPath[0][0], lassoPath[0][1]);
         ctx.lineTo(first.x, first.y);
         ctx.closePath();
-        ctx.fillStyle = 'rgba(120, 200, 255, 0.14)';
+        ctx.fillStyle = 'rgba(242, 242, 242, 0.14)';
         ctx.fill();
       }
-      ctx.strokeStyle = 'rgba(120, 200, 255, 0.95)';
+      ctx.strokeStyle = 'rgba(242, 242, 242, 0.95)';
       ctx.lineWidth = 1.5;
       ctx.stroke();
     }

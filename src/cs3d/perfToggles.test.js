@@ -31,6 +31,21 @@ assert.equal(parseOnOff('nope', true), null);
 }
 
 {
+  // Ambient occlusion: on by default, off in the cheap cluster, back with quality.
+  const p = createPerfFlags({});
+  assert.equal(p.flags.ao, true);
+  assert.equal(p.command('r_ao', ['0']), 'r_ao 0');
+  assert.equal(p.command('r_ao', []), 'r_ao 1');
+  p.command('r_perf', ['1']);
+  assert.equal(p.flags.ao, false);
+  p.command('r_perf', ['0']);
+  assert.equal(p.flags.ao, true);
+  assert.equal(createPerfFlags({ ao: false }).flags.ao, false);
+  assert.ok(p.dump().includes('r_ao 1'));
+  assert.ok(PERF_HELP.some((l) => l.startsWith('r_ao')));
+}
+
+{
   // The frame-cost switches default on, stay on in the cheap cluster, and flip on their own.
   const p = createPerfFlags({});
   assert.equal(p.flags.oneSubmit, true);

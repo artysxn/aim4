@@ -38,6 +38,7 @@ import {
 import { downloadSavedGif, gifPageUrl, gifShareUrl, warmGif } from '../replays/gif/gifCapture.js';
 import { createPerspectivePicker } from '../replays/gif/perspectivePicker.js';
 import { spinnerHtml } from '../lib/spinner.js';
+import { mbIcon } from '../icons/menubuttons.js';
 
 /** Narrowest column, gap between pins, the grid's row unit and the one line under each pin. */
 const MIN_COL = 236;
@@ -91,7 +92,7 @@ export function createSavedGifs({ host, escapeHtml, openRound }) {
         ${segHtml('side', 'Side')}
         <select class="site-select" data-f="buy" aria-label="Buy"></select>
         ${segHtml('winner', 'Round won by')}
-        <button type="button" class="bm-clear" data-f-clear hidden>Clear</button>
+        <button type="button" class="btn btn-sm bm-clear" data-f-clear hidden>${mbIcon('filter-off')}<span>Clear</span></button>
         <span class="bm-gif-status" data-status></span>
       </div>
       <div class="bm-wall" data-grid></div>

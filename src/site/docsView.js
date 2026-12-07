@@ -45,7 +45,7 @@ export function initDocsView(host, { escapeHtml }) {
               (s) => `
             <section id="${s.id}" data-doc="${s.id}">
               <h2>${esc(s.title)}</h2>
-              ${s.id === 'keys' ? keysHtml() : s.html}
+              ${s.id === 'keys' ? s.html + keysHtml() : s.html}
             </section>`
             )
             .join('')}

@@ -64,6 +64,8 @@
     </script>
     <link rel="stylesheet" href="/src/site/site.css" />
     <link rel="stylesheet" href="/src/replays/replays.css" />
+    <!-- The design library: after the page styles it restyles, before the phone layout. -->
+    <link rel="stylesheet" href="/src/ui/ds.css" />
     <link rel="stylesheet" href="/src/site/mobile.css" />
   </head>
   <body class="site">
@@ -76,7 +78,7 @@
             <img class="side-logo-mark" src="/icons/aim4logos/logo1x1.png" alt="" width="36" height="22" decoding="async" />
           </a>
           <button class="side-collapse" id="side-collapse" type="button" title="Collapse sidebar" aria-label="Collapse sidebar">
-            <svg viewBox="0 -960 960 960" width="18" height="18"><path d="m432-480 156 156-56 57-213-213 213-213 56 57-156 156Z"/></svg>
+            <span data-ds-icon="chevron-left"></span>
           </button>
         </div>
 
@@ -142,11 +144,11 @@
             </a>
             <div class="side-sub" id="side-insights-sub" hidden>
               <a class="side-link side-sub-link" href="/insights/bots" data-nav="insights-bots">
-                <span class="side-icon" data-icon="gamemodes"></span>
+                <span class="side-icon" data-icon="bots"></span>
                 <span class="side-label">Bots</span>
               </a>
               <a class="side-link side-sub-link" href="/insights/matches" data-nav="insights-matches">
-                <span class="side-icon" data-icon="charts"></span>
+                <span class="side-icon" data-icon="matches"></span>
                 <span class="side-label">Matches</span>
               </a>
               <a class="side-link side-sub-link" href="/insights/suspicious" data-nav="insights-suspicious">
@@ -154,7 +156,7 @@
                 <span class="side-label">Suspicious</span>
               </a>
               <a class="side-link side-sub-link" href="/insights/backtest" data-nav="insights-backtest">
-                <span class="side-icon" data-icon="pf-antistrat"></span>
+                <span class="side-icon" data-icon="history"></span>
                 <span class="side-label">Backtest</span>
               </a>
               <a class="side-link side-sub-link" href="/insights/whales" data-nav="insights-whales">
@@ -162,7 +164,7 @@
                 <span class="side-label">Whales</span>
               </a>
               <a class="side-link side-sub-link" href="/insights/signals" data-nav="insights-signals">
-                <span class="side-icon" data-icon="pf-search"></span>
+                <span class="side-icon" data-icon="signals"></span>
                 <span class="side-label">Signals</span>
               </a>
               <a class="side-link side-sub-link" href="/insights/decisions" data-nav="insights-decisions">
@@ -170,7 +172,7 @@
                 <span class="side-label">Decisions</span>
               </a>
               <a class="side-link side-sub-link" href="/insights/bets" data-nav="insights-bets">
-                <span class="side-icon" data-icon="bookmarks"></span>
+                <span class="side-icon" data-icon="bets"></span>
                 <span class="side-label">Bets</span>
               </a>
               <a class="side-link side-sub-link" href="/insights/brain" data-nav="insights-brain">
@@ -182,7 +184,7 @@
                 <span class="side-label">Stats</span>
               </a>
               <a class="side-link side-sub-link" href="/insights/settings" data-nav="insights-settings">
-                <span class="side-icon" data-icon="pf-meta"></span>
+                <span class="side-icon" data-icon="settings"></span>
                 <span class="side-label">Settings</span>
               </a>
             </div>
@@ -226,10 +228,6 @@
             <a class="side-link" href="/team/communication" data-nav="team-comms">
               <span class="side-icon" data-icon="team-comms"></span>
               <span class="side-label">Communication</span>
-            </a>
-            <a class="side-link" href="/team/creator" data-nav="team-creator">
-              <span class="side-icon" data-icon="team-creator"></span>
-              <span class="side-label">2D Strategy Creator</span>
             </a>
           </div>
 
@@ -280,7 +278,7 @@
             <strong id="side-account-name">Guest</strong>
             <small id="side-account-hint">Sign in</small>
           </span>
-          <svg class="side-account-arrow" viewBox="0 -960 960 960" width="16" height="16"><path d="M647-440H160v-80h487L423-744l57-56 320 320-320 320-57-56 224-224Z"/></svg>
+          <span class="side-account-arrow" data-ds-icon="chevron-right" data-ds-size="18"></span>
         </button>
       </aside>
 
@@ -311,7 +309,7 @@
           <!-- Map Practice ------------------------------------------------ -->
           <!-- Cards only; opening one leaves the shell for cs3d.html. -->
           <section class="view" data-view="map-practice">
-            <div class="view-pad">
+            <div class="view-pad view-pad-fill">
               <div class="mp-list" id="map-practice-list"></div>
             </div>
           </section>
@@ -375,13 +373,6 @@
           <!-- Team -------------------------------------------------------- -->
           <section class="view" data-view="team">
             <div class="view-pad view-pad-fill tm-shell" id="tm-shell">
-              <div class="is-loading" role="status" aria-live="polite"><span class="spinner" aria-hidden="true"></span><span class="sr-only">Loading</span></div>
-            </div>
-          </section>
-
-          <!-- 2D Strategy Creator ----------------------------------------- -->
-          <section class="view" data-view="strategy-creator">
-            <div class="view-pad view-pad-fill sc-host" id="sc-shell-host">
               <div class="is-loading" role="status" aria-live="polite"><span class="spinner" aria-hidden="true"></span><span class="sr-only">Loading</span></div>
             </div>
           </section>

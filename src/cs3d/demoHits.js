@@ -152,7 +152,8 @@ export function applyTraceHit({
   blast = false,
   point = null,
   dir = null,
-  kill = false
+  kill = false,
+  carry = null
 } = {}) {
   const punch = flinchPunch({ hitgroup, damage, armor, helmet, blast });
   body?.applyFlinch(punch);
@@ -168,7 +169,11 @@ export function applyTraceHit({
     const impulse = ragdollImpulse(dir, damage, { headshot: hitgroupName(hitgroup) === 'head' });
     const [fx, fy, fz] = sourceToScene(impulse.x, impulse.y, impulse.z);
     const hitPos = point ? scenePoint(point) : null;
-    body.startRagdoll({ force: { x: fx, y: fy, z: fz }, hitPos });
+    const force = { x: fx, y: fy, z: fz };
+    // The body's own velocity at death (Source units/s in, scene out) rides on
+    // the force: PlayerBody hands that object to the ragdoll as it is.
+    if (carry) force.carry = scenePoint({ x: Number(carry.x) || 0, y: Number(carry.y) || 0, z: Number(carry.z) || 0 });
+    body.startRagdoll({ force, hitPos });
   }
   return punch;
 }

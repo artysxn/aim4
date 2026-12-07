@@ -92,6 +92,8 @@ export function makeProjectiles({ THREE, cloneSkinned = null, createHullWorld })
      */
     constructor({ assets, onDetonate, onBounce, trails = true } = {}) {
       this.assets = assets || null;
+      /** Lights the models as the bodies are lit (PlayerModels: dressProp / lightProp), when the owner sets it. */
+      this.props = null;
       this.onDetonate = onDetonate || (() => {});
       /**
        * Every bounce, before anything is drawn: a chance for the world to say
@@ -176,6 +178,8 @@ export function makeProjectiles({ THREE, cloneSkinned = null, createHullWorld })
         m.traverse((o) => {
           if (o.isMesh) o.frustumCulled = false;
         });
+        p.light = this.props?.dressProp?.(m) || null;
+        if (p.light) this.props.lightProp(p.light, p.group.position);
         p.group.add(m);
       }
       return p;
@@ -259,6 +263,7 @@ export function makeProjectiles({ THREE, cloneSkinned = null, createHullWorld })
       const z = p.prev.z + (s.z - p.prev.z) * alpha;
       const [sx, sy, sz] = sourceToScene(x, y, z);
       p.group.position.set(sx, sy, sz);
+      if (p.light) this.props?.lightProp?.(p.light, p.group.position);
     }
 
     _detonate(p) {

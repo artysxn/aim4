@@ -19,6 +19,7 @@ import fsp from 'node:fs/promises';
 import { identify } from './auth.js';
 import { gifFile, gifRecord, posterFile, videoFile } from './gifStore.js';
 import { descriptionParts, descriptionPlain, gifDisplayTitle, notePerspectives, perspectiveLabel } from '../../src/replays/gif/gifMeta.js';
+import { viewerHref } from '../../src/replays/shared/viewerLink.js';
 
 const escape = (s) =>
   String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -154,7 +155,7 @@ export function sharePageHtml(g, origin) {
   const image = `${origin}/g/${g.id}.gif`;
   const video = `${origin}/g/${g.id}.mp4`;
   const poster = `${origin}/g/${g.id}.jpg`;
-  const round = g.file ? `/demos?round=${encodeURIComponent(g.file)}${g.fromTick ? `&tick=${g.fromTick}` : ''}` : '';
+  const round = g.file ? viewerHref({ file: g.file, tick: g.fromTick || undefined }) : '';
   const aspect = g.width && g.height ? g.width / g.height : 16 / 9;
   return `<!doctype html>
 <html lang="en">

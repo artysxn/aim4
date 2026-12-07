@@ -16,6 +16,16 @@
 export const HDR_BLOOM_FLOOR = 2.5;
 export const BLOOM_STRENGTH_CAP = 0.06;
 
+/**
+ * The volume's `skyboxStrength`: how much of the sky goes into the bloom
+ * (Inferno 0.16, most maps 1). The sky marks itself in the scene target's
+ * alpha so the bloom can tell it apart (look.js SKY_ALPHA).
+ */
+export function mapBloomSky(b) {
+  const s = Number(b?.skyboxStrength);
+  return Number.isFinite(s) ? Math.min(1, Math.max(0, s)) : 1;
+}
+
 export function mapBloomParams(b) {
   if (!b) return { strength: 0, radius: 0, threshold: 1 };
   const screen = Number(b.screenStrength) || 0;

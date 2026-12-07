@@ -15,7 +15,8 @@ import { MapPack, assetBase } from './mapLoader.js';
 import { MapLighting } from './sky.js';
 import { installGrade } from './grade.js';
 import { createLook, createMapRenderer, loadPostLut, LIGHT_KEYS, LOOK_DEFAULTS, MAP_LOOK, setupBloom } from './look.js';
-import { patchWebGPUPartialAttributeUpload, patchNodeMaterialTypeLookup, patchSharedBatchShaders, patchFrameSubmits, patchStaticRefresh } from './threePatches.js';
+import { patchWebGPUPartialAttributeUpload, patchNodeMaterialTypeLookup, patchSharedBatchShaders, patchFrameSubmits, patchStaticRefresh, patchGlslDepthLoad, patchShadowPassClear, patchKeepBackgroundNode, patchAsyncPipelines, patchBuildBudget, patchSharedLightsNode, patchNodeTypeMemo, patchFastNodeChildren, patchNodeBuilderLookups } from './threePatches.js';
+import { raiseGpuLimits } from './gpuLimits.js';
 import { Player } from './player.js';
 import { Controls } from './controls.js';
 import { Hud } from './hud.js';
@@ -26,12 +27,14 @@ import { FpsView } from './fpsView.js';
 import { DemoView } from './demoView.js';
 import { DemoNades } from './demoNades.js';
 import { sharedPlayerModels, liveBodies } from './playerModels.js';
+import { BodyShadows, showBody } from './bodyShadows.js';
+import { SunShadowLookup } from './sunShadowLookup.js';
 import { LiveBody } from './liveBody.js';
 import { createBuyMenu } from './buyMenu.js';
 import { createPauseMenu } from './pauseMenu.js';
 import { placeThirdPersonCamera } from './thirdPerson.js';
 import { mountCrosshair } from './crosshairOverlay.js';
-import { ViewModelAssets, ViewModel, createViewModelPass, VIEWMODEL_ENV_INTENSITY, VIEWMODEL_SUN } from './viewModel.js';
+import { ViewModelAssets, ViewModel, createViewModelPass, VIEWMODEL_ENV_INTENSITY, VIEWMODEL_SUN, VIEWMODEL_MAP_LIGHT } from './viewModel.js';
 import { createViewModelTuner } from './vmTuner.js';
 import { SunTracker, loadShadowMask } from './sunlight.js';
 import { Projectiles } from './projectiles.js';
@@ -66,6 +69,9 @@ import {
   resetAccuracy
 } from '../../shared/sim3d/inaccuracy.js';
 import { sharedSettings, VIEWMODEL_FOV_MIN, VIEWMODEL_FOV_MAX } from '../core/SettingsManager.js';
+import { SmokeVolumePass } from './smokeVolumes.js';
+import { AmbientOcclusionPass } from './ambientOcclusion.js';
+import { DynamicLights, muzzleFlash } from './dynamicLights.js';
 import { practiceBackbuffer } from './practiceDisplay.js';
 import { createPerfFlags, displayHzHint } from './perfToggles.js';
 import { cycleSpawnIndex, formatSpawnChat } from './practiceSpawn.js';
@@ -78,6 +84,7 @@ import { bindImportRound, gameLabel } from './practiceImport.js';
 import { nextCamMode, cycleLive, spectateTargetId, parseSpectateTarget } from './practiceCam.js';
 import { fetchDemos, fetchDemoPackage, fetchDemo, fetchRoundMeta, fetchRoundTicks } from '../replays/api.js';
 import { createXrayPass, xrayIconList } from './xray.js';
+import { createShaderWarmup } from './shaderWarmup.js';
 import { viewModelWeaponName } from '../replays/viewer/equipmentIcons.js';
 import { EntitlementManager } from '../lib/entitlements.js';
 import { CAP } from '../../shared/entitlements/keys.js';
@@ -170,11 +177,14 @@ const forceWebGL = params.get('webgl') === '1';
 // settings.graphics3d). It was a fifth of the frame on Dust 2 at 1080p, for
 // edges nobody needs smoothed.
 const msaaBoot = params.has('msaa') ? params.get('msaa') === '1' : vmSettings.data.graphics3d?.msaa === true;
+/** Filled from the adapter before init (gpuLimits.js). */
+const requiredLimits = {};
 const renderer = new THREE.WebGPURenderer({
   canvas,
   antialias: msaaBoot,
   powerPreference: 'high-performance',
-  forceWebGL
+  forceWebGL,
+  requiredLimits
 });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
 renderer.setSize(window.innerWidth, window.innerHeight, false);
@@ -237,10 +247,102 @@ const tracers = new Tracers({ assets: bulletAssets, camera });
 
 let lighting = null;
 let mapRenderer = null;
+
+// ---- shader warm-up --------------------------------------------------------
+// The map's shaders are built behind the boot screen, a few batches a frame,
+// each frame drawing only the batches being built (shaderWarmup.js, as the
+// replay viewer does). Drawn live instead, every load frame drew the whole
+// map as well: on Cache 3.8 s of the load, and the screen lifted on a map
+// still filling in for ten seconds after.
+/** Longest the screen waits on shaders once everything has downloaded. */
+const WARM_MAX_MS = 20000;
+let warm = null;
+let warmDone = false;
+let warmSettledAt = 0;
+let packLoaded = false;
+/** Whether the warm-up has drawn its one whole frame yet (see stepWarm). */
+let warmPreviewed = false;
+
+function warmPasses() {
+  if (mapRenderer) mapRenderer.warm(camera);
+  else renderer.render(scene, camera);
+}
+
+/** One warm-up frame; lifts the boot screen when the map is built. */
+function stepWarm(now) {
+  // Lifted some other way (a load error): back to real frames.
+  if (hud.booted) {
+    warmDone = true;
+    return;
+  }
+  const settled = packLoaded && pack?.materials?.settled !== false;
+  if (settled && !warmSettledAt) warmSettledAt = now;
+  // The warm-up paces its own frames; the per-frame build cap would leave
+  // batches it counts as built unbuilt (threePatches.js patchBuildBudget).
+  const budget = renderer._cs3dBuildBudget;
+  const cap = budget?.ms;
+  if (budget) budget.ms = Infinity;
+  let left;
+  try {
+    left = warm.step({ all: settled });
+  } finally {
+    if (budget) budget.ms = cap;
+  }
+  if (!settled) return;
+  // One whole frame early, once the gun is in: the passes the warm-up never draws
+  // (gun, gloves, body and sun shadows, occlusion, the composite) create
+  // their pipelines there, compiled off-thread like the map's while the
+  // map's shaders are still being built. Left to the frame that lifts the
+  // screen, they compiled in place and froze the first second of play (1.4 s
+  // on Cache); in place here, they froze the warm-up instead.
+  if (!warmPreviewed && viewModel.ready && viewModel.weaponModel) {
+    warmPreviewed = true;
+    const pipes = renderer._cs3dAsyncPipelines;
+    if (pipes) pipes.everything = true;
+    try {
+      lighting?.markShadowDirty();
+      renderFrame();
+    } finally {
+      if (pipes) pipes.everything = false;
+    }
+  }
+  const total = warm.built + left;
+  hud.setBootStage(Math.round((100 * warm.built) / Math.max(1, total)), `shaders ${warm.built} / ${total}`);
+  // And their pipelines, which compile on the GPU's own threads meanwhile.
+  const compiling = renderer._cs3dAsyncPipelines?.pending > 0;
+  if ((left === 0 && !compiling) || now - warmSettledAt > WARM_MAX_MS) {
+    warmDone = true;
+    // The sun's cached shadow map was drawn with only the warm-up's batches.
+    lighting?.markShadowDirty();
+    // One whole frame still behind the screen: the warm-up drew no gun, no
+    // bodies, no bloom or composite, and their first frame would otherwise
+    // be the first thing seen.
+    renderFrame();
+    // The screen lifts once the GPU has drawn that frame, not as it is sent:
+    // a pipeline it meets for the first time (a late shadow variant, the gun
+    // when it loaded after the early frame) compiles before the frame can
+    // show, and seen, that was the first 0.8 s of play hanging (Cache).
+    const lift = () => {
+      if (!hud.booted) hud.finishBoot();
+    };
+    const drawn = renderer.backend?.device?.queue?.onSubmittedWorkDone?.();
+    if (drawn) Promise.race([drawn, new Promise((r) => setTimeout(r, 3000))]).then(lift, lift);
+    else lift();
+  }
+}
 let bloomPass = { render: (d) => d(), resize() {}, enabled: false, setActive() {} };
 let pauseMenu = null;
 /** One GPU submit per frame (threePatches.js); null on WebGL or before init(). */
 let frameSubmits = null;
+/** The players' shadows on the map and on each other (bodyShadows.js); null if it could not be built. */
+let bodyShadows = null;
+/** The map's sun shadow, read by the first-person gun and arms (sunShadowLookup.js); null without a renderer. */
+let sunLookup = null;
+/** The volumetric smoke pass, for its shadow on the map (smokeVolumes.js `renderShadows`); null until a map is up. */
+let smokeVolumes = null;
+/** Contact darkening from the frame's depth (ambientOcclusion.js). */
+let aoPass = null;
+const _shadowCasters = [];
 let perf = null;
 let xray = null;
 let _xraySubjects = [];
@@ -540,6 +642,7 @@ vmPass.scene.add(viewModel.group);
 // Whether the player is standing in the sun. Drives the viewmodel's key light
 // and how much sky it reflects; see sunlight.js.
 const sunTracker = new SunTracker();
+const _sunAsk = new THREE.Vector3();
 // Hand, FOV and the hand offsets are account settings, shared with the trainer
 // and synced to the profile (vmSettings, above).
 const applyVmSettings = () => {
@@ -595,6 +698,7 @@ function applyPerf() {
   applyPracticeDisplay();
   if (fpsView.enabled) return;
   bloomPass.setActive?.(f.bloom);
+  if (aoPass) aoPass.on = f.ao !== false;
   lighting?.setShadowUpdates?.(f.shadows);
   if (f.shadows) lighting?.markShadowDirty();
   pack?.setShadowKeep?.(f.shadows);
@@ -617,6 +721,7 @@ perf = createPerfFlags(
     bloom: params.get('bloom') !== '0',
     shadows,
     shadowBodies: true,
+    ao: params.get('ao') !== '0' && vmSettings.data.graphics3d?.ao !== false,
     simple: false,
     skyPass: true,
     profile: params.get('r_profile') === '1' || params.get('profile') === '1'
@@ -687,6 +792,13 @@ const nadeEffects = new NadeEffects({
   // volume uses it to flip its cull face when someone walks into a cloud.
   camera
 });
+// Muzzle flashes, fire, blasts: what lights the map and the players for a
+// moment (dynamicLights.js).
+const dynamicLights = new DynamicLights({
+  getCollider: () => pack?.collider || null,
+  getMovers: () => interactives.movers
+});
+dynamicLights.addSource((push, lights) => nadeEffects.pushLights(push, lights));
 // The game's own smoke and fire sheets (scripts/cs3d-fx.mjs). Shared by every
 // map, so it is fetched once here rather than per pack. Effects thrown before
 // it lands still simulate; they start drawing the frame it arrives.
@@ -1021,9 +1133,9 @@ function tryAttack(button) {
     // The streak, from about where the muzzle is to wherever the round
     // stopped. Every third bullet on a rifle, every one on a pistol — the
     // weapon's own `m_nTracerFrequency` (src/cs3d/tracers.js).
-    if (last?.end) {
-      tracers.fire({ from: muzzleOf(src, pitch, yaw), to: last.end, weapon });
-    }
+    const muzzle = muzzleOf(src, pitch, yaw);
+    if (last?.end) tracers.fire({ from: muzzle, to: last.end, weapon });
+    muzzleFlash(dynamicLights, muzzle, held, src);
   }
   if (!match.canFire(held)) tryReload();
 }
@@ -1261,7 +1373,8 @@ function followSpectateTarget() {
 function applySpectateEyes() {
   const t = camMode === 'spectate' && spectateEyes ? parseSpectateTarget(spectateKey) : null;
   for (const b of practiceBots.list) {
-    if (b.body?.group) b.body.group.visible = !!b.alive && !(t?.kind === 'bot' && t.id === b.id);
+    // Through a bot's eyes its body is not drawn, but its shadow is.
+    if (b.body?.group) showBody(b.body.group, !b.alive ? 'hidden' : t?.kind === 'bot' && t.id === b.id ? 'shadow' : 'shown');
   }
   if (t?.kind !== 'bot') return;
   const b = practiceBots.list.find((x) => x.id === t.id);
@@ -1423,6 +1536,8 @@ async function boot() {
     slug: map.slug,
     scene,
     renderer,
+    // `?texscale=0.5`: texture quality as the replay viewer's setting sets it.
+    textureScale: Number(params.get('texscale')) || 1,
     onProgress: (p) => hud.setProgress(p),
     onPhys: (collider) => {
       // The doors first: binding them masks their static leaf hulls out of the
@@ -1456,6 +1571,7 @@ async function boot() {
   });
   try {
     // WebGPU needs its device before anything touches the renderer.
+    if (!forceWebGL) await raiseGpuLimits(requiredLimits);
     await renderer.init();
     // r169 cannot upload part of an attribute on WebGPU, which is exactly what
     // streaming tiles into a BatchedMesh does. See threePatches.js.
@@ -1475,6 +1591,37 @@ async function boot() {
     // ...and the map's batches skip the per-draw uniform refresh while nothing
     // they read has changed: the other half of the frame (threePatches.js).
     if (!patchStaticRefresh(renderer)) console.warn('cs3d: static refresh unavailable, every batch refreshes every draw');
+    // Depth reads on the WebGL2 fallback (the smoke and the occlusion pass).
+    patchGlslDepthLoad(renderer);
+    // The sun's shadow map is cleared before it is drawn. It was not, and was
+    // empty: nothing took the map's shadow (threePatches.js).
+    if (!patchShadowPassClear(THREE)) console.warn('cs3d: shadow pass clear unavailable, the sun map may stay empty');
+    // The sky's node survives the passes that draw without it, instead of
+    // being rebuilt (and its pipeline recreated) every frame (threePatches.js).
+    if (!patchKeepBackgroundNode(renderer)) console.warn('cs3d: background node keep unavailable, the sky rebuilds every frame');
+    // Map shaders compile off the browser's GPU thread, in parallel; a tile is
+    // drawn once its pipeline lands, and the sun's cached shadow map is redrawn
+    // then so it does not keep the hole (threePatches.js).
+    patchAsyncPipelines(renderer)?.onReady(() => lighting?.markShadowDirty());
+    // A frame that brings many unbuilt map materials into view builds some and
+    // leaves the rest to the next frames, instead of freezing until all are
+    // built (threePatches.js).
+    if (!patchBuildBudget(renderer)) console.warn('cs3d: shader build budget unavailable, new materials build in one frame');
+    // A new camera (the water probe's cube faces, a capture) reuses the map's
+    // shader builds instead of rebuilding every material (threePatches.js).
+    if (!patchSharedLightsNode(renderer)) console.warn('cs3d: shared lights node unavailable, every new camera rebuilds the map shaders');
+    // Shader builds stop re-deriving node types over and over (threePatches.js).
+    if (!patchNodeTypeMemo(THREE)) console.warn('cs3d: node type memo unavailable, shader builds run slower');
+    // ...and list a node's children without going through its TSL proxy.
+    if (!patchFastNodeChildren(THREE)) console.warn('cs3d: fast node children unavailable, shader builds run slower');
+    if (!patchNodeBuilderLookups(THREE)) console.warn('cs3d: node builder lookups unpatched, shader builds run slower');
+    try {
+      bodyShadows = new BodyShadows(renderer);
+    } catch (e) {
+      bodyShadows = null;
+      console.warn('cs3d: body shadows unavailable', e);
+    }
+    sunLookup = new SunShadowLookup(renderer);
     hud.setBackend(renderer.backend?.isWebGPUBackend ? 'webgpu' : 'webgl');
     // Manifest first: the sun, exposure and spawns come from it, and the
     // lighting has to exist before the first tile arrives.
@@ -1490,6 +1637,20 @@ async function boot() {
     // mapping off the scene render.
     const bloom = setupBloom(renderer, manifest, params);
     bloomPass = bloom;
+    // Volumetric smoke between the world and the gun (smokeVolumes.js); cards
+    // when the scene target has no readable depth (r_msaa 1).
+    const smokePass = new SmokeVolumePass(renderer, { params });
+    smokePass.attach(bloomPass);
+    nadeEffects.setVolumePass(smokePass);
+    smokeVolumes = smokePass.enabled ? smokePass : null;
+    try {
+      aoPass = new AmbientOcclusionPass(renderer);
+      aoPass.attach(bloomPass);
+      aoPass.on = perf.flags.ao !== false;
+    } catch (e) {
+      aoPass = null;
+      console.warn('cs3d: ambient occlusion unavailable', e);
+    }
     if (bloomPass.enabled) console.log('cs3d: bloom from the map post-processing volume');
     bloomPass.setActive?.(perf.flags.bloom);
     mapRenderer = createMapRenderer({
@@ -1498,6 +1659,8 @@ async function boot() {
       getPack: () => pack,
       getLighting: () => lighting,
       bloom: () => bloomPass,
+      smoke: smokePass.enabled ? smokePass : null,
+      ao: () => aoPass,
       overlayAfter: params.get('vm') === 'after',
       getTwoPass: () => perf.flags.skyPass,
       stamp: passStamp,
@@ -1509,12 +1672,27 @@ async function boot() {
           drew = true;
         }
         if (viewModel.visible && viewModel.ready) {
+          // The sun's map was redrawn inside the world's render just now.
+          sunLookup?.update(lighting?.sun);
           vmPass.render();
           drew = true;
         }
         return drew;
       }
     });
+    warm = createShaderWarmup({
+      batches: () => pack?.batches?.values() ?? [],
+      // Wearing the material it will keep, not the stand-in shown while its
+      // textures download.
+      ready: (b) => {
+        const m = pack?.materials;
+        const id = b.userData?.matId;
+        const mat = m?.get(id);
+        return !!mat && b.material === mat && m.interim?.get(id) !== mat;
+      },
+      render: () => (frameSubmits && perf?.flags.oneSubmit !== false ? frameSubmits.run(warmPasses) : warmPasses())
+    });
+    hud.holdBoot = true;
     lighting = new MapLighting(scene, camera, manifest, { shadows: perf.flags.shadows, renderer });
     // The gun reflects the same sky the map stands under. Without it every
     // metallic surface in the viewmodel pass is black (see setEnvironment).
@@ -1549,12 +1727,28 @@ async function boot() {
     // baked shadow atlas, because CS2 leaves the sun out of the irradiance
     // bake; null on a pack that predates the mask.
     pack.sun = lighting.worldSun();
+    if (bodyShadows) {
+      bodyShadows.setSun(pack.sun?.toSun || lighting.toSun);
+      // Compiled into the world's materials, so it has to be in before load().
+      pack.sunShade = bodyShadows.node();
+    }
+    // ...and the smokes' shadow, the same way: a cloud between the sun and
+    // the ground darkens the ground under it (smokeVolumes.js renderShadows).
+    if (smokeVolumes) {
+      smokeVolumes.setLight({ toSun: pack.sun?.toSun || lighting.toSun });
+      pack.sunShade = pack.sunShade ? pack.sunShade.mul(smokeVolumes.shadowNode()) : smokeVolumes.shadowNode();
+    }
+    // The occlusion pass's switch, compiled in the same way.
+    pack.aoShare = aoPass?.available ? aoPass.share : null;
+    pack.dynamicLights = dynamicLights;
     // Smoke is half diffuse-lit (CS2's `m_flDiffuseAmount` 0.5), so the cards
     // shade against the map's own sun rather than a made-up one.
     nadeEffects.setLight(pack.sun ? { ...pack.sun, ambient: lighting.skyAmbient } : null);
     // ...and each puff reads the ambient cube where it stands, the same grid
     // the player models and the viewmodel are lit from.
     nadeEffects.setProbeGrid(() => pack?.probeGrid || null);
+    nadeEffects.setSunShade((x, y, z) => sunTracker.floorSun(_sunAsk.set(x, y, z)));
+    nadeEffects.setSunLight(() => lighting?.sun || null);
     // The 3D skybox's own ambient (see MapLighting.skyAmbient). Pushed again
     // once loadSkybox has measured the real sky, since it refines the hue.
     pack.skyAmbient = lighting.skyAmbient;
@@ -1587,6 +1781,24 @@ async function boot() {
     // Bodies stand in the map's own baked light (mapLoader.js ProbeGrid), not
     // in a global sky probe — the same rule the map's props follow.
     playerModels.getProbeGrid = () => pack?.probeGrid || null;
+    // ...and in each other's shadow and their own. Compiled into the bodies'
+    // materials, so it is in before any is built.
+    playerModels.sunShade = bodyShadows ? bodyShadows.bodyNode() : null;
+    if (smokeVolumes) playerModels.sunShade = playerModels.sunShade ? playerModels.sunShade.mul(smokeVolumes.shadowNode()) : smokeVolumes.shadowNode();
+    // The gun and arms: the map's own sun shadow and the smokes', read at
+    // their place in the map (playerModels.viewMaterial passes it).
+    playerModels.viewShade = (at) => {
+      const sun = sunLookup ? sunLookup.node(at) : null;
+      const smoke = smokeVolumes ? smokeVolumes.shadowNode(at) : null;
+      return sun && smoke ? sun.mul(smoke) : sun || smoke;
+    };
+    playerModels.aoShare = aoPass?.available ? aoPass.share : null;
+    playerModels.dynamicLights = dynamicLights;
+    playerModels.weapons = vmAssets;
+    // Loose weapons and grenades stand in the same light as the bodies.
+    projectiles.props = dropped.props = demoNades.props = playerModels;
+    // ...and so do the player's own hands and gun.
+    viewModel.materialFor = (src) => playerModels.viewMaterial(src);
     playerModels.load().then((ok) => ok && console.log('cs3d: player models ready'));
     // The hands, alongside the tiles. Once they land the body is armed with
     // whatever slot is selected, so the first frame after the pack arrives has
@@ -1598,6 +1810,7 @@ async function boot() {
       console.log('cs3d: viewmodel ready');
     });
     await pack.load(manifest);
+    packLoaded = true;
     spawnAt('T');
     // The material library exists now; any lighting knob set before this had
     // nothing to write to. Same call, same order as the timeline's 3D view.
@@ -1865,7 +2078,13 @@ function updateViewModel(dt, inThird) {
   // The gun stands in the map's own light, like every other moving thing.
   const eye = pov ? pov.eye : camera.position;
   const grid = pack?.probeGrid;
-  if (grid) {
+  // With the bodies' materials on it (viewModel.materialFor) the gun reads the
+  // ambient cube itself, per pixel, and the pass's flat fill goes dark.
+  const mapLit = !!viewModel.materialFor;
+  if (mapLit) {
+    playerModels.setViewLight(grid ? grid.sample(eye.x, eye.y, eye.z, _vmCube) : null, camera.matrixWorld);
+    vmPass.setAmbient(null, 0);
+  } else if (grid) {
     const cube = grid.sample(eye.x, eye.y, eye.z, _vmCube);
     // The ambient cube's upward and lateral terms, as one fill colour.
     _vmColor.setRGB(
@@ -1882,13 +2101,17 @@ function updateViewModel(dt, inThird) {
   if (lighting?.sun) {
     // Feet, not eyes: the question is which patch of floor the player is
     // standing on, and in the air it is the floor below them.
-    const shade = sunTracker.update(dt, pov ? pov.eye : player.feet);
+    // With the sun's map bound the gun reads it per pixel (sunShadowLookup.js)
+    // and this is only the fallback: one number for the whole gun.
+    const shade = sunLookup?.active ? 1 : sunTracker.update(dt, pov ? pov.eye : player.feet);
     _toSunView.copy(lighting.toSun).applyQuaternion(_invView.copy(camera.quaternion).invert());
-    vmPass.setSun(_toSunView, lighting.sunColor, VIEWMODEL_SUN * shade);
+    // The map's sun is the light itself: the look panel's `sun` is an absolute
+    // level written to it, and `lighting.sunIntensity` is only what it started at.
+    vmPass.setSun(_toSunView, lighting.sunColor, (mapLit ? lighting.sun.intensity * VIEWMODEL_MAP_LIGHT : VIEWMODEL_SUN) * shade);
     // The sky it reflects turns with the view for the same reason, and dims
     // with the same factor: a gun in a doorway should not mirror open sky.
     vmPass.setViewRotation(camera.quaternion);
-    vmPass.setEnvironment(vmPass.scene.environment, VIEWMODEL_ENV_INTENSITY * shade);
+    vmPass.setEnvironment(vmPass.scene.environment, mapLit ? scene.environmentIntensity : VIEWMODEL_ENV_INTENSITY * shade);
   }
 }
 
@@ -1909,10 +2132,29 @@ function renderPasses() {
     passStamp.world = performance.now() - t;
     if (viewModel.visible && viewModel.ready) {
       const t2 = performance.now();
+      // The sun's map was redrawn inside the world's render just now.
+      sunLookup?.update(lighting?.sun);
       vmPass.render();
       passStamp.vm = performance.now() - t2;
     }
     return;
+  }
+  // The smokes' and the players' shadows first: the world's sun term reads them.
+  if (smokeVolumes) {
+    const t = performance.now();
+    smokeVolumes.renderShadows(camera);
+    passStamp.smokeShadow = performance.now() - t;
+  }
+  if (bodyShadows) {
+    const t = performance.now();
+    _shadowCasters.length = 0;
+    if (perf?.flags.shadowBodies !== false) {
+      for (const b of liveBodies) if (b.group.visible && b.group.parent) _shadowCasters.push(b.group);
+      // A gun on the ground with no shadow under it floats.
+      for (const d of dropped.live) if (!d.proxy) _shadowCasters.push(d.group);
+    }
+    bodyShadows.update(scene, camera, _shadowCasters);
+    passStamp.bodies = performance.now() - t;
   }
   // The viewmodel rides along inside this call (createMapRenderer's `overlay`),
   // last and with its own depth, so the gun is never clipped by a wall the
@@ -1924,6 +2166,8 @@ function renderPasses() {
     passStamp.world = performance.now() - t;
     if (viewModel.visible && viewModel.ready) {
       const t2 = performance.now();
+      // The sun's map was redrawn inside the world's render just now.
+      sunLookup?.update(lighting?.sun);
       vmPass.render();
       passStamp.vm = performance.now() - t2;
     }
@@ -1942,7 +2186,7 @@ function collectPracticeXraySubjects() {
   if (demoView.active) out.push(...demoView.xraySubjects());
   for (const b of practiceBots.list) {
     const obj = b.body?.group;
-    if (!obj || !obj.visible) continue;
+    if (!obj || !obj.visible || obj.userData.cs3dShadowOnly) continue;
     const snap = practiceBots.overlay(b.id);
     out.push({
       id: `bot-${b.id}`,
@@ -1960,7 +2204,7 @@ function collectPracticeXraySubjects() {
     });
   }
   const live = liveBody.body?.group;
-  if (live?.visible) {
+  if (live?.visible && !liveBody.shadowOnly) {
     const snap = match.snapshot();
     out.push({
       id: 'you',
@@ -2096,10 +2340,14 @@ function frame(now) {
     }
   }
   // The walking body's own agent model, posed from the sim every frame; shown
-  // in third person, kept in step (hidden) in first.
+  // in third person, kept in step in first, where only its shadow is drawn.
   const inThird = thirdPerson && player.mode === 'walk';
   liveBody.setSide(lastSide);
-  liveBody.update(player, dt, { visible: inThird && camMode !== 'spectate', alive: !match.dead });
+  liveBody.update(player, dt, {
+    visible: inThird && camMode !== 'spectate',
+    alive: !match.dead,
+    shadow: player.mode === 'walk' && camMode !== 'spectate'
+  });
   practiceBots.update(dt);
   if (inThird) placeThirdPersonCamera(camera, player.world);
   updateViewModel(dt, inThird);
@@ -2116,6 +2364,7 @@ function frame(now) {
     (d) => takeDropped(d, { replace: false })
   );
   nadeEffects.update(dt, now / 1000);
+  dynamicLights.update(dt, camera);
   blood.update(dt, camera);
   // The doors swing here, which moves both what is drawn and what the tracer
   // sees — they are the same box (src/cs3d/interactives.js).
@@ -2149,7 +2398,11 @@ function frame(now) {
   // draws the whole map, which measured about a third again on top of a frame,
   // and a walking player's shadow being one 30th of a second stale is not
   // something anyone can see.
+  //
+  // Only without the bodies' own shadow pass (bodyShadows.js), which draws
+  // nothing but the bodies, every frame, and leaves this map to the world.
   if (
+    !bodyShadows &&
     perf?.flags.shadowBodies &&
     lighting?.sun?.castShadow &&
     now - _bodyShadowAt >= DYNAMIC_SHADOW_MS
@@ -2166,8 +2419,12 @@ function frame(now) {
   pack?.materials?.setTime(now / 1000);
   _xraySubjects = !cleanView && xray?.enabled ? collectPracticeXraySubjects() : [];
   xray?.updateLabels(camera, _xraySubjects);
-  const presented = !renderer.backend || shouldPresent(now);
-  if (renderer.backend && presented) renderFrame();
+  let presented = false;
+  if (warm && !warmDone && renderer.backend) stepWarm(now);
+  else {
+    presented = !renderer.backend || shouldPresent(now);
+    if (renderer.backend && presented) renderFrame();
+  }
   updateInspector(now);
   if (perf?.flags.profile && presented) updateProfile(now, presentMs);
   // HUD read-outs are cheap; positions shown in Source coordinates.
@@ -2248,5 +2505,5 @@ if (import.meta.env.DEV || params.get('bench') === '1') {
   // `frame` too: a hidden tab gets no rAF, so driving it by hand is the only
   // way to render (and screenshot) the real path from a headless session.
   // `?bench=1` hands the same handle to scripts/cs3d-bench.mjs on a real build.
-  window.__cs3d = { THREE, scene, camera, player, nadeEffects, demoNades, projectiles, dropped, throwControl, get pack() { return pack; }, renderer, lighting: () => lighting, fpsView, demoView, playerModels, practiceBots, viewModel, vmPass, vmTuner, buyMenu, pauseMenu, match, matchHud, frame, renderFrame, sunTracker, get mapRenderer() { return mapRenderer; }, get perf() { return perf; } };
+  window.__cs3d = { THREE, scene, camera, hud, player, nadeEffects, demoNades, projectiles, dropped, throwControl, get pack() { return pack; }, renderer, lighting: () => lighting, fpsView, demoView, playerModels, practiceBots, viewModel, vmPass, vmTuner, buyMenu, pauseMenu, match, matchHud, frame, renderFrame, sunTracker, get mapRenderer() { return mapRenderer; }, get aoPass() { return aoPass; }, dynamicLights, get bodyShadows() { return bodyShadows; }, get sunLookup() { return sunLookup; }, get smokeVolumes() { return smokeVolumes; }, get perf() { return perf; } };
 }

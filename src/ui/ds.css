@@ -1,0 +1,5365 @@
+/* ---------------------------------------------------------------------------
+   ui/ds.css: the aim4 design library.
+
+   One place for the site's type, colour, shape and controls, so a page gets
+   the look by using these classes (or the older ones adopted at the bottom)
+   instead of restyling itself. Loaded after site.css and replays.css and
+   before mobile.css, so it wins over the per-page rules it replaces and the
+   phone layout still wins over it.
+
+   The language, borrowed from Swifteye:
+   - Inter everywhere, Display cut at large sizes (optical sizing), tight
+     tracking on headings, tabular numbers in data.
+   - Icons are the src/newicons pack plus Material Symbols Rounded weight 400
+     (src/ui/icons.js). A control leads with its icon; text only where the
+     icon alone is unclear.
+   - No boxes. Panels sit on the page; fields, switches and toggles are rows
+     of icon and text like the sidebar's links, with a soft fill only on
+     hover, while open, or for the chosen option. Never a filled rounded box
+     per control and never a hairline.
+   - Red is for "this is on": the icon of a filter that holds a value, a lit
+     toggle, the current page.
+
+   Sections:
+     1. Fonts          4. Components (ds-*)
+     2. Tokens         5. Adoption: filter panels
+     3. Base           6. Adoption: sidebar
+                       7. Demo Manager list
+--------------------------------------------------------------------------- */
+
+@import './iconMasks.css';
+
+/* ---- 1. Fonts ------------------------------------------------------------ */
+/* Inter 4, variable in weight and optical size (Display cut above ~20px).
+   OFL, public/fonts/inter/OFL.txt. Covers Latin, Cyrillic, Greek and
+   Vietnamese, so Russian no longer needs a second face. */
+@font-face {
+  font-family: 'aim4 Inter';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url('/fonts/inter/inter-latin-opsz-normal.woff2') format('woff2-variations');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308,
+    U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: 'aim4 Inter';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url('/fonts/inter/inter-latin-ext-opsz-normal.woff2') format('woff2-variations');
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329,
+    U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F,
+    U+A720-A7FF;
+}
+@font-face {
+  font-family: 'aim4 Inter';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url('/fonts/inter/inter-cyrillic-opsz-normal.woff2') format('woff2-variations');
+  unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116;
+}
+@font-face {
+  font-family: 'aim4 Inter';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url('/fonts/inter/inter-cyrillic-ext-opsz-normal.woff2') format('woff2-variations');
+  unicode-range: U+0460-052F, U+1C80-1C8A, U+20B4, U+2DE0-2DFF, U+A640-A69F, U+FE2E-FE2F;
+}
+@font-face {
+  font-family: 'aim4 Inter';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url('/fonts/inter/inter-greek-opsz-normal.woff2') format('woff2-variations');
+  unicode-range: U+0370-0377, U+037A-037F, U+0384-038A, U+038C, U+038E-03A1, U+03A3-03FF;
+}
+@font-face {
+  font-family: 'aim4 Inter';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url('/fonts/inter/inter-vietnamese-opsz-normal.woff2') format('woff2-variations');
+  unicode-range: U+0102-0103, U+0110-0111, U+0128-0129, U+0168-0169, U+01A0-01A1, U+01AF-01B0, U+0300-0301,
+    U+0303-0304, U+0308-0309, U+0323, U+0329, U+1EA0-1EF9, U+20AB;
+}
+
+/* ---- 2. Tokens ----------------------------------------------------------- */
+:root {
+  /* Type. The system faces are the fallback while Inter loads: same metrics
+     family, so nothing jumps. */
+  --ds-font: 'aim4 Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI Variable Text', 'Segoe UI', system-ui,
+    sans-serif;
+  --ds-font-display: 'aim4 Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI Variable Display', 'Segoe UI',
+    system-ui, sans-serif;
+  --ds-mono: ui-monospace, 'SF Mono', 'Cascadia Mono', 'JetBrains Mono', Menlo, Consolas, monospace;
+
+  /* Surfaces, darkest to lightest: the replay viewer's neutral grays, so the
+     site and the viewer are one room. */
+  --ds-bg: #050505; /* the page, as the viewer's stage */
+  --ds-side: #0c0c0c; /* the site sidebar, a step off the page */
+  --ds-surface: #111111; /* filled groups and cards, as the viewer's panels */
+  --ds-fill: #1c1c1c; /* hover, the chosen option, a field that needs a body */
+  --ds-fill-2: #232323; /* hover on a fill */
+  --ds-fill-3: #2c2c2c; /* pressed */
+  --ds-pop: #161616; /* menus and popovers */
+  --ds-line: rgba(255, 255, 255, 0.07);
+  --ds-line-2: rgba(255, 255, 255, 0.11);
+
+  /* Text. */
+  --ds-text: #e8e8e8;
+  --ds-text-2: #a0a0a0;
+  --ds-text-3: #6f6f6f;
+
+  /* Brand. */
+  --ds-accent: #ff2b36;
+  --ds-accent-ink: #ffffff;
+  --ds-accent-soft: rgba(255, 43, 54, 0.14);
+  --ds-accent-line: rgba(255, 43, 54, 0.45);
+  --ds-up: #34c77b;
+  --ds-down: #ff453a;
+
+  /* Shape. */
+  --ds-h: 36px; /* every control in a row */
+  --ds-h-sm: 30px;
+  --ds-r: 12px; /* fields in a stacked panel */
+  --ds-r-lg: 20px; /* panels */
+  --ds-r-pill: 999px; /* toolbars, chips, switches */
+  --ds-ic: 18px;
+  --ds-shadow: 0 18px 50px rgba(0, 0, 0, 0.45), 0 0 0 1px var(--ds-line-2);
+  --ds-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+/* The older site tokens, pointed at the library so every page that reads
+   them follows. Doubled :root so it outranks the stylesheets that set them
+   again and arrive later in the bundle (cs3d.css comes in with the 3D viewer). */
+:root:root {
+  --bg: var(--ds-bg);
+  --border: var(--ds-line);
+  --border-strong: var(--ds-line-2);
+  --disabled-bg: var(--ds-fill);
+  --disabled-text: var(--ds-text-3);
+  --chip-bg: var(--ds-surface);
+  --font-body: var(--ds-font);
+  --font-display: var(--ds-font-display);
+  --accent: var(--ds-accent);
+  --accent-hover: #ff4c55;
+  --accent-dim: var(--ds-accent-soft);
+  --accent-border: var(--ds-accent-line);
+  --text: var(--ds-text);
+  --muted: var(--ds-text-2);
+  --surface: var(--ds-surface);
+  --panel: var(--ds-surface);
+  --surface-solid: var(--ds-surface);
+  --surface-hover: var(--ds-fill-2);
+  --surface-hover-solid: var(--ds-fill-2);
+  --radius: 16px;
+  --radius-sm: 10px;
+}
+
+/* fonts.css swaps the stack per language with more specific selectors; give
+   the three it touches the library face first and their CJK system faces
+   after it. */
+:root:root[data-lang='ru'] {
+  --font-body: var(--ds-font);
+  --font-display: var(--ds-font-display);
+}
+:root:root[data-lang='ja'] {
+  --font-body: 'aim4 Inter', 'Hiragino Sans', 'Hiragino Kaku Gothic ProN', 'Yu Gothic UI', 'Yu Gothic', Meiryo,
+    'Noto Sans JP', system-ui, sans-serif;
+  --font-display: var(--font-body);
+}
+:root:root[data-lang='zh'] {
+  --font-body: 'aim4 Inter', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei UI', 'Microsoft YaHei',
+    'Noto Sans SC', system-ui, sans-serif;
+  --font-display: var(--font-body);
+}
+
+/* ---- 3. Base ------------------------------------------------------------- */
+html,
+body {
+  background-color: var(--ds-bg);
+  color: var(--ds-text);
+  font-optical-sizing: auto;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+  /* Inter's open digits and straight-sided 1, closer to SF. */
+  font-feature-settings: 'cv05' 1, 'cv08' 1, 'ss03' 1;
+}
+
+h1,
+h2,
+h3,
+.page-title {
+  letter-spacing: -0.02em;
+}
+
+/* Page header: a title in sentence case, not the old wide capitals. */
+.page-head {
+  padding: 20px 32px;
+  border-bottom: 1px solid var(--ds-line);
+  background: color-mix(in srgb, var(--ds-bg) 92%, transparent);
+}
+.page-title {
+  font: 650 22px/1.15 var(--ds-font-display);
+  letter-spacing: -0.022em;
+  text-transform: none;
+}
+
+/* Numbers in data line up. */
+table,
+.num,
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.ds-ic {
+  display: inline-block;
+  flex: none;
+  fill: currentColor;
+  vertical-align: middle;
+  pointer-events: none;
+}
+.ds-ic-mask {
+  background: currentColor;
+  -webkit-mask: var(--ds-mask) center / contain no-repeat;
+  mask: var(--ds-mask) center / contain no-repeat;
+}
+.ds-sr {
+  position: absolute !important;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* ---- 4. Components ------------------------------------------------------- */
+
+/* Panel: a column of controls on the page itself. No surface, no border. */
+.ds-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px 0;
+}
+
+/* Toolbar: a row of pill controls. */
+.ds-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Field: input or select, flat, icon-led. Wrap in .ds-field to add an icon:
+   <label class="ds-field">ICON<select class="ds-input">...</select></label> */
+.ds-field {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.ds-field > .ds-ic {
+  position: absolute;
+  left: 10px;
+  width: var(--ds-ic);
+  height: var(--ds-ic);
+  color: var(--ds-text-3);
+  transition: color 0.15s;
+}
+.ds-field:hover > .ds-ic,
+.ds-field:focus-within > .ds-ic {
+  color: var(--ds-text-2);
+}
+.ds-field.is-on > .ds-ic {
+  color: var(--ds-accent);
+}
+.ds-input {
+  box-sizing: border-box;
+  width: 100%;
+  height: var(--ds-h);
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--ds-r);
+  background: transparent;
+  color: var(--ds-text-2);
+  font: 500 13.5px/1 var(--ds-font);
+  outline: none;
+  transition: background 0.15s, color 0.15s;
+}
+.ds-field > .ds-ic + .ds-input {
+  padding-left: 40px;
+}
+.ds-input::placeholder {
+  color: var(--ds-text-2);
+  font-weight: 500;
+}
+.ds-input:hover,
+.ds-input:focus {
+  background: var(--ds-fill);
+  color: var(--ds-text);
+}
+.ds-field.is-on > .ds-input {
+  color: var(--ds-text);
+}
+select.ds-input {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 34px;
+  cursor: pointer;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox%3D'0 -960 960 960'%3E%3Cpath fill%3D'%236e6e73' d%3D'M465-349.5q-7.2-3.1-13.3-9.2L254.2-556.2q-11.8-11.8-11.3-28.2t12.3-28.2q11.8-11.8 28.2-11.8t28.2 11.8L480-443.5l169.2-169.2q11.8-11.8 27.7-11.3t27.7 12.3q11.8 11.8 11.8 28.2t-11.8 28.2L508.3-358.7q-6.1 6.1-13.3 9.2-7.2 3.1-14.9 3.1-7.7 0-14.9-3.1Z'%2F%3E%3C%2Fsvg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  background-size: 18px 18px;
+}
+.ds-toolbar .ds-input {
+  border-radius: var(--ds-r-pill);
+}
+
+/* Segmented switch: options side by side on the page; the chosen one gets
+   the soft fill, as the current page does in the sidebar. No track. */
+.ds-seg {
+  display: flex;
+  gap: 2px;
+}
+.ds-toolbar .ds-seg,
+.ds-seg.is-pill {
+  border-radius: var(--ds-r-pill);
+}
+.ds-seg > button {
+  flex: 1;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: var(--ds-h-sm);
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--ds-r-pill);
+  background: transparent;
+  color: var(--ds-text-2);
+  font: 600 12.5px/1 var(--ds-font);
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+.ds-toolbar .ds-seg > button,
+.ds-seg.is-pill > button {
+  border-radius: var(--ds-r-pill);
+}
+.ds-seg > button:hover {
+  color: var(--ds-text);
+}
+.ds-seg > button.active,
+.ds-seg > button[aria-pressed='true'] {
+  background: var(--ds-fill);
+  color: var(--ds-text);
+}
+.ds-seg > button.active .ds-ic {
+  color: var(--ds-accent);
+}
+
+/* Chip / toggle: a pill that lights red when on. */
+.ds-chip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: var(--ds-h);
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--ds-r-pill);
+  background: transparent;
+  color: var(--ds-text-2);
+  font: 600 12.5px/1 var(--ds-font);
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  transition: background 0.15s, color 0.15s;
+}
+.ds-chip:hover {
+  background: var(--ds-fill);
+  color: var(--ds-text);
+}
+.ds-chip.active,
+.ds-chip:has(input:checked) {
+  background: var(--ds-accent-soft);
+  color: var(--ds-text);
+}
+.ds-chip.active .ds-ic,
+.ds-chip:has(input:checked) .ds-ic {
+  color: var(--ds-accent);
+}
+.ds-toggle > input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+/* Button: quiet by default, red when primary. */
+.ds-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: var(--ds-h);
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--ds-r-pill);
+  background: transparent;
+  color: var(--ds-text-2);
+  font: 600 13px/1 var(--ds-font);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s, color 0.15s, filter 0.15s;
+}
+.ds-btn:hover {
+  background: var(--ds-fill);
+  color: var(--ds-text);
+}
+.ds-btn.is-primary {
+  background: var(--ds-accent);
+  color: var(--ds-accent-ink);
+}
+.ds-btn.is-primary:hover {
+  filter: brightness(1.08);
+}
+.ds-btn-icon {
+  width: var(--ds-h);
+  padding: 0;
+}
+
+/* Popover / menu. */
+.ds-pop {
+  padding: 6px;
+  border: 0;
+  border-radius: 14px;
+  background: var(--ds-pop);
+  box-shadow: var(--ds-shadow);
+}
+
+/* ---- 5. Adoption: filter panels ------------------------------------------ */
+/* The filter panels predate the library and build their own markup. Rather
+   than rewrite every one, their classes are given the library's look here. A
+   panel that is rewritten later should use the ds-* classes above and drop
+   its rules from this section. */
+
+/* The demo list sits on the page too: no card behind it. */
+.rp-result {
+  padding: 4px 0 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+/* Demo Manager filters: a "Filters" heading with Clear beside it, then one
+   outlined box per kind of filter (teams and map, buy, side and round type,
+   result, dominance, rank, ...). The controls inside stay bare rows. */
+.rp-filters-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 32px;
+  padding: 0 4px 4px 6px;
+}
+.rp-filters-title {
+  margin: 0;
+  color: var(--ds-text);
+  font: 650 17px/1.2 var(--ds-font-display);
+  letter-spacing: -0.015em;
+}
+.rp-filters-clear {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--ds-r-pill);
+  background: transparent;
+  color: var(--ds-text-3);
+  font: 600 12.5px/1 var(--ds-font);
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+.rp-filters-clear:hover {
+  background: var(--ds-fill);
+  color: var(--ds-text);
+}
+.rp-filters-clear .ds-ic {
+  width: 16px;
+  height: 16px;
+}
+.rp-fbox {
+  --ds-h: 32px;
+  --ds-h-sm: 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px;
+  border: 0;
+  border-radius: 16px;
+  background: var(--ds-surface);
+}
+.rp-filters > .rp-fbox + .rp-fbox {
+  margin-top: 4px;
+}
+/* Inside a filled group the hover and chosen fills step up one shade. */
+.rp-fbox :is(.site-select, .site-input, .rp-multi-toggle, .st-round-select):not(textarea):is(:hover, :focus, [aria-expanded='true']),
+.rp-fbox .st-rank-dd > summary:hover,
+.rp-fbox .st-rank-dd[open] > summary,
+.rp-fbox .rp-dom-field:hover,
+.rp-fbox .rp-awp-toggle:hover {
+  background-color: var(--ds-fill);
+}
+.rp-fbox .rp-seg-btn.active {
+  background: var(--ds-fill-2);
+}
+.rp-fbox .rp-seg-result .rp-seg-btn,
+.rp-fbox .rp-seg-btn {
+  min-height: var(--ds-h-sm);
+  height: var(--ds-h-sm);
+  padding: 0 8px;
+}
+.rp-fbox .rp-result-stack,
+.rp-fbox .rp-econ-side,
+.rp-fbox .rp-advanced-body {
+  gap: 4px;
+}
+.rp-fbox .rp-econ-pair {
+  gap: 4px;
+}
+.rp-fbox .rp-awp-toggle {
+  min-height: var(--ds-h-sm);
+  height: var(--ds-h-sm);
+}
+.rp-fbox .rp-dom-field {
+  padding: 6px 10px 5px;
+}
+
+/* The panels themselves: on the page, not in a box. */
+.rp-filters,
+.an-sidebar,
+.ch-side,
+.sc-side {
+  gap: 2px;
+  padding: 4px 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.st-filters {
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+/* Their field tokens. */
+:is(.rp-filters, .an-sidebar, .ch-side, .as-controls, .as-step-body, .sc-side, .sc-list-head, .sc-list-filters,
+    .rp-playlists-panel, .rp-upload-page, .rp-mine, .db-tools, .db-library, .ua-tools, .ua-detail, .tm-shell,
+    .rv-az) {
+  --aim-ctrl-h: var(--ds-h);
+  --aim-ctrl-bg: transparent;
+  --aim-ctrl-text: var(--ds-text-2);
+}
+.st-filters {
+  --st-ctrl-h: var(--ds-h);
+  --st-ctrl-bg: transparent;
+  --st-ctrl-bg-on: var(--ds-fill);
+  --st-ctrl-radius: var(--ds-r-pill);
+  --st-ctrl-text: var(--ds-text-2);
+  --st-ctrl-text-on: var(--ds-text);
+}
+
+/* Fields: selects, inputs, the map multi-select, the rank summary. */
+:is(.rp-filters, .an-sidebar, .ch-side, .st-filters, .as-controls, .sc-side, .sc-list-filters, .rv-az)
+  :is(.site-select, .site-input, .rp-multi-toggle, .an-select, .st-round-select, .ch-dd-summary):not(textarea) {
+  height: var(--ds-h);
+  min-height: var(--ds-h);
+  border: 0;
+  border-radius: var(--ds-r);
+  background-color: transparent;
+  color: var(--ds-text-2);
+  font: 500 13.5px/var(--ds-h) var(--ds-font);
+  box-shadow: none;
+  transition: background-color 0.15s, color 0.15s;
+}
+.st-filters :is(.site-select, .site-input, .st-round-select, .st-rank-summary):not(textarea) {
+  border-radius: var(--ds-r-pill);
+}
+:is(.rp-filters, .an-sidebar, .ch-side, .st-filters, .as-controls, .sc-side, .sc-list-filters, .rv-az)
+  :is(.site-select, .site-input, .rp-multi-toggle, .an-select, .st-round-select, .ch-dd-summary):not(textarea):is(:hover, :focus, [aria-expanded='true']) {
+  background-color: var(--ds-fill);
+  color: var(--ds-text);
+  box-shadow: none;
+}
+:is(.rp-filters, .an-sidebar, .ch-side, .st-filters, .as-controls, .sc-side, .sc-list-filters, .rv-az)
+  .site-input::placeholder {
+  color: var(--ds-text-2);
+  font-weight: 500;
+}
+:is(.rp-filters, .an-sidebar, .ch-side, .st-filters, .as-controls, .sc-side, .sc-list-filters, .rv-az)
+  .site-input:disabled {
+  background-color: transparent;
+  color: var(--ds-text-3);
+  opacity: 0.55;
+}
+:is(.rp-filters, .an-sidebar, .ch-side, .st-filters, .as-controls, .sc-side, .sc-list-filters, .rv-az)
+  .site-input:disabled::placeholder {
+  color: var(--ds-text-3);
+}
+/* A select that holds a value reads as on. */
+:is(.rp-filters, .an-sidebar, .ch-side, .st-filters, .as-controls, .sc-side, .sc-list-filters, .rv-az)
+  select.site-select:has(option:checked:not([value=''])),
+:is(.rp-filters, .an-sidebar, .ch-side, .st-filters, .as-controls, .sc-side, .sc-list-filters, .rv-az)
+  select.site-input:has(option:checked:not([value=''])),
+:is(.rp-filters, .an-sidebar, .ch-side, .st-filters, .as-controls, .sc-side, .sc-list-filters, .rv-az)
+  input.site-input:not(:placeholder-shown) {
+  color: var(--ds-text);
+}
+
+/* Native selects: the rounded chevron. */
+:is(.rp-filters, .an-sidebar, .ch-side, .st-filters, .as-controls, .sc-side, .sc-list-filters, .rv-az)
+  select:is(.site-select, .site-input, .an-select) {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 34px;
+  cursor: pointer;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox%3D'0 -960 960 960'%3E%3Cpath fill%3D'%238e8e93' d%3D'M465-349.5q-7.2-3.1-13.3-9.2L254.2-556.2q-11.8-11.8-11.3-28.2t12.3-28.2q11.8-11.8 28.2-11.8t28.2 11.8L480-443.5l169.2-169.2q11.8-11.8 27.7-11.3t27.7 12.3q11.8 11.8 11.8 28.2t-11.8 28.2L508.3-358.7q-6.1 6.1-13.3 9.2-7.2 3.1-14.9 3.1-7.7 0-14.9-3.1Z'%2F%3E%3C%2Fsvg%3E");
+  background-repeat: no-repeat;
+  background-position: right 8px center;
+  background-size: 18px 18px;
+}
+select:is(.site-select, .site-input) option {
+  background: var(--ds-pop);
+  color: var(--ds-text);
+}
+
+/* Leading icons (mbWrap). */
+.mb-control > .mb-icon {
+  left: 10px;
+  width: 20px;
+  height: 20px;
+  opacity: 1;
+  color: var(--ds-text-3);
+  transition: color 0.15s;
+}
+.mb-control:hover > .mb-icon,
+.mb-control:focus-within > .mb-icon {
+  color: var(--ds-text-2);
+}
+/* A filter that holds a value: red icon, as the current page in the sidebar.
+   An option marked data-default (e.g. "All") is the resting state, not a filter. */
+.mb-control:has(option:checked:not([value='']):not([data-default])) > .mb-icon,
+.mb-control:has(> input.site-input:not(:placeholder-shown)) > .mb-icon {
+  color: var(--ds-accent);
+}
+.mb-control:has(input:disabled) > .mb-icon {
+  color: var(--ds-text-3);
+  opacity: 0.55;
+}
+:is(.rp-filters, .an-sidebar, .ch-side, .st-filters, .as-controls, .sc-side, .sc-list-filters, .rv-az)
+  .mb-control
+  > :is(select, input, button) {
+  padding-left: 40px;
+}
+.mb-summary {
+  gap: 10px;
+}
+.mb-summary .mb-icon,
+.st-tabs .seg-tab .mb-icon,
+.an-lb-tabs .seg-tab .mb-icon {
+  width: var(--ds-ic);
+  height: var(--ds-ic);
+  opacity: 1;
+  color: var(--ds-text-3);
+}
+.st-rank-dd[open] .mb-summary .mb-icon,
+.st-rank-dd > summary:hover .mb-summary .mb-icon {
+  color: var(--ds-text);
+}
+
+/* Rank dropdown (a <details>): same field, rounded chevron. */
+:is(.rp-filters, .an-sidebar, .ch-side, .st-filters, .pf-filters) .st-rank-dd > summary {
+  height: var(--ds-h);
+  padding: 0 8px 0 10px;
+  border: 0;
+  border-radius: var(--ds-r);
+  background: transparent;
+  color: var(--ds-text-2);
+  font: 500 13.5px/1 var(--ds-font);
+}
+.st-filters .st-rank-dd > summary {
+  border-radius: var(--ds-r-pill);
+}
+:is(.rp-filters, .an-sidebar, .ch-side, .st-filters, .pf-filters) .st-rank-dd > summary:hover,
+:is(.rp-filters, .an-sidebar, .ch-side, .st-filters, .pf-filters) .st-rank-dd[open] > summary {
+  background: var(--ds-fill);
+  color: var(--ds-text);
+}
+.st-rank-dd > summary::after {
+  width: 18px;
+  height: 18px;
+  clip-path: none;
+  opacity: 1;
+  background: var(--ds-text-3);
+  -webkit-mask: var(--ds-i-chevron-down) center / contain no-repeat;
+  mask: var(--ds-i-chevron-down) center / contain no-repeat;
+  transition: transform 0.18s var(--ds-ease);
+}
+.st-rank-dd[open] > summary::after {
+  transform: rotate(180deg);
+}
+.st-rank-menu {
+  gap: 6px;
+  padding: 8px;
+  border: 0;
+  border-radius: 14px;
+  background: var(--ds-pop);
+  box-shadow: var(--ds-shadow);
+}
+.st-rank-input {
+  height: var(--ds-h-sm);
+  border-radius: 9px;
+  background: var(--ds-fill-2);
+  color: var(--ds-text);
+  font: 500 13px var(--ds-font);
+}
+.st-rank-input::placeholder {
+  color: var(--ds-text-2);
+}
+
+/* Segmented switches: options on the page, the chosen one filled. No track,
+   no split lines. */
+:is(.rp-seg, .rv-az-seg),
+.st-filters .rp-seg {
+  gap: 2px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  overflow: visible;
+}
+:is(.rp-seg-btn, .rv-az-seg-btn),
+.st-filters .rp-seg-btn {
+  gap: 6px;
+  min-height: var(--ds-h-sm);
+  padding: 0 10px;
+  border: 0;
+  border-right: 0;
+  border-radius: var(--ds-r-pill);
+  background: transparent;
+  color: var(--ds-text-2);
+  font: 600 12.5px/1 var(--ds-font);
+  letter-spacing: 0;
+  box-shadow: none;
+  transition: background 0.15s, color 0.15s;
+}
+.st-filters .rp-seg-btn {
+  height: var(--ds-h-sm);
+}
+:is(.rp-seg-btn, .rv-az-seg-btn):hover,
+.st-filters .rp-seg-btn:hover {
+  background: transparent;
+  color: var(--ds-text);
+}
+:is(.rp-seg-btn, .rv-az-seg-btn).active,
+.st-filters .rp-seg-btn.active {
+  background: var(--ds-fill);
+  color: var(--ds-text);
+  box-shadow: none;
+}
+:is(.rp-seg-btn, .rv-az-seg-btn):disabled {
+  opacity: 0.4;
+}
+.rp-seg-btn img,
+.st-filters .rp-seg-btn img {
+  width: 18px;
+  height: 18px;
+  opacity: 0.55;
+  filter: saturate(0.6);
+  transition: opacity 0.15s, filter 0.15s;
+}
+.rp-seg-btn:hover img,
+.rp-seg-btn.active img,
+.st-filters .rp-seg-btn.active img {
+  opacity: 1;
+  filter: none;
+}
+.rp-seg-btn .ds-ic {
+  width: 16px;
+  height: 16px;
+  color: var(--ds-text-3);
+}
+.rp-seg-btn.active .ds-ic {
+  color: var(--ds-accent);
+}
+.rp-seg-decided .rp-seg-btn {
+  font-size: 12px;
+}
+
+/* AWP: a pill with the gun's silhouette instead of the word. */
+.rp-awp-toggle,
+.st-filter-group .rp-awp-toggle,
+.st-filters .rp-awp-toggle {
+  gap: 0;
+  min-height: var(--ds-h);
+  height: var(--ds-h);
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--ds-r-pill);
+  background: transparent;
+  color: var(--ds-text-3);
+  box-shadow: none;
+}
+.rp-awp-toggle > span:not(.ds-ic) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+.rp-awp-toggle::before {
+  content: '';
+  flex: none;
+  width: 40px;
+  height: 14px;
+  background: currentColor;
+  -webkit-mask: url('/icons/equipment/awp.svg') center / contain no-repeat;
+  mask: url('/icons/equipment/awp.svg') center / contain no-repeat;
+}
+.rp-awp-toggle:has(> .ds-ic)::before {
+  content: none;
+}
+.rp-awp-toggle:hover {
+  background: var(--ds-fill);
+  color: var(--ds-text);
+  border-color: transparent;
+}
+.rp-awp-toggle.active,
+.rp-awp-toggle:has(input:checked) {
+  background: var(--ds-accent-soft);
+  color: var(--ds-accent);
+  border-color: transparent;
+  box-shadow: none;
+}
+
+/* Calendar and the other square icon buttons in a toolbar. */
+.st-date-toggle {
+  width: var(--ds-h);
+  min-width: var(--ds-h);
+  height: var(--ds-h);
+  border: 0;
+  border-radius: var(--ds-r-pill);
+  background: transparent;
+  color: var(--ds-text-3);
+  box-shadow: none;
+}
+.st-date-toggle:hover,
+.st-date-wrap.open .st-date-toggle {
+  background: var(--ds-fill);
+  color: var(--ds-text);
+}
+.st-date-toggle.active,
+.st-date-wrap.has-range .st-date-toggle {
+  background: transparent;
+  color: var(--ds-accent);
+  box-shadow: none;
+}
+.st-date-popover {
+  border: 0;
+  border-radius: 14px;
+  background: var(--ds-pop);
+  box-shadow: var(--ds-shadow);
+}
+
+/* Dominance: the field with its slider. */
+.rp-dom-field {
+  padding: 9px 10px 8px;
+  border: 0;
+  border-radius: var(--ds-r);
+  background: transparent;
+  color: var(--ds-text-2);
+  font: 500 13.5px var(--ds-font);
+  transition: background 0.15s;
+}
+.rp-dom-field:hover {
+  background: var(--ds-fill);
+}
+.rp-dom-head > span:first-child {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+.rp-dom-head > span:first-child::before {
+  content: '';
+  width: 20px;
+  height: 20px;
+  background: var(--ds-text-3);
+  -webkit-mask: var(--ds-i-dominance) center / contain no-repeat;
+  mask: var(--ds-i-dominance) center / contain no-repeat;
+}
+.rp-dom-field.is-on .rp-dom-head > span:first-child::before {
+  background: var(--ds-accent);
+}
+
+/* Menus hanging off fields. */
+.rp-typeahead-menu,
+.rp-multi-menu {
+  top: calc(100% + 6px);
+  padding: 6px;
+  border: 0;
+  border-radius: 14px;
+  background: var(--ds-pop);
+  box-shadow: var(--ds-shadow);
+}
+.rp-check-option,
+.rp-typeahead-option {
+  padding: 8px 10px;
+  border-radius: 9px;
+  color: var(--ds-text-2);
+  font: 500 13px var(--ds-font);
+}
+.rp-check-option:hover,
+.rp-typeahead-option:hover {
+  background: var(--ds-fill-2);
+  color: var(--ds-text);
+}
+.rp-check-option:has(input:checked) {
+  color: var(--ds-text);
+}
+/* Pick-several menu rows (maps, round calls, the Charts menus): no tick box.
+   A picked row is tinted red, the filter being on. The box stays in the row,
+   out of sight, so a click on the row and the keyboard still drive it. */
+:is(.rp-check-option, .st-round-opt, .ch-dd-opt) {
+  position: relative;
+}
+:is(.rp-check-option, .st-round-opt, .ch-dd-opt) > input:is([type='checkbox'], [type='radio']) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+:is(.rp-check-option, .st-round-opt, .ch-dd-opt):has(> input[type='checkbox']:checked:not([value=''])) {
+  background: var(--ds-accent-soft);
+  color: var(--ds-text);
+}
+:is(.rp-check-option, .st-round-opt, .ch-dd-opt):has(> input[type='checkbox']:checked:not([value=''])):hover {
+  background: rgba(255, 43, 54, 0.22);
+}
+/* The "any" row and a one-of pick (a radio) mark the current value, as the
+   single-pick menus do: no red, nothing is filtered by it. */
+:is(.rp-check-option, .st-round-opt, .ch-dd-opt):has(> input[value='']:checked, > input[type='radio']:checked) {
+  background: var(--ds-fill);
+  color: var(--ds-text);
+}
+:is(.rp-check-option, .st-round-opt, .ch-dd-opt):has(> input:focus-visible) {
+  outline: 2px solid var(--ds-accent-line);
+  outline-offset: -2px;
+}
+
+/* Picked values under a field. */
+.rp-chip.active,
+.an-sel-chip {
+  border: 0;
+  border-radius: var(--ds-r-pill);
+  background: var(--ds-accent-soft);
+  color: var(--ds-text);
+  box-shadow: none;
+  font: 600 12px var(--ds-font);
+}
+
+/* "Everyone": the Pattern Finder subject when none is picked. A quiet line
+   above the search, not a second field. */
+.an-anyone {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 28px;
+  margin: 0 0 2px;
+  padding: 0 10px;
+  border: 0;
+  background: none;
+  color: var(--ds-text-2);
+  font: 500 13px var(--ds-font);
+}
+.an-anyone::before {
+  content: '';
+  width: 20px;
+  height: 20px;
+  background: var(--ds-text-3);
+  -webkit-mask: var(--ds-i-groups) center / contain no-repeat;
+  mask: var(--ds-i-groups) center / contain no-repeat;
+}
+
+/* The search pill heading the Database. */
+.head-search-pill {
+  border: 0;
+  border-radius: var(--ds-r-pill);
+  background: var(--ds-fill);
+}
+.head-search-pill > .mb-icon {
+  position: static;
+  transform: none;
+  color: var(--ds-text-3);
+}
+
+/* Clear filters. */
+#rp-clear,
+.st-filter-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: var(--ds-h);
+  min-height: var(--ds-h);
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--ds-r-pill);
+  background: transparent;
+  color: var(--ds-text-2);
+  font: 600 13px/1 var(--ds-font);
+  box-shadow: none;
+}
+#rp-clear:hover,
+.st-filter-clear:hover,
+.st-filters .st-filter-clear:hover {
+  background: var(--ds-fill);
+  color: var(--ds-text);
+}
+#rp-clear .ds-ic,
+.st-filter-clear .ds-ic {
+  width: var(--ds-ic);
+  height: var(--ds-ic);
+}
+
+/* Buttons are pills, and square ones circles: the site's .btn family, every
+   button whose class names a btn, and the demo row actions. */
+:is(button, a, label)[class*='btn'],
+.btn,
+.btn-sm {
+  border-radius: var(--ds-r-pill);
+}
+.rp-btn-icon,
+.rp-btn-play {
+  border-radius: 50%;
+}
+
+/* Round icon buttons in page headers (filters, columns): bare until hovered. */
+.head-icon-btn {
+  background: transparent;
+  color: var(--ds-text-2);
+}
+.head-icon-btn:hover {
+  background: var(--ds-fill);
+  color: var(--ds-text);
+}
+.head-icon-btn.active {
+  background: transparent;
+  color: var(--ds-accent);
+}
+
+/* Page tab rows (Database, Pattern Finder, Performance) become a switch. */
+.st-tabs {
+  gap: 2px;
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.st-tabs .seg-tab {
+  height: var(--ds-h-sm);
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--ds-r-pill);
+  color: var(--ds-text-2);
+  font: 600 13px/1 var(--ds-font);
+}
+.st-tabs .seg-tab:hover {
+  color: var(--ds-text);
+}
+.st-tabs .seg-tab.active {
+  background: var(--ds-fill);
+  color: var(--ds-text);
+  border-bottom-color: transparent;
+  box-shadow: none;
+}
+.st-tabs .seg-tab.active .mb-icon {
+  color: var(--ds-accent);
+}
+
+/* ---- 6. Adoption: sidebar ------------------------------------------------ */
+.site-sidebar {
+  background: var(--ds-side);
+  border-right: 0;
+}
+.side-nav {
+  padding: 4px 12px 8px;
+}
+.side-cat-label {
+  padding: 16px 10px 6px;
+  color: var(--ds-text-3);
+  font: 600 11.5px/1 var(--ds-font);
+  letter-spacing: 0;
+  text-transform: none;
+}
+.side-cat:first-child > .side-cat-label {
+  padding-top: 6px;
+}
+.side-link {
+  gap: 12px;
+  height: 36px;
+  padding: 0 10px;
+  margin: 1px 0;
+  border-radius: var(--ds-r);
+  color: var(--ds-text-2);
+  font: 500 13.5px/1 var(--ds-font);
+  letter-spacing: -0.005em;
+}
+/* The label clips (overflow: hidden, for the collapse fade); at line-height 1 that cut off the
+   bottoms of letters like y, g and p. */
+.side-link .side-label {
+  line-height: 1.4;
+}
+.side-link:hover {
+  background: var(--ds-fill);
+  color: var(--ds-text);
+}
+.side-link.active {
+  background: var(--ds-fill-2);
+  color: var(--ds-text);
+}
+.side-icon {
+  width: 22px;
+  height: 22px;
+  color: var(--ds-text-3);
+  transition: color 0.15s;
+}
+.side-icon svg,
+.side-icon .ds-ic {
+  width: 20px;
+  height: 20px;
+  fill: currentColor;
+}
+.side-link:hover .side-icon {
+  color: var(--ds-text-2);
+}
+.side-link.active .side-icon,
+.side-link.active .side-icon svg {
+  color: var(--ds-accent);
+  fill: var(--ds-accent);
+}
+.side-sub {
+  margin: 0 0 4px;
+  padding-left: 22px;
+}
+.side-sub .side-link {
+  height: 32px;
+  padding: 0 10px;
+  font-size: 13px;
+}
+.side-sub .side-icon svg,
+.side-sub .side-icon .ds-ic {
+  width: 18px;
+  height: 18px;
+}
+.side-divider {
+  height: 0;
+  margin: 6px 10px;
+  background: none;
+}
+.site-shell[data-collapsed='true'] .side-divider {
+  height: 1px;
+  margin: 8px 14px;
+  background: var(--ds-line);
+}
+.side-collapse {
+  width: 32px;
+  height: 32px;
+  border-radius: var(--ds-r-pill);
+  color: var(--ds-text-3);
+}
+.side-collapse:hover {
+  background: var(--ds-fill);
+  color: var(--ds-text);
+}
+.side-collapse svg {
+  width: 20px;
+  height: 20px;
+}
+.side-account {
+  gap: 12px;
+  margin: 6px 12px 12px;
+  width: calc(100% - 24px);
+  padding: 8px 10px;
+  border-radius: 14px;
+  color: var(--ds-text-2);
+}
+.side-account:hover {
+  background: var(--ds-fill);
+}
+.side-account > .side-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: var(--ds-fill-2);
+  color: var(--ds-text-2);
+}
+.side-account > .side-icon svg {
+  width: 20px;
+  height: 20px;
+}
+.side-account-text {
+  align-items: flex-start;
+  text-align: left;
+}
+.side-account-text strong {
+  font: 600 13px/1.25 var(--ds-font);
+}
+.side-account-text small {
+  color: var(--ds-text-3);
+  font: 500 11.5px/1.3 var(--ds-font);
+}
+.side-account-arrow {
+  width: 18px;
+  height: 18px;
+  color: var(--ds-text-3);
+}
+.site-shell[data-collapsed='true'] .side-sub {
+  padding-left: 0;
+}
+
+/* ---- 7. Demo Manager list ------------------------------------------------ */
+/* Buttons that carry an icon: icon then label, on one line. */
+.btn:has(> .ds-ic) {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding-left: 12px;
+  padding-right: 14px;
+}
+.btn > .ds-ic {
+  width: 16px;
+  height: 16px;
+  color: inherit;
+  opacity: 0.85;
+}
+
+/* "Filters" heading with its icon. */
+.rp-filters-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.rp-filters-title > .ds-ic {
+  width: 18px;
+  height: 18px;
+  color: var(--ds-text-2);
+}
+
+/* Count and bulk selection on the left, every action on the right, one row. */
+.rp-result-head {
+  flex-wrap: nowrap;
+  gap: 10px;
+  margin-bottom: 6px;
+}
+.rp-result-actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.rp-result-head + .rp-library-page {
+  margin: 0 0 8px;
+}
+
+/* Row meta: the date ("Oct 5th, 2026") and the map as a pill with its name.
+   A fixed track so the teams line up from row to row. The last track holds
+   the five row actions: 32px buttons 4px apart. */
+.rp-demo-group > .rp-row.rp-demo-head {
+  grid-template-columns: 13.75rem minmax(0, 1fr) 10rem 11rem;
+  column-gap: 16px;
+}
+.rp-row-meta {
+  gap: 12px;
+}
+.rp-row-when {
+  min-width: 6.6rem;
+  color: var(--ds-text-2);
+  font: 500 13px var(--ds-font);
+}
+.rp-map-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  min-width: 0;
+  padding: 0 14px 0 5px;
+  border-radius: var(--ds-r-pill);
+  background: var(--ds-fill);
+  color: var(--ds-text);
+  font: 600 13px/1 var(--ds-font);
+  line-height: 1;
+  transition: background 0.15s;
+}
+.rp-map-pill:hover {
+  outline: 0;
+  background: var(--ds-fill-2);
+}
+.rp-map-pill .rp-map-icon {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  opacity: 1;
+}
+.rp-map-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rp-map-fallback {
+  height: 32px;
+  padding: 0 14px;
+  border-radius: var(--ds-r-pill);
+  background: var(--ds-fill);
+  color: var(--ds-text);
+  font: 600 13px/1 var(--ds-font);
+}
+
+/* Best player: trophy, name, rating on one line; a long name ends in an
+   ellipsis instead of losing its first letters. */
+.rp-demo-facts {
+  flex-wrap: nowrap;
+  width: 10rem;
+  max-width: 10rem;
+}
+.rp-demo-fact {
+  max-width: 100%;
+  min-width: 0;
+  padding: 3px 9px 3px 7px;
+  background: var(--ds-fill);
+  color: var(--ds-text-2);
+  font: 600 12px var(--ds-font);
+}
+.rp-demo-fact .ds-ic {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--ds-text-3);
+}
+.rp-demo-fact-name {
+  min-width: 0;
+  max-width: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rp-demo-fact-value {
+  flex: none;
+}
+/* The count and actions stay on screen while the list scrolls under them. */
+.rp-result {
+  padding-top: 0;
+}
+.rp-result-head {
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  margin: 0;
+  padding: 8px 0 10px;
+  background: var(--ds-bg);
+}
+
+/* A closed match is a row; hovering lights it as a rounded row. */
+.rp-demo-group > .rp-row.rp-demo-head {
+  border-radius: 14px;
+  border-bottom-color: var(--ds-line);
+}
+.rp-demo-group > .rp-row.rp-demo-head:hover {
+  background: var(--ds-surface);
+}
+
+/* An open match is one rounded card: its row on top, the round table under. */
+.rp-demo-group.open {
+  margin: 6px 0 10px;
+  border-radius: 16px;
+  background: var(--ds-surface);
+  overflow: hidden;
+}
+.rp-demo-group.open > .rp-row.rp-demo-head,
+.rp-demo-group.open > .rp-row.rp-demo-head:hover {
+  border-radius: 16px 16px 0 0;
+  border-bottom: 1px solid var(--ds-line);
+  background: transparent;
+}
+.rp-demo-rounds {
+  gap: 0;
+  margin: 0;
+  padding: 6px 8px 10px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.rp-demo-rounds-tools {
+  padding: 4px 4px 6px;
+}
+.rp-select-demo-rounds.btn {
+  height: 28px;
+  padding: 0 12px 0 9px;
+  background: var(--ds-fill);
+  color: var(--ds-text-2);
+  font: 600 12.5px/1 var(--ds-font);
+  text-decoration: none;
+}
+.rp-select-demo-rounds.btn:hover {
+  background: var(--ds-fill-2);
+  color: var(--ds-text);
+  text-decoration: none;
+}
+.rp-demo-rounds-meta {
+  color: var(--ds-text-3);
+  font: 500 12px var(--ds-font);
+}
+
+/* The round table: one grid shared by the head and every row.
+   T is red and CT blue here, as the side pills on the rest of the site. */
+.rp-demo-rounds {
+  --rp-side-t: #ef5350;
+  --rp-side-ct: var(--rv-team1);
+}
+.rp-round-thead,
+.rp-round-row {
+  display: grid;
+  /* check, round, winner, dominance, team buy, enemy buy, round type, marks, play */
+  grid-template-columns:
+    22px 40px minmax(120px, 180px) 72px 104px 104px minmax(0, 1fr)
+    36px 28px;
+  align-items: center;
+  gap: 12px;
+  padding: 0 10px;
+}
+.rp-round-thead {
+  height: 30px;
+  color: var(--ds-text-3);
+  font: 600 11.5px/1 var(--ds-font);
+}
+.rp-round-thead > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rp-round-row {
+  min-height: 40px;
+  padding-block: 6px;
+  cursor: pointer;
+  user-select: none;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--ds-text-2);
+  font: 500 13px var(--ds-font);
+  transition: background 0.12s;
+}
+.rp-round-row:hover {
+  background: var(--ds-fill);
+}
+.rp-round-row.selected {
+  border: 0;
+  background: var(--ds-accent-soft);
+  color: var(--ds-text);
+}
+.rp-round-check {
+  display: inline-flex;
+  color: var(--ds-text-3);
+}
+.rp-round-row:hover .rp-round-check {
+  color: var(--ds-text-2);
+}
+.rp-round-row.selected .rp-round-check {
+  color: var(--ds-accent);
+}
+.rp-round-row .rp-round-num,
+.rp-round-row.side-t .rp-round-num,
+.rp-round-row.side-ct .rp-round-num {
+  color: var(--ds-text);
+  font: 650 13px var(--ds-font);
+  font-variant-numeric: tabular-nums;
+}
+.rp-round-row .rp-econ {
+  color: var(--ds-text-2);
+}
+.rp-round-winner,
+.rp-round-winner.side-t,
+.rp-round-winner.side-ct {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: var(--ds-text);
+  font: 600 13px var(--ds-font);
+}
+.rp-winner-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rp-winner-side {
+  flex: none;
+  min-width: 26px;
+  padding: 3px 6px;
+  border-radius: var(--ds-r-pill);
+  font: 700 10.5px/1 var(--ds-font);
+  letter-spacing: 0.02em;
+  text-align: center;
+}
+.rp-winner-side.side-t {
+  background: color-mix(in srgb, var(--rp-side-t) 18%, transparent);
+  color: var(--rp-side-t);
+}
+.rp-winner-side.side-ct {
+  background: color-mix(in srgb, var(--rp-side-ct) 18%, transparent);
+  color: var(--rp-side-ct);
+}
+.rp-round-dom-cell {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--ds-text);
+  font: 600 12.5px var(--ds-font);
+  font-variant-numeric: tabular-nums;
+}
+.rp-round-dom-cell > .mb-icon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: var(--ds-text-3);
+}
+.rp-round-row.side-t .rp-round-dom-cell > .mb-icon {
+  color: var(--rp-side-t);
+}
+.rp-round-row.side-ct .rp-round-dom-cell > .mb-icon {
+  color: var(--rp-side-ct);
+}
+.rp-round-dom-cell.is-none,
+.rp-round-types.is-none {
+  color: var(--ds-text-3);
+}
+.rp-round-dom-cell.is-loading::before,
+.rp-round-types.is-loading::before {
+  content: '';
+  width: 36px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--ds-fill-2);
+  animation: rp-dom-wait 1.1s ease-in-out infinite;
+}
+.rp-round-types.is-loading::before {
+  display: block;
+  width: 72px;
+}
+@keyframes rp-dom-wait {
+  50% {
+    opacity: 0.4;
+  }
+}
+
+/* Round types: every call the round earned, coloured by the side that ran it. */
+.rp-round-types {
+  min-width: 0;
+  font: 500 12.5px/1.4 var(--ds-font);
+}
+.rp-round-type + .rp-round-type::before {
+  content: ', ';
+  color: var(--ds-text-3);
+}
+.rp-round-type.side-t {
+  color: color-mix(in srgb, var(--rp-side-t) 80%, var(--ds-text));
+}
+.rp-round-type.side-ct {
+  color: color-mix(in srgb, var(--rp-side-ct) 80%, var(--ds-text));
+}
+/* Both sides carry this call. */
+.rp-round-type.side-both {
+  color: var(--ds-text);
+}
+
+/* One play button per round, at the far right. */
+.rp-round-play {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--ds-fill-2);
+  color: var(--ds-text-2);
+  transition:
+    background-color 0.12s,
+    color 0.12s;
+}
+.rp-round-play > svg {
+  width: 14px;
+  height: 14px;
+}
+.rp-round-play:hover {
+  background: var(--ds-accent);
+  color: #fff;
+}
+body.rp-round-dragging,
+body.rp-round-dragging * {
+  cursor: default !important;
+}
+
+/* Map menu: the map's logo between the tick and its name. */
+.rp-check-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.rp-check-map {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  object-fit: contain;
+}
+
+/* Filter boxes with several rows: a hairline-free gap between kinds. */
+.rp-fbox > .rp-seg-scope,
+.rp-fbox > .rp-filter-group > .rp-seg-scope {
+  margin-top: 2px;
+}
+
+/* Narrower windows: the map pill keeps only its icon so the teams have room. */
+@media (max-width: 1500px) {
+  .rp-demo-group > .rp-row.rp-demo-head {
+    grid-template-columns: 9.25rem minmax(0, 1fr) 8rem 11rem;
+  }
+  .rp-demo-facts {
+    width: 8rem;
+    max-width: 8rem;
+  }
+  .rp-map-pill {
+    padding: 0 5px;
+  }
+  .rp-map-pill .rp-map-name {
+    display: none;
+  }
+}
+@media (max-width: 900px) {
+  .rp-demo-group > .rp-row.rp-demo-head {
+    grid-template-columns: 1fr auto;
+  }
+  .rp-demo-facts {
+    width: auto;
+    max-width: none;
+  }
+  .rp-result-head {
+    flex-wrap: wrap;
+  }
+}
+
+/* Picked values written inside their search field as plain text (no chips).
+   The field box moves from the input to the wrapper so the names and the caret
+   share one line; it wraps when the names run out of room. */
+.rp-filters .rp-pick-field {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 8px;
+  min-height: var(--ds-h);
+  padding: 0 10px 0 40px;
+  border-radius: var(--ds-r-pill);
+  cursor: text;
+  transition: background-color 0.15s;
+}
+.rp-filters .rp-pick-field:hover,
+.rp-filters .rp-pick-field:focus-within {
+  background: var(--ds-fill);
+}
+.rp-filters .rp-pick-field > .mb-icon {
+  top: calc(var(--ds-h) / 2);
+  color: var(--ds-accent);
+}
+.rp-filters .rp-pick-field > input.site-input {
+  flex: 1 1 48px;
+  width: auto;
+  min-width: 48px;
+  height: var(--ds-h);
+  padding: 0 0 0 4px;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.rp-filters .rp-pick-field > input.site-input:hover,
+.rp-filters .rp-pick-field > input.site-input:focus {
+  background: transparent;
+  box-shadow: none;
+  outline: none;
+}
+.rp-filters .rp-pick-field > button.rp-pick,
+.rp-pick {
+  flex: 0 0 auto;
+  width: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  height: 22px;
+  padding: 0 0 0 2px;
+  border: 0;
+  background: none;
+  color: var(--ds-text);
+  font: 600 13px var(--ds-font);
+  cursor: pointer;
+}
+.rp-pick > .mb-icon {
+  width: 14px;
+  height: 14px;
+  color: var(--ds-text-3);
+  transition: color 0.15s;
+}
+.rp-pick:hover {
+  color: var(--ds-text-2);
+  text-decoration: line-through;
+}
+.rp-pick:hover > .mb-icon {
+  color: var(--ds-accent);
+}
+
+/* Buy pair: the two dropdowns with a round swap button between them, level
+   with the dropdowns (the AWP toggles sit below). */
+.rp-filters .rp-econ-pair {
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: start;
+}
+.rp-econ-swap {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  margin-top: calc((var(--ds-h) - 28px) / 2);
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ds-text-3);
+  cursor: pointer;
+  transition:
+    background-color 0.15s,
+    color 0.15s;
+}
+.rp-econ-swap:hover {
+  background: var(--ds-fill);
+  color: var(--ds-text);
+}
+
+/* Won / lost: a check and a cross before the label. */
+.rp-seg-btn--icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 0;
+}
+.rp-seg-btn--icon > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rp-seg-btn--icon > .mb-icon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: var(--ds-text-3);
+}
+.rp-seg-btn--icon.active > .mb-icon {
+  color: currentColor;
+}
+
+/* The two buy dropdowns share a row with the swap button: tighter chevron
+   room so "Team 2's buy" fits whole. */
+.rp-filters .rp-econ-pair select.rp-econ-select {
+  padding-left: 10px;
+  padding-right: 24px;
+  background-position: right 4px center;
+  text-overflow: ellipsis;
+}
+
+/* Demo row: VRS rank in small gray beside each team name. */
+.rp-side-rank {
+  flex: none;
+  color: var(--ds-text-3);
+  font: 500 12px var(--ds-font);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------------------------------------------------------------------------
+   The horizontal filter bar (Database, Team overview, Performance): wraps onto
+   a second line instead of scrolling, related filters share one filled box
+   like the Demo Manager's side panel.
+   ------------------------------------------------------------------------ */
+.st-filters {
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0;
+}
+/* The Columns picker shares the class but stacks its sections. */
+.st-filters.st-columns {
+  flex-wrap: nowrap;
+  align-items: stretch;
+  gap: 10px;
+}
+.st-filters-scroll {
+  flex-wrap: wrap;
+  gap: 6px;
+  overflow: visible;
+  padding: 0;
+}
+.st-filters-end {
+  gap: 6px;
+  margin-left: auto;
+}
+.st-fbox,
+.st-filters > .st-filter-group,
+.st-filters > .rp-seg {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+  min-height: calc(var(--ds-h) + 4px);
+  padding: 2px;
+  border-radius: var(--ds-r-pill);
+  background: var(--ds-surface);
+}
+.st-fbox > .st-filter-group {
+  gap: 4px;
+}
+/* Inside a filled box the hover and chosen fills step up one shade. */
+:is(.st-fbox, .st-filters > .st-filter-group, .st-filters > .rp-seg)
+  :is(.site-select, .site-input, .st-round-select, .st-rank-summary):not(textarea):is(:hover, :focus, [aria-expanded='true']),
+:is(.st-fbox, .st-filters > .st-filter-group) .st-rank-dd > summary:hover,
+:is(.st-fbox, .st-filters > .st-filter-group) .st-rank-dd[open] > summary,
+:is(.st-fbox, .st-filters > .st-filter-group, .st-filters > .rp-seg) .rp-seg-btn:hover,
+:is(.st-fbox, .st-filters > .st-filter-group) .rp-awp-toggle:hover,
+.st-fbox .st-date-toggle:hover,
+.st-fbox .st-date-wrap.open .st-date-toggle {
+  background-color: var(--ds-fill);
+}
+:is(.st-fbox, .st-filters > .st-filter-group, .st-filters > .rp-seg) .rp-seg-btn.active {
+  background: var(--ds-fill-2);
+}
+.st-filters .rp-seg-btn {
+  height: var(--ds-h);
+  min-height: var(--ds-h);
+  padding: 0 12px;
+}
+.st-filters .rp-seg-side .rp-seg-btn {
+  width: var(--ds-h);
+  padding: 0;
+  justify-content: center;
+}
+
+/* Own buy and Enemy buy, a swap circle between. */
+.st-econ-swap {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  margin: 0 2px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ds-text-3);
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+.st-econ-swap:hover {
+  background: var(--ds-fill);
+  color: var(--ds-text);
+}
+.st-econ-swap .mb-icon {
+  width: 18px;
+  height: 18px;
+}
+
+/* ---------------------------------------------------------------------------
+   Stat tables (Database, Team overview, match boards): one surface, no grid
+   lines, plain-case headers, a filled rounded row under the pointer. The
+   frozen columns take the page colour so they read as part of the table.
+   ------------------------------------------------------------------------ */
+.st-table {
+  --st-cell-bg: var(--ds-bg);
+  --st-row-hover: var(--ds-surface);
+  font: 500 13px var(--ds-font);
+  font-variant-numeric: tabular-nums;
+}
+.st-table th,
+.st-table thead th:not(.st-sticky),
+.st-table thead .st-sticky {
+  padding: 8px 10px;
+  border-bottom: 0;
+  background-color: var(--st-cell-bg);
+  color: var(--ds-text-3);
+  font: 600 11.5px/1.2 var(--ds-font);
+  letter-spacing: 0;
+  text-transform: none;
+}
+.st-table th:hover,
+.st-table th.sorted {
+  color: var(--ds-text);
+}
+.st-table th.st-col-locked:hover {
+  color: var(--ds-text-3);
+}
+.st-table td {
+  padding: 8px 10px;
+  border-bottom: 0;
+  color: var(--ds-text-2);
+}
+.st-table .st-sticky,
+.st-table td.st-sticky {
+  background-color: var(--st-cell-bg);
+  box-shadow: none;
+}
+.st-table tbody tr:hover {
+  background: transparent;
+}
+.st-table tbody tr:hover > td,
+.st-table tbody tr:hover > td.st-sticky {
+  background-color: var(--st-row-hover);
+}
+.st-table td.name,
+.st-table td.strong {
+  color: var(--ds-text);
+}
+.st-table td.st-rank,
+.st-table .st-sticky-0 {
+  color: var(--ds-text-3);
+}
+.st-table td.st-role-t {
+  color: #ef5350;
+}
+.st-table td.st-role-ct {
+  color: var(--rv-team1, #5b9fd4);
+}
+.st-table td.has-tip {
+  text-decoration-color: rgba(255, 255, 255, 0.18);
+}
+.st-table.compact th,
+.st-table.compact td {
+  padding: 6px 8px;
+}
+/* Tables that never scroll sideways show whatever panel they sit on. */
+.st-table:not(.st-table-sticky) {
+  --st-cell-bg: transparent;
+}
+
+/* ---------------------------------------------------------------------------
+   Filter bar, second pass.
+   ------------------------------------------------------------------------ */
+/* No chevrons: the fields read as buttons that open a list. */
+.st-filters select.site-select {
+  padding-right: 14px;
+  background-image: none;
+}
+.st-filters :is(.st-rank-dd, .st-round-multi) > summary::after {
+  display: none;
+}
+.st-filters .st-rank-dd > summary,
+.st-filters .st-round-multi > summary {
+  padding-right: 14px;
+}
+
+/* Map and rank lead the bar on their own, outside the boxes. */
+.st-filters .st-filter-solo {
+  flex: 0 0 auto;
+}
+/* Won / Lost and 5v4 / 4v5: two options joined in one track, a switch. */
+.st-filters .rp-seg.st-switch {
+  gap: 0;
+  padding: 2px;
+  border-radius: var(--ds-r-pill);
+  background: var(--ds-fill);
+}
+.st-filters .rp-seg.st-switch .rp-seg-btn {
+  height: var(--ds-h-sm);
+  min-height: var(--ds-h-sm);
+  padding: 0 12px;
+}
+.st-filters .rp-seg.st-switch .rp-seg-btn:hover {
+  background: transparent;
+  color: var(--ds-text);
+}
+.st-filters .rp-seg.st-switch .rp-seg-btn.active {
+  background: #333;
+  color: var(--ds-text);
+}
+
+/* Min rounds: the placeholder is the label until a number is typed. */
+.st-filters .st-min-wrap {
+  padding-left: 0;
+}
+.st-filters .st-min-rounds {
+  width: 96px;
+  min-width: 96px;
+  padding: 0 12px;
+  text-align: left;
+}
+.st-filters .st-min-rounds::placeholder {
+  color: var(--ds-text-2);
+}
+
+/* Drop-down menus of the bar (round calls, buys): the rank menu's panel. */
+.st-round-menu {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px;
+  border: 0;
+  border-radius: 14px;
+  background: var(--ds-pop);
+  box-shadow: var(--ds-shadow);
+}
+.st-round-multi:not([open]) > .st-round-menu {
+  display: none;
+}
+.st-round-opt,
+.st-buy-opt {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 32px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--ds-text-2);
+  font: 500 13.5px var(--ds-font);
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.st-round-opt:hover,
+.st-buy-opt:hover {
+  background: var(--ds-fill-2);
+  color: var(--ds-text);
+}
+.st-buy-opt.active {
+  color: var(--ds-text);
+  background: var(--ds-fill);
+}
+.st-round-opt input {
+  accent-color: var(--ds-accent);
+}
+.st-filters .st-round-multi {
+  max-width: none;
+}
+/* Has AWP sits under the buys, a line above it. */
+.st-buy-awp {
+  position: relative;
+  margin-top: 5px;
+}
+.st-buy-awp::before {
+  content: '';
+  position: absolute;
+  top: -4px;
+  left: 6px;
+  right: 6px;
+  height: 1px;
+  background: rgba(255, 255, 255, 0.07);
+}
+.st-buy-awp input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+.st-buy-awp .mb-icon {
+  width: 30px;
+  height: 18px;
+  color: var(--ds-text-3);
+}
+.st-buy-awp.active,
+.st-buy-awp.active .mb-icon {
+  color: var(--ds-accent);
+}
+/* The summary shows the AWP silhouette when it is on. */
+.st-buy-awp-mark {
+  display: inline-flex;
+  margin-left: 8px;
+  vertical-align: middle;
+  color: var(--ds-accent);
+}
+.st-buy-awp-mark .mb-icon {
+  width: 28px;
+  height: 16px;
+}
+.st-buy-dd .mb-summary .mb-icon {
+  flex: none;
+}
+.st-buy-dd:has(.st-buy-opt.active:not([data-value=''])) .mb-summary > .mb-icon,
+.st-buy-dd:has(.st-buy-awp.active) .mb-summary > .mb-icon {
+  color: var(--ds-accent);
+}
+
+/* Header icon buttons: the icon pack, 20px. */
+.head-icon-btn .mb-icon {
+  width: 20px;
+  height: 20px;
+}
+
+/* Stat tables, second pass: a faint grid to follow rows and columns, no
+   underlines (nearly every cell is clickable). */
+.st-table {
+  --st-grid: rgba(255, 255, 255, 0.055);
+}
+.st-table th,
+.st-table td {
+  box-shadow: inset -1px 0 0 var(--st-grid), inset 0 -1px 0 var(--st-grid);
+}
+.st-table .st-sticky,
+.st-table td.st-sticky {
+  box-shadow: inset -1px 0 0 var(--st-grid), inset 0 -1px 0 var(--st-grid);
+}
+.st-table thead th {
+  box-shadow: inset -1px 0 0 var(--st-grid), inset 0 -1px 0 rgba(255, 255, 255, 0.12);
+}
+.st-table :is(a, button, span, td),
+.st-table td.has-tip {
+  text-decoration: none;
+}
+.st-table tbody tr:hover > td,
+.st-table tbody tr:hover > td.st-sticky {
+  background-color: var(--st-row-hover);
+}
+
+/* Database: the table scrolls in a box that ends at the window's foot, so the
+   head, the filters and the column names stay in view (fitTable in
+   statsPanel.js sets the height). Its own scrollbar replaces the top one. */
+.st-panel--fit .st-hscroll-body {
+  max-height: var(--st-fit-h, 70vh);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.st-panel--fit .st-hscroll-bar {
+  display: none;
+}
+/* A box whose filters are all switched off for this view draws nothing. */
+.st-fbox:not(:has(*)) {
+  display: none;
+}
+
+/* Map menu: the Demo Manager's rows (tick, logo, name). */
+.st-map-menu {
+  min-width: 200px;
+}
+/* Every map and an "Any map" row fit without a scrollbar (the round menus stop at 280px). */
+.st-round-menu.st-map-menu {
+  max-height: min(380px, 60vh);
+}
+.st-map-menu .rp-check-option {
+  cursor: pointer;
+}
+.st-map-dd:has(input:checked) .mb-summary > .mb-icon {
+  color: var(--ds-accent);
+}
+/* Map rows: how many there are on each map at the row's right ("42x"); a map
+   with none has no number, its logo and name at half strength instead. */
+.ds-map-count {
+  flex: none;
+  margin-left: auto;
+  padding-left: 16px;
+  color: var(--ds-text-3);
+  font: 500 12px var(--ds-font);
+  font-variant-numeric: tabular-nums;
+}
+:is(.st-map-opt, .rp-check-option, .ch-dd-opt).is-empty > :is(img, .rp-check-map, .mb-icon, span:not(.ds-map-count)) {
+  opacity: 0.5;
+}
+
+/* Hover breakdowns on table cells: the menus' panel. The first line is the
+   figure's own name and value. */
+.st-tip {
+  max-width: 320px;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 12px;
+  background: var(--ds-pop);
+  box-shadow: var(--ds-shadow);
+  color: var(--ds-text-2);
+  font: 500 12.5px/1.6 var(--ds-font);
+  font-variant-numeric: tabular-nums;
+}
+.st-tip::first-line {
+  color: var(--ds-text);
+  font-weight: 600;
+}
+
+/* ---------------------------------------------------------------------------
+   Page chapters (Performance, Pattern Finder): pills like the Database's
+   Players / Teams, no underline.
+   ------------------------------------------------------------------------ */
+.an-chapters {
+  align-items: center;
+  gap: 2px;
+}
+.an-chapter-btn {
+  height: var(--ds-h-sm);
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--ds-r-pill);
+  color: var(--ds-text-2);
+  font: 600 13px/1 var(--ds-font);
+  transition: background 0.15s, color 0.15s;
+}
+.an-chapter-btn:hover {
+  color: var(--ds-text);
+}
+.an-chapter-btn.active {
+  border-bottom-color: transparent;
+  background: var(--ds-fill);
+  color: var(--ds-text);
+}
+.an-chapter-btn .an-chapter-icon,
+.an-chapter-btn .an-chapter-icon svg {
+  width: 16px;
+  height: 16px;
+  color: var(--ds-text-3);
+}
+.an-chapter-btn.active .an-chapter-icon,
+.an-chapter-btn.active .an-chapter-icon svg {
+  color: var(--ds-accent);
+}
+
+/* ---------------------------------------------------------------------------
+   Performance: filled boxes, no outlines. `body` lifts these over
+   performance.css, which the bundle loads after this file.
+   ------------------------------------------------------------------------ */
+body .st-filters > .st-filter-solo {
+  background: transparent;
+}
+body .pf-search {
+  height: var(--ds-h);
+  background-color: var(--ds-fill);
+  color: var(--ds-text);
+  font: 500 13.5px var(--ds-font);
+}
+body .pf-search::placeholder {
+  color: var(--ds-text-3);
+}
+body .pf-suggest {
+  padding: 6px;
+  border-radius: 14px;
+  background: var(--ds-pop);
+  box-shadow: var(--ds-shadow);
+}
+body .pf-card,
+body .pf-aim-radar-wrap,
+body .pf-zcard {
+  border: 0;
+  border-radius: 16px;
+  background: var(--ds-surface);
+}
+body .pf-card {
+  padding: 14px 16px 12px;
+}
+body .pf-card-label {
+  color: var(--ds-text-3);
+  font: 600 12px var(--ds-font);
+  letter-spacing: 0;
+  text-transform: none;
+}
+body .pf-bar {
+  border-radius: 999px;
+  background: var(--ds-fill-2);
+}
+body .pf-dd {
+  border: 0;
+  border-radius: 16px;
+  background: var(--ds-surface);
+}
+body .pf-dd > .pf-dd-summary {
+  min-height: 44px;
+  padding: 0 16px;
+  border-radius: 16px;
+  font: 600 14px/1.2 var(--ds-font);
+}
+body .pf-dd > .pf-dd-summary:hover {
+  background: transparent;
+}
+body .pf-dd > .pf-dd-summary::before {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  border: 0;
+  background: var(--ds-text-3);
+  -webkit-mask: var(--ds-i-chevron-down) center / contain no-repeat;
+  mask: var(--ds-i-chevron-down) center / contain no-repeat;
+  transform: rotate(-90deg);
+}
+body .pf-dd[open] > .pf-dd-summary::before {
+  transform: none;
+}
+body .pf-dd-count {
+  color: var(--ds-text-3);
+  font: 500 12.5px var(--ds-font);
+}
+body .pf-dd-body {
+  padding: 0 12px 12px;
+}
+/* Tables in a filled box take its colour, frozen cells included. */
+body .pf-dd .st-table.st-table-sticky,
+body .pf-zcard .st-table {
+  --st-cell-bg: var(--ds-surface);
+  --st-row-hover: var(--ds-fill);
+}
+body .pf-aim-title {
+  color: var(--ds-text);
+  font: 600 13px var(--ds-font);
+  letter-spacing: 0;
+  text-transform: none;
+}
+body .pf-zones-map {
+  border-radius: 16px;
+  background: var(--ds-surface);
+}
+body .pf-zones-tip {
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--ds-pop);
+  box-shadow: var(--ds-shadow);
+  font: 500 12px var(--ds-font);
+}
+body .ac {
+  border: 0;
+  border-radius: 16px;
+  background: var(--ds-surface);
+}
+body .pf-team-player {
+  border: 0;
+  border-radius: var(--ds-r-pill);
+  background: var(--ds-fill);
+  font: 600 13px var(--ds-font);
+}
+body .pf-team-player:hover {
+  background: var(--ds-fill-2);
+}
+
+/* ---------------------------------------------------------------------------
+   Pattern Finder sidebar: the Demo Manager's filled boxes, one per kind.
+   ------------------------------------------------------------------------ */
+.an-sidebar {
+  gap: 4px;
+}
+.an-sidebar .an-side-block {
+  gap: 4px;
+}
+.an-fbox {
+  gap: 4px;
+}
+.an-fbox > .an-field,
+.an-fbox .an-field {
+  gap: 4px;
+}
+.an-fbox-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+}
+.an-fbox-row > .rp-fbox {
+  justify-content: center;
+}
+.an-sidebar .rp-seg.st-switch {
+  display: flex;
+  gap: 0;
+  padding: 2px;
+  border-radius: var(--ds-r-pill);
+  background: var(--ds-fill);
+}
+.an-sidebar .rp-seg.st-switch .rp-seg-btn {
+  flex: 1;
+  justify-content: center;
+  height: var(--ds-h-sm);
+  min-height: var(--ds-h-sm);
+  padding: 0 8px;
+}
+.an-sidebar .rp-seg.st-switch .rp-seg-btn:hover {
+  background: transparent;
+  color: var(--ds-text);
+}
+.an-sidebar .rp-seg.st-switch .rp-seg-btn.active {
+  background: #333;
+  color: var(--ds-text);
+}
+.an-sidebar .rp-seg-side {
+  display: flex;
+}
+.an-sidebar .rp-seg-side .rp-seg-btn {
+  flex: 1;
+  justify-content: center;
+}
+/* Buys side by side with the swap between; the leading icons give way. */
+.an-buy-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 2px;
+}
+.an-buy-pair .st-econ-swap {
+  margin: 0;
+}
+.an-buy-pair .st-round-multi {
+  width: auto;
+  max-width: none;
+  min-width: 0;
+}
+.an-buy-pair .mb-summary > .mb-icon {
+  display: none;
+}
+.an-buy-pair .st-round-select {
+  padding: 0 10px;
+}
+.an-buy-pair .mb-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.an-sidebar .st-round-multi {
+  width: 100%;
+  max-width: none;
+}
+.an-sidebar .st-round-multi > summary::after {
+  display: none;
+}
+.an-sidebar .an-side-title {
+  margin: 4px 10px 2px;
+  color: var(--ds-text-3);
+  font: 600 12px var(--ds-font);
+  letter-spacing: 0;
+  text-transform: none;
+}
+.an-sidebar .an-clear {
+  align-self: flex-start;
+  margin-top: 4px;
+}
+.an-sidebar .an-shape-empty {
+  margin: 2px 10px 6px;
+  color: var(--ds-text-3);
+  font: 500 12px/1.45 var(--ds-font);
+}
+/* Menu fields in the sidebar read like its other fields. */
+.an-sidebar .an-round-multi > summary.st-round-select {
+  height: var(--ds-h);
+  min-height: var(--ds-h);
+  padding: 0 10px;
+  border-radius: var(--ds-r-pill);
+  background: transparent;
+  color: var(--ds-text-2);
+  font: 500 13.5px/var(--ds-h) var(--ds-font);
+}
+.an-sidebar .an-round-multi > summary.st-round-select:hover,
+.an-sidebar .an-round-multi[open] > summary.st-round-select {
+  background: var(--ds-fill);
+  color: var(--ds-text);
+}
+.an-sidebar .st-rank-dd > summary::after {
+  display: none;
+}
+.an-buy-pair .st-buy-awp-mark {
+  margin-left: 4px;
+}
+.an-buy-pair .st-buy-awp-mark .mb-icon {
+  width: 22px;
+  height: 14px;
+}
+.an-sidebar select.site-select {
+  padding-right: 12px;
+  background-image: none;
+}
+/* Pattern Finder statistics: the Database table's header and faint grid. */
+.an-lb-table th {
+  border-bottom: 0;
+  box-shadow: inset 0 -1px 0 rgba(255, 255, 255, 0.12);
+  color: var(--ds-text-3);
+  font: 600 11.5px/1.2 var(--ds-font);
+  letter-spacing: 0;
+  text-transform: none;
+}
+.an-lb-table td {
+  border-bottom: 0;
+  box-shadow: inset 0 -1px 0 rgba(255, 255, 255, 0.055);
+}
+.an-lb-table th + th,
+.an-lb-table td + td {
+  box-shadow: inset 1px 0 0 rgba(255, 255, 255, 0.055), inset 0 -1px 0 rgba(255, 255, 255, 0.055);
+}
+.an-lb-table th + th {
+  box-shadow: inset 1px 0 0 rgba(255, 255, 255, 0.055), inset 0 -1px 0 rgba(255, 255, 255, 0.12);
+}
+.an-lb-table .an-lb-row:hover td {
+  background: var(--ds-fill);
+}
+.an-section-title {
+  color: var(--ds-text);
+  font: 600 14px var(--ds-font);
+  letter-spacing: 0;
+  text-transform: none;
+}
+.an-section-title small {
+  color: var(--ds-text-3);
+  font: 500 12.5px var(--ds-font);
+}
+
+/* ---- Pattern Finder: Charts builder ---------------------------------- */
+.ch-side {
+  --ch-ctrl-h: var(--ds-h);
+  --ch-ctrl-radius: var(--ds-r-pill);
+  --ch-ctrl-bg: transparent;
+  --ch-ctrl-text: var(--ds-text-2);
+}
+.ch-side .ch-filter {
+  gap: 4px;
+  padding: 6px 0 2px;
+}
+.ch-side .ch-fbox {
+  gap: 2px;
+}
+.ch-fbox-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+}
+.ch-fbox-row > .rp-fbox {
+  justify-content: center;
+}
+.ch-side .ch-general-filters {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 0;
+}
+.ch-side .ch-section-label {
+  margin: 4px 10px 0;
+  color: var(--ds-text-3);
+  font: 600 12px var(--ds-font);
+}
+/* No chevrons; fields read as rows that fill on hover or while open. */
+.ch-side select.site-select {
+  padding-right: 12px;
+  background-image: none;
+}
+.ch-side .ch-dd > summary::after,
+.ch-side .st-rank-dd > summary::after {
+  display: none;
+}
+.ch-side :is(.site-select, .site-input, .ch-dd-summary) {
+  padding-left: 10px;
+  color: var(--ds-text-2);
+  font: 500 13.5px/var(--ds-h) var(--ds-font);
+}
+.ch-side .ch-subject-select {
+  color: var(--ds-text);
+  font-weight: 600;
+}
+.ch-side .site-input::placeholder {
+  color: var(--ds-text-3);
+  font-weight: 500;
+}
+.ch-side .ch-min-rounds {
+  flex-basis: 104px;
+  width: 104px;
+}
+.ch-side .ch-fbox :is(.site-select, .site-input, .ch-dd-summary):is(:hover, :focus),
+.ch-side .ch-fbox .ch-dd[open] > .ch-dd-summary {
+  background-color: var(--ds-fill);
+  color: var(--ds-text);
+}
+.ch-side .ch-dd-summary .mb-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ch-side .ch-dd:has(input[data-chip-check]:checked) .mb-summary > .mb-icon,
+.ch-side .ch-dd:has(.st-buy-awp.active) .mb-summary > .mb-icon {
+  color: var(--ds-accent);
+}
+/* Switches: a filled track, the chosen half one shade up. */
+.ch-side .rp-seg.st-switch {
+  display: flex;
+  gap: 0;
+  height: auto;
+  min-height: 0;
+  padding: 2px;
+  overflow: visible;
+  border: 0;
+  border-radius: var(--ds-r-pill);
+  background: var(--ds-fill);
+}
+.ch-side .rp-seg.st-switch .rp-seg-btn {
+  flex: 1;
+  justify-content: center;
+  height: var(--ds-h-sm);
+  min-height: var(--ds-h-sm);
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--ds-r-pill);
+  background: transparent;
+  color: var(--ds-text-2);
+  font: 500 13px var(--ds-font);
+  box-shadow: none;
+}
+.ch-side .rp-seg.st-switch .rp-seg-btn:hover {
+  background: transparent;
+  color: var(--ds-text);
+}
+.ch-side .rp-seg.st-switch .rp-seg-btn.active {
+  background: #333;
+  color: var(--ds-text);
+  box-shadow: none;
+}
+.ch-side .ch-range {
+  gap: 2px;
+}
+/* Axis toggle (Divide by played rounds): a row, filled when on. */
+.ch-side .ch-switch-btn {
+  justify-content: flex-start;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--ds-r-pill);
+  background: transparent;
+  color: var(--ds-text-2);
+  font: 500 13.5px var(--ds-font);
+}
+.ch-side .ch-switch-btn:hover {
+  background: var(--ds-fill);
+  color: var(--ds-text);
+}
+.ch-side .ch-switch-btn.active {
+  background: var(--ds-fill-2);
+  color: var(--ds-text);
+}
+/* Axis filter button: a circle with the filter icon. */
+.ch-side .ch-gear {
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ds-text-3);
+}
+.ch-side .ch-gear .mb-icon {
+  width: 18px;
+  height: 18px;
+}
+.ch-side .ch-gear:hover {
+  background: var(--ds-fill);
+  color: var(--ds-text);
+}
+.ch-side .ch-gear.active {
+  background: var(--ds-fill);
+  color: var(--ds-text);
+  box-shadow: none;
+}
+.ch-side .ch-gear.has-filter {
+  color: var(--ds-accent);
+}
+.ch-side .ch-clear {
+  align-self: flex-start;
+  margin-top: 4px;
+}
+/* Menus: the shared popover. */
+.ch-dd-menu {
+  padding: 6px;
+  border: 0;
+  border-radius: 14px;
+  background: var(--ds-pop);
+  box-shadow: var(--ds-shadow);
+}
+.ch-dd-opt {
+  gap: 10px;
+  min-height: 32px;
+  padding: 0 10px;
+  border-radius: 9px;
+  color: var(--ds-text-2);
+  font: 500 13.5px var(--ds-font);
+}
+.ch-dd-opt:hover {
+  background: var(--ds-fill-2);
+  color: var(--ds-text);
+}
+.ch-dd-opt input {
+  accent-color: var(--ds-accent);
+}
+.ch-dd-group + .ch-dd-group {
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+}
+.ch-dd-group-label {
+  padding: 4px 10px;
+  color: var(--ds-text-3);
+  font: 600 12px var(--ds-font);
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+/* ---- My Uploads ------------------------------------------------------- */
+table.rp-mine-table th,
+table.rp-mine-table td {
+  border-bottom: 0;
+  box-shadow: inset 0 -1px 0 rgba(255, 255, 255, 0.055);
+}
+table.rp-mine-table th {
+  color: var(--ds-text-3);
+  font: 600 12px var(--ds-font);
+  letter-spacing: 0;
+  text-transform: none;
+}
+table.rp-mine-table tbody tr:hover {
+  background: var(--ds-surface);
+}
+table.rp-mine-table tbody tr.is-selected {
+  background: var(--ds-fill);
+}
+.rp-mine-when,
+.rp-mine-vs {
+  color: var(--ds-text-3);
+}
+.rp-mine-team-input,
+.rp-mine-tag-input {
+  border: 0;
+  border-radius: var(--ds-r-pill);
+  background: transparent;
+}
+.rp-mine-team-input:is(:hover, :focus),
+.rp-mine-tag-input:is(:hover, :focus) {
+  background: var(--ds-fill);
+}
+/* Visibility: a filled track, the chosen one a shade up. */
+.rp-mine-vis-seg,
+.rp-upload-vis .rp-seg {
+  display: inline-flex;
+  gap: 0;
+  height: auto;
+  padding: 2px;
+  border: 0;
+  border-radius: var(--ds-r-pill);
+  background: var(--ds-fill);
+}
+.rp-mine-vis-seg .rp-seg-btn,
+.rp-upload-vis .rp-seg-btn {
+  height: var(--ds-h-sm);
+  min-height: var(--ds-h-sm);
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--ds-r-pill);
+  background: transparent;
+  color: var(--ds-text-2);
+  font: 500 12.5px var(--ds-font);
+  box-shadow: none;
+}
+.rp-mine-vis-seg .rp-seg-btn:hover,
+.rp-upload-vis .rp-seg-btn:hover {
+  background: transparent;
+  color: var(--ds-text);
+}
+.rp-mine-vis-seg .rp-seg-btn.active,
+.rp-upload-vis .rp-seg-btn.active {
+  background: #333;
+  color: var(--ds-text);
+}
+.rp-mine-actions .rp-btn-icon {
+  background: transparent;
+  color: var(--ds-text-3);
+}
+.rp-mine-actions .rp-btn-icon:hover {
+  background: var(--ds-fill);
+  color: var(--ds-accent);
+}
+.rp-mine-bulk {
+  padding: 6px 6px 6px 14px;
+  border: 0;
+  border-radius: var(--ds-r-pill);
+  background: var(--ds-surface);
+}
+.rp-mine-bulk .rp-chip {
+  border: 0;
+  background: var(--ds-fill);
+}
+.rp-mine-bulk .rp-chip:hover {
+  background: var(--ds-fill-2);
+}
+.rp-mine-pager {
+  border-top: 0;
+  background: var(--ds-bg);
+}
+.rp-mine-pager-meta,
+.rp-mine-pager-page {
+  color: var(--ds-text-3);
+}
+.rp-vis-picker {
+  border: 0;
+  border-radius: 16px;
+  background: var(--ds-surface);
+}
+.rp-vis-label {
+  color: var(--ds-text-3);
+  font: 600 12px var(--ds-font);
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+/* ---- Bookmarks: playlists and Visual Notes --------------------------- */
+.rp-playlist-table th,
+.rp-playlist-table td {
+  border-bottom: 0;
+  box-shadow: inset 0 -1px 0 rgba(255, 255, 255, 0.055);
+}
+.rp-playlist-table th {
+  color: var(--ds-text-3);
+  font: 600 12px var(--ds-font);
+  letter-spacing: 0;
+  text-transform: none;
+}
+.rp-playlist-table tbody tr:hover {
+  background: var(--ds-surface);
+}
+.rp-pl-owner,
+.rp-pl-when,
+.rp-pl-count {
+  color: var(--ds-text-3);
+}
+.rp-pl-scope-select {
+  border: 0;
+  border-radius: var(--ds-r-pill);
+  background: transparent;
+  background-image: none;
+  padding: 0 10px;
+}
+.rp-pl-scope-select:is(:hover, :focus) {
+  background: var(--ds-fill);
+}
+.rp-btn-replay {
+  height: var(--ds-h-sm);
+  padding: 0 14px 0 10px;
+  border-radius: var(--ds-r-pill);
+  font: 600 12.5px var(--ds-font);
+}
+.rp-pl-actions .rp-btn-icon {
+  background: transparent;
+  color: var(--ds-text-3);
+}
+.rp-pl-actions .rp-btn-icon:hover {
+  background: var(--ds-fill);
+  color: var(--ds-accent);
+}
+/* Visual Notes filters: bare fields, switch tracks, no chevrons. */
+.bm-filterbar {
+  gap: 6px;
+}
+.bm-filterbar .site-input,
+.bm-filterbar .site-select {
+  height: var(--ds-h);
+  border-radius: var(--ds-r-pill);
+  font: 500 13.5px var(--ds-font);
+}
+.bm-filterbar .bm-search {
+  background: var(--ds-fill);
+}
+.bm-filterbar .site-select {
+  min-width: 0;
+  padding: 0 12px;
+  background: transparent;
+  background-image: none;
+  color: var(--ds-text-2);
+}
+.bm-filterbar .site-select:is(:hover, :focus) {
+  background: var(--ds-fill);
+  color: var(--ds-text);
+}
+.bm-filterbar .site-select:has(option:checked:not([value=''])) {
+  color: var(--ds-text);
+}
+.bm-filterbar .bm-seg {
+  height: auto;
+  padding: 2px;
+  border: 0;
+  border-radius: var(--ds-r-pill);
+  background: var(--ds-fill);
+}
+.bm-filterbar .bm-seg .rp-seg-btn {
+  height: var(--ds-h-sm);
+  min-height: var(--ds-h-sm);
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--ds-r-pill);
+  background: transparent;
+  color: var(--ds-text-2);
+  font: 500 13px var(--ds-font);
+  box-shadow: none;
+}
+.bm-filterbar .bm-seg .rp-seg-btn:hover {
+  background: transparent;
+  color: var(--ds-text);
+}
+.bm-filterbar .bm-seg .rp-seg-btn.active {
+  background: #333;
+  color: var(--ds-text);
+}
+.bm-filterbar .bm-clear {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 12px 0 10px;
+  text-decoration: none;
+}
+.bm-filterbar .bm-clear[hidden] {
+  display: none;
+}
+.bm-storage {
+  padding: 16px 18px;
+  border-radius: 16px;
+  background: var(--ds-surface);
+}
+.bm-storage .rp-quota-label {
+  color: var(--ds-text-3);
+}
+
+/* ---- Round 2 feedback (2026-12-05) ------------------------------------ */
+/* Charts: a narrow builder, the plot gets the room. */
+.ch-layout {
+  grid-template-columns: 300px minmax(0, 1fr);
+  gap: 16px;
+}
+/* A switch inside a filled box uses the box as its track: no second, lighter
+   track inside it (that read as an outline). The chosen side is one fill up. */
+:is(.ch-side, .an-sidebar) .rp-fbox .rp-seg.st-switch,
+.an-sidebar .rp-fbox .rp-seg-side {
+  padding: 0;
+  background: transparent;
+}
+:is(.ch-side, .an-sidebar) .rp-fbox .rp-seg.st-switch .rp-seg-btn.active,
+.an-sidebar .rp-fbox .rp-seg-side .rp-seg-btn.active {
+  background: var(--ds-fill-2);
+}
+:is(.ch-side, .an-sidebar) .rp-fbox .rp-seg.st-switch .rp-seg-btn:not(.active):hover,
+.an-sidebar .rp-fbox .rp-seg-side .rp-seg-btn:not(.active):hover {
+  background: var(--ds-fill);
+}
+/* Utility toggles (smoke, molotov, flash, HE): pills, the on ones filled. */
+.rv-az-util-bar {
+  gap: 2px;
+  overflow: visible;
+  border: 0;
+  border-radius: var(--ds-r-pill);
+  background: transparent;
+}
+.rv-az-util-btn {
+  height: var(--ds-h);
+  border-right: 0;
+  border-radius: var(--ds-r-pill);
+}
+.rv-az-util-btn:hover {
+  background: var(--ds-fill);
+}
+.rv-az-util-btn.active {
+  background: var(--ds-fill-2);
+}
+/* Clear filters: a bare pill with its icon, sized to its text. */
+.an-sidebar .btn.an-clear,
+.ch-side .btn.ch-clear,
+.bm-filterbar .btn.bm-clear {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: auto;
+  height: var(--ds-h);
+  padding: 0 14px 0 10px;
+  border: 0;
+  background: transparent;
+  color: var(--ds-text-2);
+  box-shadow: none;
+}
+.an-sidebar .btn.an-clear:hover,
+.ch-side .btn.ch-clear:hover,
+.bm-filterbar .btn.bm-clear:hover {
+  background: var(--ds-fill);
+  color: var(--ds-text);
+}
+/* Pattern Finder map: neutral, no frame. */
+.an-radar-wrap {
+  border: 0;
+  border-radius: 12px;
+  background: #0a0a0a;
+}
+/* Search menus that still had the old blue-gray. */
+.rp-multi-menu,
+.ch-entity-typeahead .rp-typeahead-menu {
+  border: 0;
+  background: var(--ds-pop);
+  box-shadow: var(--ds-shadow);
+}
+/* Charts table: the head and the averages sit on the card's own gray. */
+table.ch-table th,
+table.ch-table td {
+  border-bottom: 0;
+  box-shadow: inset 0 -1px 0 rgba(255, 255, 255, 0.055);
+}
+table.ch-table th {
+  background: var(--ds-surface);
+  color: var(--ds-text-3);
+  font: 600 12px var(--ds-font);
+}
+table.ch-table tfoot tr.ch-avg-row td {
+  border-top: 0;
+  background: var(--ds-surface);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+table.ch-table tfoot tr.ch-avg-row:first-child td {
+  border-top-width: 0;
+}
+table.ch-table tfoot tr.ch-avg-row td.ch-name {
+  letter-spacing: 0;
+  text-transform: none;
+  font-size: 12px;
+}
+/* Teams / Players first step: the two fields read as fields, not blank space. */
+.as-step .as-controls {
+  flex-wrap: nowrap;
+  gap: 6px;
+}
+.as-step .as-team-box {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.as-step .as-controls :is(.site-input, .site-select) {
+  border: 0;
+  border-radius: var(--ds-r-pill);
+  background-color: var(--ds-fill);
+  background-image: none;
+  color: var(--ds-text);
+}
+.as-step .as-controls .site-select:disabled {
+  color: var(--ds-text-3);
+  cursor: default;
+}
+.as-step .as-controls > .mb-control--map {
+  flex: 0 0 200px;
+}
+
+/* My Uploads rows: the Demo Manager's map pill and team crests, icon switches. */
+.rp-mine-vis-seg .rp-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+.rp-mine-vis-seg .rp-seg-btn .ds-ic {
+  flex: none;
+  color: var(--ds-text-3);
+}
+.rp-mine-vis-seg .rp-seg-btn:hover .ds-ic,
+.rp-mine-vis-seg .rp-seg-btn.active .ds-ic {
+  color: var(--ds-text);
+}
+.rp-mine-vis-seg.is-icons .rp-seg-btn {
+  width: 36px;
+  padding: 0;
+}
+.rp-mine-teams .rp-crest {
+  width: 26px;
+  height: 26px;
+  font-size: 10px;
+}
+.rp-mine-teams {
+  gap: 8px;
+}
+.rp-mine-team-input {
+  width: 10em;
+}
+.rp-mine-map-pill,
+.rp-mine-map-pill:hover {
+  background: var(--ds-fill);
+  cursor: default;
+}
+.rp-mine-tag-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding-left: 8px;
+  border-radius: var(--ds-r-pill);
+  color: var(--ds-text-3);
+}
+.rp-mine-tag-field:hover,
+.rp-mine-tag-field:focus-within {
+  background: var(--ds-fill);
+}
+.rp-mine-tag-field .rp-mine-tag-input,
+.rp-mine-tag-field .rp-mine-tag-input:is(:hover, :focus) {
+  background: transparent;
+}
+.rp-mine-tag-input::placeholder {
+  color: var(--ds-text-3);
+}
+/* The uploads table has room for the map name at every width the Demo Manager hides it. */
+.rp-mine-map-pill {
+  padding: 0 14px 0 5px;
+}
+.rp-mine-map-pill .rp-map-name {
+  display: inline;
+}
+
+/* ---- Team pages ------------------------------------------------------- */
+.tm-card[hidden] {
+  display: none;
+}
+/* Overview: map winrate rows with the map logo, filled on hover / when picked. */
+.tm-maps-list {
+  gap: 2px;
+}
+.tm-map-row {
+  gap: 6px;
+  padding: 8px 10px;
+  border-bottom: 0;
+  border-radius: 12px;
+}
+.tm-map-row:hover {
+  background: var(--ds-fill);
+}
+.tm-map-row.is-active {
+  background: var(--ds-fill-2);
+}
+.tm-map-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font: 600 13.5px var(--ds-font);
+}
+.tm-map-logo {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  object-fit: contain;
+}
+.tm-map-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tm-map-record {
+  margin-left: auto;
+  color: var(--ds-text-3);
+  font: 500 12px var(--ds-font);
+  font-variant-numeric: tabular-nums;
+}
+.tm-map-bar-track {
+  height: 6px;
+  border-radius: var(--ds-r-pill);
+  background: var(--ds-fill);
+}
+.tm-map-row:hover .tm-map-bar-track,
+.tm-map-row.is-active .tm-map-bar-track {
+  background: #2c2c2c;
+}
+.tm-map-bar-track::before {
+  background: rgba(255, 255, 255, 0.16);
+}
+.tm-map-bar-label {
+  color: var(--ds-text-3);
+  font: 600 11px var(--ds-font);
+}
+
+/* The old shared control theme (replays.css "aim4 control theme") boxed every
+   small button and chip with a 1px border and a 6px corner. Same selectors,
+   the library's look: filled pills, no outlines. */
+:is(
+  .rp-filters,
+  .an-sidebar,
+  .as-controls,
+  .db-tools,
+  .db-library,
+  .ua-tools,
+  .ua-detail,
+  .sc-side,
+  .sc-list-filters,
+  .tm-shell,
+  .rp-mine
+)
+  .btn.btn-sm:not(.primary):not(.danger) {
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--ds-r-pill);
+  background: var(--ds-fill);
+  color: var(--ds-text-2);
+  font: 500 13px var(--ds-font);
+}
+:is(
+  .rp-filters,
+  .an-sidebar,
+  .as-controls,
+  .db-tools,
+  .db-library,
+  .ua-tools,
+  .ua-detail,
+  .sc-side,
+  .sc-list-filters,
+  .tm-shell,
+  .rp-mine
+)
+  .btn.btn-sm:not(.primary):not(.danger):hover {
+  background: var(--ds-fill-2);
+  color: var(--ds-text);
+}
+:is(.rp-filters, .an-sidebar, .sc-list-filters, .tm-shell) .rp-chip {
+  border: 0;
+  border-radius: var(--ds-r-pill);
+  background: var(--ds-fill);
+  color: var(--ds-text-2);
+  font-weight: 500;
+}
+:is(.rp-filters, .an-sidebar, .sc-list-filters, .tm-shell) .rp-chip:hover {
+  background: var(--ds-fill-2);
+  color: var(--ds-text);
+}
+:is(.rp-filters, .an-sidebar, .sc-list-filters, .tm-shell) .rp-chip.active {
+  background: #333;
+  color: var(--ds-text);
+  box-shadow: none;
+}
+.db-tool,
+.db-nade,
+.ua-throw-copy {
+  border: 0;
+  border-radius: var(--ds-r-pill);
+  background: transparent;
+  color: var(--ds-text-2);
+  font-weight: 500;
+}
+.db-tool:hover,
+.db-nade:hover,
+.ua-throw-copy:hover {
+  background: var(--ds-fill);
+  color: var(--ds-text);
+}
+.db-tool.active,
+.db-nade.active {
+  background: var(--ds-fill-2);
+  color: var(--ds-text);
+  box-shadow: none;
+}
+/* Team pages: readable field text, no chevrons. */
+.tm-shell {
+  --aim-ctrl-text: var(--ds-text-2);
+}
+.tm-shell :is(.site-select, .an-select, .tm-pos, select.site-input) {
+  padding-right: 12px;
+  background-image: none;
+}
+.tm-shell :is(.site-select, .site-input, .tm-pos):not(textarea):is(:hover, :focus) {
+  color: var(--ds-text);
+}
+/* Documents */
+.tm-doc-outline-tree {
+  border-left: 0;
+}
+.tm-doc-outline-item.is-on {
+  background: var(--ds-fill-2);
+}
+.tm-doc-del.rp-btn-icon {
+  background: transparent;
+  color: var(--ds-text-3);
+}
+.tm-doc-del.rp-btn-icon:hover {
+  background: var(--ds-fill);
+  color: var(--ds-accent);
+}
+/* Team tables: plain-case heads, a faint grid, no borders. */
+.tm-table th,
+.tm-table td {
+  border: 0;
+  box-shadow: inset 0 -1px 0 rgba(255, 255, 255, 0.055);
+}
+.tm-table th {
+  color: var(--ds-text-3);
+  font: 600 12px var(--ds-font);
+  letter-spacing: 0;
+  text-transform: none;
+}
+.tm-pos-table th,
+.tm-pos-table td {
+  border: 0;
+  box-shadow: inset -1px 0 0 rgba(255, 255, 255, 0.055), inset 0 -1px 0 rgba(255, 255, 255, 0.055);
+}
+.tm-pos-table thead th,
+.tm-pos-table.t thead th,
+.tm-pos-table.ct thead th {
+  background: transparent;
+  color: var(--ds-text-2);
+  font: 600 12.5px var(--ds-font);
+  letter-spacing: 0;
+  text-transform: none;
+}
+.tm-pos-map {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.tm-pos-map .tm-map-logo {
+  width: 18px;
+  height: 18px;
+}
+.tm-pos-table th:first-child,
+.tm-pos-table td.tm-cell-name {
+  background: var(--ds-surface);
+}
+.tm-pos-table .tm-pos:is(:hover, :focus) {
+  background-color: var(--ds-fill);
+}
+/* Members: rows without rules, "you" in plain white. */
+.tm-member,
+.tm-demo {
+  border-bottom: 0;
+}
+.tm-member.me .tm-member-name {
+  color: var(--ds-text);
+  font-weight: 600;
+}
+/* T / CT switch in card heads: a filled track. */
+.tm-card-head .rp-seg-side {
+  display: inline-flex;
+  gap: 0;
+  height: auto;
+  padding: 2px;
+  border: 0;
+  border-radius: var(--ds-r-pill);
+  background: var(--ds-fill);
+}
+.tm-card-head .rp-seg-side .rp-seg-btn {
+  height: var(--ds-h-sm);
+  min-height: var(--ds-h-sm);
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--ds-r-pill);
+  background: transparent;
+  box-shadow: none;
+}
+.tm-card-head .rp-seg-side .rp-seg-btn.active {
+  background: #333;
+}
+/* Stratbook Editor / My Strategies */
+.sb-map-title {
+  justify-content: flex-start;
+  gap: 10px;
+  padding: 2px 2px 4px;
+  border-radius: 0;
+  background: transparent;
+  font: 600 16px var(--ds-font);
+}
+.sb-map-title .tm-map-logo {
+  width: 24px;
+  height: 24px;
+}
+.sb-map-title .sb-copy {
+  margin-left: auto;
+}
+.sb-side-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 2px 2px 6px;
+  color: var(--ds-text-3);
+  font: 600 12px var(--ds-font);
+}
+/* Only the role names head the columns, centred over their notes. */
+.sb-table th {
+  color: var(--ds-text-3);
+  font: 600 12px var(--ds-font);
+  letter-spacing: 0;
+}
+.sb-empty td {
+  color: var(--ds-text-3);
+}
+/* New strategy: white text on the page, like "Create one" on an empty side. */
+.sb-add {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: auto;
+  height: var(--ds-h-sm);
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--ds-text);
+  font: 600 12.5px var(--ds-font);
+  letter-spacing: 0;
+}
+.sb-add-row.sb-t .sb-add:hover,
+.sb-add-row.sb-ct .sb-add:hover {
+  background: transparent;
+  color: var(--ds-accent);
+}
+.sb-settings-btn {
+  width: var(--ds-h);
+  height: var(--ds-h);
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ds-text-2);
+}
+.sb-settings-btn:hover,
+.sb-settings.is-open .sb-settings-btn {
+  background: var(--ds-fill);
+  color: var(--ds-text);
+}
+.sb-settings-panel {
+  border: 0;
+  border-radius: 14px;
+  background: var(--ds-pop);
+  box-shadow: var(--ds-shadow);
+}
+.sb-settings-title {
+  color: var(--ds-text-3);
+  font: 600 12px var(--ds-font);
+  letter-spacing: 0;
+  text-transform: none;
+}
+.sb-table-scroll,
+.tm-table-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: #2a2a2a transparent;
+}
+
+/* Drawing Board + Utility Archive: three filled panels, no outline around the
+   shell and no rules between blocks. The radar sits in the viewer's black. */
+.db-shell,
+.ua-shell {
+  gap: 8px;
+  border: 0;
+  border-radius: 0;
+  overflow: visible;
+  background: transparent;
+}
+.db-tools,
+.db-library,
+.ua-tools,
+.ua-detail {
+  border: 0;
+  border-radius: 16px;
+  background: var(--ds-surface);
+}
+.db-stage,
+.ua-stage {
+  border-radius: 16px;
+  overflow: hidden;
+  background: #0a0a0a;
+}
+.db-block {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+.db-tools .rp-seg,
+.ua-tools .rp-seg {
+  display: flex;
+  padding: 3px;
+  gap: 2px;
+  border: 0;
+  border-radius: var(--ds-r-pill);
+  background: var(--ds-fill);
+}
+.db-tools .rp-seg .rp-seg-btn,
+.ua-tools .rp-seg .rp-seg-btn {
+  flex: 1 1 0;
+  border: 0;
+  border-radius: var(--ds-r-pill);
+  background: transparent;
+  color: var(--ds-text-2);
+}
+.db-tools .rp-seg .rp-seg-btn.active,
+.ua-tools .rp-seg .rp-seg-btn.active {
+  background: #333;
+  color: var(--ds-text);
+  box-shadow: none;
+}
+.db-swatch {
+  width: 24px;
+  height: 24px;
+  border: 0;
+  box-shadow: none;
+}
+.db-swatch.active {
+  box-shadow: 0 0 0 2px var(--ds-surface), 0 0 0 4px var(--ds-text);
+}
+.db-nade {
+  border-radius: 50%;
+}
+.db-board-load {
+  border: 0;
+  border-radius: 10px;
+  color: var(--ds-text-2);
+  font: 500 13px var(--ds-font);
+}
+.db-board-item.active .db-board-load,
+.db-board-load:hover {
+  background: var(--ds-fill);
+  color: var(--ds-text);
+}
+.db-drag-ghost {
+  border: 0;
+  border-radius: 50%;
+}
+.ua-throw.is-on {
+  background: var(--ds-fill);
+  box-shadow: none;
+  border-radius: 10px;
+}
+.ua-field {
+  color: var(--ds-text-3);
+  font: 500 12px var(--ds-font);
+}
+/* Single-pick map menu (mapMenuHtml): the Demo Manager's logo rows. */
+.ds-map-menu {
+  display: block;
+  width: 100%;
+}
+.ds-map-menu > summary {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  list-style: none;
+}
+.ds-map-menu > summary::-webkit-details-marker {
+  display: none;
+}
+.ds-map-menu > summary::after {
+  display: none;
+}
+.ds-map-menu .mb-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.ds-map-menu .mb-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ds-map-menu .rp-check-map {
+  flex: 0 0 auto;
+  border-radius: 4px;
+}
+.ds-map-menu .st-round-menu {
+  max-height: min(380px, 60vh);
+}
+/* The board takes the window's height rather than whatever the view has left. */
+.tm-shell:has(.db-shell),
+.tm-shell:has(.ua-shell) {
+  height: auto;
+  overflow: visible;
+}
+.db-shell,
+.ua-shell {
+  flex: 0 0 auto;
+  height: calc(100vh - 110px);
+  min-height: 520px;
+}
+
+/* Matches (team replays): player and demo rows are filled rows, no outlines. */
+.tm-ac-player,
+.tm-ac-demo,
+.tm-ac-review-pick {
+  border: 0;
+  border-radius: 12px;
+  background: var(--ds-fill);
+  box-shadow: none;
+}
+.tm-ac-player:hover {
+  border: 0;
+  background: var(--ds-fill-2);
+}
+.tm-ac-player.active {
+  border: 0;
+  background: #333;
+  box-shadow: none;
+}
+.tm-ac-badge {
+  padding: 2px 8px;
+  border: 0;
+  border-radius: var(--ds-r-pill);
+  background: var(--ds-fill-2);
+  color: var(--ds-text-2);
+  font: 600 11px var(--ds-font);
+}
+.tm-ac-badge.done {
+  background: rgba(111, 207, 151, 0.14);
+  color: #6fcf97;
+}
+
+/* Communication: filled cards, a filter bar of bare fields (kind as the empty
+   option, no chevrons), a set field reads white on the lighter fill. */
+.tm-comms-card {
+  border: 0;
+  border-radius: 16px;
+  background: var(--ds-surface);
+}
+.tm-comms-card h3 {
+  font: 600 15px var(--ds-font);
+}
+.tm-comms-muted {
+  color: var(--ds-text-2);
+  font-family: var(--ds-font);
+}
+.tm-comms-table th {
+  color: var(--ds-text-3);
+  font: 600 12px var(--ds-font);
+  letter-spacing: 0;
+  text-transform: none;
+  border-bottom: 0;
+  box-shadow: inset 0 -1px 0 rgba(255, 255, 255, 0.05);
+}
+.tm-comms-table td {
+  border-bottom: 0;
+  box-shadow: inset 0 -1px 0 rgba(255, 255, 255, 0.035);
+}
+.tm-comms-filters {
+  gap: 6px;
+  align-items: center;
+}
+.tm-comms-filters select.site-select,
+.tm-comms-filters .ds-map-menu > summary {
+  width: auto;
+  height: var(--ds-h);
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--ds-r-pill);
+  background: var(--ds-fill);
+  background-image: none;
+  color: var(--ds-text-2);
+  font: 500 13px var(--ds-font);
+}
+.tm-comms-filters select.site-select:hover,
+.tm-comms-filters .ds-map-menu > summary:hover {
+  background: var(--ds-fill-2);
+  color: var(--ds-text);
+}
+.tm-comms-filters select.site-select:has(option:checked:not([value=''])),
+.tm-comms-filters .ds-map-menu:has(input:not([value=''])) > summary {
+  background: var(--ds-fill-2);
+  color: var(--ds-text);
+}
+.tm-comms-filters .ds-map-menu {
+  width: auto;
+}
+.tm-comms-filters .ds-map-menu:has(input:not([value=''])) .mb-summary > .mb-icon {
+  color: var(--ds-accent);
+}
+.tm-comms-filters[hidden] {
+  display: none;
+}
+
+/* ---- Training pages ------------------------------------------------------ */
+/* Play: category tiles and mode rows are filled, no outlines; the row's play
+   choices are pills in the row instead of ruled-off cells. */
+.training-cats {
+  grid-template-columns: repeat(auto-fit, minmax(104px, 1fr));
+  gap: 8px;
+}
+.cat-tile {
+  border: 0;
+  border-radius: 16px;
+  background: var(--ds-surface);
+  color: var(--ds-text-2);
+  font-family: var(--ds-font);
+}
+.cat-tile:hover {
+  background: var(--ds-fill);
+  color: var(--ds-text);
+}
+.cat-tile.active {
+  border: 0;
+  background: #333;
+  color: var(--ds-text);
+  box-shadow: none;
+}
+.cat-tile-title {
+  font: 600 13px var(--ds-font);
+}
+.training-search .site-input,
+#training-search.site-input {
+  border-radius: var(--ds-r-pill);
+  padding: 0 16px;
+  color: var(--ds-text);
+}
+.training-search .site-input::placeholder,
+#training-search.site-input::placeholder {
+  color: var(--ds-text-3);
+}
+.training-list {
+  gap: 4px;
+}
+.training-row {
+  min-height: 48px;
+  border: 0;
+  border-radius: 14px;
+  background: var(--ds-surface);
+}
+.training-row:hover {
+  background: #151515;
+}
+.training-row-title {
+  font: 600 14px var(--ds-font);
+}
+.training-row-actions {
+  align-items: center;
+  gap: 4px;
+  padding-right: 8px;
+}
+.training-cell {
+  height: 34px;
+  min-width: 0;
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--ds-r-pill);
+  color: var(--ds-text-2);
+  font: 500 13px var(--ds-font);
+}
+.training-cell:hover {
+  background: var(--ds-fill);
+}
+.training-cell.comp {
+  color: #ff6b6b;
+}
+.training-cell.comp:hover {
+  background: rgba(245, 37, 37, 0.14);
+}
+.training-cell.adaptive {
+  min-width: 128px;
+}
+.training-cell-icon {
+  width: 34px;
+  min-width: 34px;
+  padding: 0;
+  border-radius: 50%;
+  color: var(--ds-text-3);
+}
+.training-cell-icon:hover {
+  color: var(--ds-text);
+}
+
+/* Map Practice: seven tall columns across the page, one per map, with its
+   loading shot behind. The open column (.is-active, set by mapPracticeView.js
+   from real pointer movement so a shaking mouse does not flip it) widens, the
+   shot comes up out of the shade and Play shows under the name; the others
+   fade back. Logo and name sit in the middle. */
+.mp-list {
+  display: flex;
+  flex-direction: row;
+  gap: 8px;
+  height: clamp(420px, calc(100vh - 130px), 900px);
+}
+.mp-col {
+  position: relative;
+  isolation: isolate;
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  /* clip-path, not just overflow + radius: the scaled shot is its own layer
+     and left a light 1px fringe on the rounded corners. */
+  clip-path: inset(0 round var(--ds-r-lg));
+  border-radius: var(--ds-r-lg);
+  background: #050505;
+  color: var(--ds-text);
+  text-decoration: none;
+  outline: none;
+  transition: flex-grow 0.55s var(--ds-ease);
+}
+.mp-col-bg {
+  position: absolute;
+  inset: 0;
+  z-index: -2;
+  background: center / cover no-repeat var(--mp-shot);
+  filter: grayscale(0.4) brightness(0.75);
+  transform: scale(1.06);
+  transition: filter 0.55s var(--ds-ease), transform 0.8s var(--ds-ease);
+}
+/* The shade: darker through the middle so the name reads, plus a flat dim
+   that lifts on the open column and deepens on the rest. */
+.mp-col::before,
+.mp-col::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+}
+.mp-col::before {
+  background: radial-gradient(ellipse 120% 40% at 50% 50%, rgba(5, 5, 5, 0.55), rgba(5, 5, 5, 0) 70%),
+    linear-gradient(to top, rgba(5, 5, 5, 0.6), rgba(5, 5, 5, 0) 40%);
+}
+.mp-col::after {
+  background: #050505;
+  opacity: 0.4;
+  transition: opacity 0.55s var(--ds-ease);
+}
+.mp-col-body {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 0 12px;
+  text-align: center;
+  transform: translateY(-50%);
+}
+.mp-col-logo {
+  width: 48px;
+  height: 48px;
+  object-fit: contain;
+  filter: drop-shadow(0 2px 8px rgba(0, 0, 0, 0.6));
+  transition: width 0.55s var(--ds-ease), height 0.55s var(--ds-ease);
+}
+.mp-col-name {
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font: 600 15px/1.2 var(--ds-font);
+  color: var(--ds-text-2);
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.7);
+  transition: font-size 0.55s var(--ds-ease), color 0.3s ease;
+}
+/* Play is text with the circled play icon, hanging under the name so the
+   logo and name stay centred when it appears. */
+.mp-col-play {
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 14px;
+  font: 600 15px/1 var(--ds-font);
+  color: #ffffff;
+  white-space: nowrap;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.7);
+  opacity: 0;
+  transform: translate(-50%, 8px);
+  transition: opacity 0.35s ease, transform 0.55s var(--ds-ease);
+}
+.mp-col-play .ds-ic {
+  color: currentColor;
+  filter: drop-shadow(0 1px 4px rgba(0, 0, 0, 0.6));
+}
+.mp-col.is-active {
+  flex-grow: 2.6;
+}
+.mp-col.is-active .mp-col-bg {
+  filter: none;
+  transform: scale(1);
+}
+.mp-col.is-active::after {
+  opacity: 0;
+}
+.mp-list.has-active .mp-col:not(.is-active)::after {
+  opacity: 0.62;
+}
+.mp-col.is-active .mp-col-logo {
+  width: 76px;
+  height: 76px;
+}
+.mp-col.is-active .mp-col-name {
+  font-size: 22px;
+  color: #ffffff;
+}
+.mp-col.is-active .mp-col-play {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+@media (max-width: 800px) {
+  .mp-list {
+    flex-direction: column;
+    height: auto;
+  }
+  .mp-col {
+    flex: 0 0 96px;
+  }
+  .mp-col.is-active {
+    flex-grow: 0;
+  }
+  .mp-col-body {
+    flex-direction: row;
+    padding: 0 16px;
+    text-align: left;
+  }
+  .mp-col-name {
+    flex: 1 1 auto;
+  }
+  .mp-col-play,
+  .mp-col.is-active .mp-col-play {
+    position: static;
+    margin-top: 0;
+    opacity: 1;
+    transform: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mp-col,
+  .mp-col-bg,
+  .mp-col::after,
+  .mp-col-logo,
+  .mp-col-name,
+  .mp-col-play {
+    transition: none;
+  }
+}
+
+/* Leaderboards: the type pair is a switch track, the menus are bare pills with
+   no chevron, the table is plain case on the faint row grid. */
+.lb-seg {
+  gap: 0;
+  padding: 2px;
+  border: 0;
+  border-radius: var(--ds-r-pill);
+  background: var(--ds-fill);
+}
+.lb-seg .seg-tab {
+  height: calc(var(--aim-ctrl-h) - 4px);
+  padding: 0 14px;
+  border: 0;
+  border-right: 0;
+  border-radius: var(--ds-r-pill);
+  background: transparent;
+  color: var(--ds-text-2);
+  box-shadow: none;
+  font: 500 13px var(--ds-font);
+}
+.lb-seg .seg-tab:hover {
+  color: var(--ds-text);
+}
+.lb-seg .seg-tab.active {
+  background: #333;
+  color: var(--ds-text);
+  box-shadow: none;
+}
+.lb-seg .seg-tab.active::after {
+  display: none;
+}
+.lb-head .site-select {
+  padding: 0 16px;
+  border-radius: var(--ds-r-pill);
+  background-image: none;
+  color: var(--ds-text-2);
+  font: 500 13px var(--ds-font);
+}
+.lb-head .site-select:hover,
+.lb-head .site-select:focus {
+  background-color: var(--ds-fill-2);
+  color: var(--ds-text);
+}
+.lb-table thead th,
+.profile-stats-table thead th {
+  color: var(--ds-text-3);
+  font: 600 12px var(--ds-font);
+  letter-spacing: 0;
+  text-transform: none;
+  border-bottom: 0;
+  box-shadow: inset 0 -1px 0 rgba(255, 255, 255, 0.06);
+}
+.lb-table tbody td,
+.profile-stats-table td {
+  border-bottom: 0;
+  box-shadow: inset 0 -1px 0 rgba(255, 255, 255, 0.035);
+}
+.profile-stats-table th {
+  border-bottom: 0;
+}
+.lb-table tbody tr:hover td {
+  background: var(--ds-surface);
+}
+.lb-table tr.hl td {
+  background: rgba(245, 37, 37, 0.1);
+}
+.lb-player-link:hover {
+  text-decoration: none;
+}
+.lb-rank-badge {
+  height: 22px;
+  padding: 0 9px;
+  border-radius: var(--ds-r-pill);
+  background: var(--ds-fill);
+  box-shadow: none;
+  letter-spacing: 0;
+}
+
+/* Replay Viewer: filled run rows like the other lists. */
+.rvw-replay-row {
+  border-radius: 14px;
+  background: var(--ds-surface);
+}
+.rvw-kicker {
+  letter-spacing: 0;
+  text-transform: none;
+}
+.rvw-meta:empty {
+  display: none;
+}
+
+/* Routines: filled cards and rows, chips as pills (#333 when on), the add
+   button a circle, the mode menu a bare pill with no chevron. */
+.rt-card {
+  border: 0;
+  border-radius: 16px;
+  background: var(--ds-surface);
+}
+.rt-card h2 {
+  font: 600 15px var(--ds-font);
+}
+.rt-mech {
+  border: 0;
+  border-radius: var(--ds-r-pill);
+  background: var(--ds-fill);
+  color: var(--ds-text-2);
+  font: 500 12.5px var(--ds-font);
+}
+.rt-mech:hover {
+  background: var(--ds-fill-2);
+  color: var(--ds-text);
+}
+.rt-mech.on {
+  background: #333;
+  color: var(--ds-text);
+  box-shadow: none;
+}
+.rt-field,
+.rt-name {
+  border-radius: var(--ds-r-pill);
+}
+.rt-name {
+  padding: 0 14px;
+}
+.rt-mode-select {
+  padding: 0 16px;
+  border-radius: var(--ds-r-pill);
+  background-image: none;
+  color: var(--ds-text-2);
+}
+.rt-icon-btn {
+  border: 0;
+  border-radius: 50%;
+  background: var(--ds-fill);
+  color: var(--ds-text-2);
+}
+.rt-icon-btn:hover {
+  background: var(--ds-fill-2);
+  color: var(--ds-text);
+}
+.rt-coach {
+  border: 0;
+  border-radius: 12px;
+  background: var(--ds-fill);
+}
+.rt-coach + .rt-coach {
+  margin-top: 4px;
+}
+.rt-row {
+  border: 0;
+  border-radius: 12px;
+  background: var(--ds-fill);
+}
+.rt-cell {
+  border-left: 0;
+  color: var(--ds-text-2);
+}
+.rt-cell-icon {
+  width: 34px;
+  height: 34px;
+  align-self: center;
+  border-radius: 50%;
+}
+button.rt-cell:hover:not(:disabled),
+a.rt-cell:hover {
+  background: var(--ds-fill-2);
+  color: var(--ds-text);
+}
+.ac {
+  border: 0;
+  border-radius: 14px;
+  background: var(--ds-fill);
+}
+
+/* ---- No panels (user, 2026-12-05) ----------------------------------------
+   Team pages, Communication and Routines: no filled cards behind sections.
+   A section is its title on the page; controls and rows keep their own fill. */
+.tm-card,
+.tm-card.tm-overview-stats,
+.tm-doc-list,
+.tm-doc-outline,
+.doc-toolbar,
+.doc-page,
+.db-tools,
+.db-library,
+.ua-tools,
+.ua-detail,
+.db-stage,
+.ua-stage,
+.tm-comms-card,
+.rt-card {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.tm-card,
+.tm-comms-card,
+.rt-card {
+  padding: 0;
+}
+.tm-shell > .tm-card + .tm-card {
+  margin-top: 32px;
+}
+.tm-doc-list,
+.tm-doc-outline {
+  padding: 0;
+}
+.doc-toolbar {
+  padding: 0;
+}
+.doc-page {
+  padding: 8px 0 32px;
+}
+.db-tools,
+.ua-tools {
+  padding: 0 16px 0 0;
+}
+.db-library,
+.ua-detail {
+  padding: 0 0 0 16px;
+}
+.tm-comms,
+.rt-page {
+  gap: 32px;
+}
+.tm-comms-top {
+  gap: 32px;
+}
+
+/* Stratbook map tabs: the Demo Manager's logo pills, one map shown at a time. */
+.sb-map-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 0 0 20px;
+}
+.sb-map-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: var(--ds-h);
+  padding: 0 14px 0 8px;
+  border: 0;
+  border-radius: var(--ds-r-pill);
+  background: transparent;
+  color: var(--ds-text-2);
+  font: 500 13.5px var(--ds-font);
+  cursor: pointer;
+}
+.sb-map-tab:hover {
+  background: var(--ds-fill);
+  color: var(--ds-text);
+}
+.sb-map-tab.active {
+  background: #333;
+  color: var(--ds-text);
+}
+.sb-map-tab .tm-map-logo {
+  width: 20px;
+  height: 20px;
+}
+.sb-map-tab-count {
+  color: var(--ds-text-3);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.sb-map-tab.active .sb-map-tab-count {
+  color: var(--ds-text-2);
+}
+/* The document itself stays on its page. */
+.doc-page {
+  padding: 28px 34px;
+  border-radius: 16px;
+  background: var(--ds-surface);
+}
+/* In the top bar now, right of the title. */
+.page-head-actions .sb-map-tabs {
+  margin: 0;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.sb-side-head {
+  gap: 8px;
+  margin: 0 2px;
+  color: var(--ds-text);
+  font: 600 16px var(--ds-font);
+}
+/* The side's title is the first header cell, level with the role names. */
+.sb-table .sb-head > th {
+  vertical-align: middle;
+}
+.sb-side-head img {
+  width: 20px;
+  height: 20px;
+}
+.sb-section + .sb-section {
+  margin-top: 28px;
+}
+.sb-create-link {
+  margin: 0 0 0 4px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ds-text);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.sb-create-link:hover {
+  color: var(--ds-accent);
+}
+/* Stratbook rows: every field a filled pill (16px is half a single line, so
+   the ends stay round, and a note that grows keeps round corners). No grid,
+   no rings; a note being dragged onto lights up instead. */
+.sb-input,
+.sb-role-wrap,
+.sb-text,
+.sb-role-text {
+  border-radius: 16px;
+  background: var(--ds-fill);
+  color: var(--ds-text);
+  box-shadow: none;
+}
+.sb-input:hover,
+.sb-role-wrap:hover {
+  background: var(--ds-fill-2);
+}
+.sb-input:focus,
+.sb-role-wrap:focus-within {
+  outline: none;
+  background: var(--ds-fill-2);
+}
+.sb-input::placeholder {
+  color: var(--ds-text-3);
+}
+.sb-role-wrap .sb-role-note,
+.sb-role-wrap .sb-role-note:hover,
+.sb-role-wrap .sb-role-note:focus {
+  background: transparent;
+}
+.sb-role-wrap.is-drop-target {
+  background: var(--ds-fill-3);
+}
+/* Each strategy sits on its own faint band, round at both ends, with a gap
+   between bands. The name and the buttons are inset from the band's ends, and
+   New strategy / the empty line line up with the names. */
+.sb-table {
+  border-spacing: 0 6px;
+}
+.sb-table .sb-row > td {
+  background: rgba(255, 255, 255, 0.03);
+}
+.sb-table .sb-row > td:first-child {
+  padding-left: 14px;
+  border-radius: 21px 0 0 21px;
+}
+.sb-table .sb-row > td:last-child {
+  padding-right: 8px;
+  border-radius: 0 21px 21px 0;
+}
+.sb-table .sb-add-row > td,
+.sb-table .sb-empty > td {
+  padding-left: 14px;
+}
+/* An editor drags a row by its band (the fields keep their own cursors); the
+   row being carried is a shade lighter. */
+.sb-table.is-editable .sb-row > td {
+  cursor: grab;
+}
+.sb-table.is-editable .sb-row .sb-cell-actions {
+  cursor: auto;
+}
+.sb-table.is-editable .sb-cell-name .sb-input,
+.sb-table.is-editable .sb-cell-desc .sb-input {
+  cursor: text;
+}
+.sb-table .sb-row.is-row-dragging > td {
+  background: rgba(255, 255, 255, 0.08);
+}
+html.sb-row-dragging,
+html.sb-row-dragging * {
+  cursor: grabbing !important;
+  user-select: none;
+}
+/* Name and description are text on the page, no fill: the name white and
+   bold, the description grey and a little smaller, as the notes are. */
+.sb-cell-name .sb-input,
+.sb-cell-name .sb-input:hover,
+.sb-cell-name .sb-input:focus,
+.sb-cell-desc .sb-input,
+.sb-cell-desc .sb-input:hover,
+.sb-cell-desc .sb-input:focus,
+.sb-cell-name .sb-text,
+.sb-cell-desc .sb-text {
+  padding-right: 2px;
+  padding-left: 2px;
+  background: transparent;
+}
+.sb-cell-name .sb-input,
+.sb-cell-name .sb-text {
+  font-size: 13px;
+  font-weight: 600;
+}
+.sb-cell-desc .sb-input,
+.sb-cell-desc .sb-text {
+  color: var(--ds-text-2);
+  font-size: 11.5px;
+}
+/* The strategy's number, grey like the description, left of the name and on
+   its baseline (centring the smaller text leaves it sitting high). */
+.sb-name-line {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
+}
+.sb-name-line > .sb-input,
+.sb-name-line > .sb-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.sb-num {
+  flex: none;
+  color: var(--ds-text-2);
+  font: 500 11.5px var(--ds-font);
+  font-variant-numeric: tabular-nums;
+}
+.sb-role-wrap .sb-role-note,
+.sb-role-text {
+  font-size: 11.5px;
+}
+.sb-note-empty {
+  color: var(--ds-text-3);
+}
+
+/* The row's settings and delete: round icon buttons. */
+.sb-icon-btn {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ds-text-3);
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+.sb-icon-btn:hover,
+.sb-icon-btn.is-open {
+  background: var(--ds-fill);
+  color: var(--ds-text);
+}
+
+/* A row's settings popover and the view filter's panel. */
+.sb-row-menu {
+  position: fixed;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: 300px;
+  max-height: min(70vh, 520px);
+  overflow-y: auto;
+  padding: 14px;
+  border-radius: 18px;
+  text-align: left;
+  white-space: normal;
+}
+.sb-pop-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.sb-pop-title {
+  color: var(--ds-text-3);
+  font: 600 12px var(--ds-font);
+}
+/* A label and its dropdown on one line; the dropdown is a filled pill with
+   the pick and the library's menu rows under it (sbDropdownHtml). */
+.sb-pop-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.sb-dd {
+  min-width: 0;
+  max-width: 180px;
+}
+/* details/summary in the selector: the team pages' field rules (an :is() list
+   with :not(textarea)) would otherwise win inside the page header. */
+details.sb-dd > summary.st-round-select,
+.sb-dd-static {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
+  max-width: 180px;
+  height: 32px;
+  min-height: 32px;
+  padding: 0 12px 0 14px;
+  border: 0;
+  border-radius: var(--ds-r-pill);
+  background: var(--ds-fill);
+  color: var(--ds-text);
+  font: 500 12.5px/32px var(--ds-font);
+  box-shadow: none;
+}
+details.sb-dd > summary.st-round-select:is(:hover, :focus),
+details.sb-dd[open] > summary.st-round-select {
+  background: var(--ds-fill-2);
+  color: var(--ds-text);
+}
+.sb-dd .mb-label,
+.sb-dd-static {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sb-dd-static {
+  cursor: default;
+}
+/* Tall enough for every category without a scrollbar. */
+.sb-dd-menu {
+  max-height: min(420px, 70vh);
+}
+.sb-link-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.sb-link-open {
+  display: inline-flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  height: 30px;
+  padding: 0 14px 0 12px;
+  border: 0;
+  border-radius: 15px;
+  background: var(--ds-fill);
+  color: var(--ds-text-2);
+  font: 500 12.5px var(--ds-font);
+  cursor: pointer;
+}
+.sb-link-open span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sb-link-open:hover {
+  background: var(--ds-fill-2);
+  color: var(--ds-text);
+}
+.sb-link-del {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ds-text-3);
+  cursor: pointer;
+}
+.sb-link-del:hover {
+  background: var(--ds-fill);
+  color: var(--ds-text);
+}
+.sb-pop-btn {
+  display: inline-flex;
+  align-self: flex-start;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 15px;
+  background: var(--ds-fill);
+  color: var(--ds-text-2);
+  font: 600 12.5px var(--ds-font);
+  cursor: pointer;
+}
+.sb-pop-btn:has(.ds-ic) {
+  padding-left: 10px;
+}
+.sb-pop-btn:hover {
+  background: var(--ds-fill-2);
+  color: var(--ds-text);
+}
+.sb-pop-btn:disabled {
+  opacity: 0.4;
+  pointer-events: none;
+}
+.sb-pop-empty {
+  color: var(--ds-text-3);
+  font: 500 12.5px var(--ds-font);
+}
+
+/* "Viewing all strategies": which rows show, by economy, category or both.
+   The filter icon is red while a filter is set. */
+.sb-filter {
+  position: relative;
+}
+/* The same height and type as Copy map and Copy all beside it. */
+.sb-filter-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: var(--ds-h);
+  padding: 0 12px 0 14px;
+  border: 0;
+  border-radius: var(--ds-r-pill);
+  background: var(--ds-fill);
+  color: var(--ds-text-2);
+  font: 500 13px var(--ds-font);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.sb-filter-btn:hover,
+.sb-filter.is-open .sb-filter-btn {
+  background: var(--ds-fill-2);
+  color: var(--ds-text);
+}
+.sb-filter-btn.is-set .ds-ic:first-child {
+  color: var(--ds-accent);
+}
+.sb-filter-panel {
+  display: none;
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 40;
+  flex-direction: column;
+  gap: 14px;
+  width: 320px;
+  padding: 14px;
+  border-radius: 18px;
+}
+.sb-filter.is-open .sb-filter-panel {
+  display: flex;
+}
+
+/* ---- Side panels in the Demo Manager's filter style (user, 2026-12-05) ----
+   An icon + white title with its one action, then one filled box per kind of
+   thing, 32px icon rows, no explanatory text. Documents, Drawing Board,
+   Utility Archive. */
+.tm-side-head {
+  margin-top: 2px;
+}
+.rp-fbox + .rp-filters-head,
+.rp-fbox + .tm-doc-outline,
+.tm-doc-list + .tm-doc-outline {
+  margin-top: 14px;
+}
+.rp-filters-clear[disabled] {
+  opacity: 0.4;
+  pointer-events: none;
+}
+span.rp-filters-clear {
+  cursor: help;
+}
+.tm-side-empty {
+  margin: 0;
+  padding: 7px 10px;
+  color: var(--ds-text-3);
+  font: 500 13px var(--ds-font);
+  list-style: none;
+}
+
+/* Documents: one-line rows, the author and date in the row's tooltip. */
+.tm-docs-side {
+  gap: 4px;
+}
+.tm-doc-list.rp-fbox {
+  gap: 2px;
+}
+.tm-doc-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-height: 32px;
+  padding: 0 34px 0 10px;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  cursor: pointer;
+}
+.tm-doc-item:hover {
+  background: var(--ds-fill);
+}
+.tm-doc-item.active {
+  background: var(--ds-fill-2);
+}
+.tm-doc-name {
+  overflow: hidden;
+  color: var(--ds-text-2);
+  font: 500 13.5px var(--ds-font);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tm-doc-item:hover .tm-doc-name,
+.tm-doc-item.active .tm-doc-name {
+  color: var(--ds-text);
+}
+.tm-doc-del {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ds-text-3);
+  opacity: 0;
+  transform: translateY(-50%);
+}
+.tm-doc-item:hover .tm-doc-del,
+.tm-doc-del:focus-visible {
+  opacity: 1;
+}
+.tm-doc-del:hover {
+  background: var(--ds-fill-2);
+  color: var(--ds-accent);
+}
+.tm-doc-outline {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.tm-doc-outline-tree.rp-fbox {
+  gap: 0;
+  margin: 0;
+  padding: 4px;
+}
+.tm-doc-outline-item {
+  min-height: 30px;
+  border-radius: 10px;
+}
+
+/* Drawing Board + Utility Archive side panels. */
+.db-tools,
+.ua-tools,
+.db-library,
+.ua-detail {
+  gap: 4px;
+}
+:is(.db-tools, .ua-tools, .db-library, .ua-detail) .rp-fbox .rp-seg.st-switch {
+  padding: 0;
+  background: transparent;
+}
+:is(.db-tools, .ua-tools) .rp-fbox .rp-seg.st-switch .rp-seg-btn {
+  height: var(--ds-h);
+}
+:is(.db-tools, .ua-tools) .rp-fbox .rp-seg.st-switch .rp-seg-btn.active {
+  background: var(--ds-fill-2);
+}
+:is(.db-tools, .ua-tools) .db-swatches,
+:is(.db-tools, .ua-tools) .db-nade-row {
+  gap: 4px;
+  padding: 4px 6px;
+}
+.db-actions-row {
+  margin-top: 10px;
+  gap: 4px;
+}
+.db-board-list.rp-fbox {
+  gap: 2px;
+}
+.db-board-item {
+  position: relative;
+  display: block;
+}
+.db-board-load {
+  min-height: 32px;
+  padding: 0 34px 0 10px;
+}
+.db-board-del {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ds-text-3);
+  opacity: 0;
+  transform: translateY(-50%);
+}
+.db-board-item:hover .db-board-del {
+  opacity: 1;
+}
+.db-board-del:hover {
+  background: var(--ds-fill-2);
+  color: var(--ds-accent);
+}
+.ua-throws {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.ua-throw-list {
+  gap: 4px;
+}
+.ua-throw,
+.ua-throw.is-on {
+  padding: 6px;
+  border-radius: 16px;
+  background: var(--ds-surface);
+  box-shadow: none;
+}
+.ua-throw.is-on {
+  background: var(--ds-fill);
+}
+.ua-detail .rp-btn-icon,
+.ua-throw .rp-btn-icon {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ds-text-3);
+}
+.ua-throw .rp-btn-icon:hover {
+  background: var(--ds-fill-2);
+  color: var(--ds-accent);
+}
+
+/* Matches: icon + white titles, stats with icons instead of a legend. */
+.tm-card-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ds-text);
+  font: 650 16px var(--ds-font);
+}
+.tm-card-title > .ds-ic {
+  color: var(--ds-text-2);
+}
+.tm-ac-player-stats > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.sc-side .sc-status:empty {
+  display: none;
+}
+.tm-doc-list.rp-fbox {
+  padding: 4px;
+  border-radius: 16px;
+  background: var(--ds-surface);
+}
+.tm-doc-item {
+  justify-content: flex-start;
+  flex-direction: row;
+}
+/* Seven swatches on one row. */
+:is(.db-tools, .ua-tools) .db-swatches {
+  flex-wrap: nowrap;
+  justify-content: space-between;
+  gap: 2px;
+}
+.db-swatch {
+  width: 20px;
+  height: 20px;
+  flex: 0 0 20px;
+}
+.db-swatch.active {
+  box-shadow: 0 0 0 2px var(--ds-surface), 0 0 0 3.5px var(--ds-text);
+}
+:is(.db-tools, .ua-tools) .db-nade-row {
+  flex-wrap: nowrap;
+  justify-content: space-between;
+  gap: 2px;
+}
+:is(.db-tools, .ua-tools) .db-nade {
+  width: 32px;
+  height: 32px;
+  flex: 0 0 32px;
+}
+
+/* Drawing Board: Undo and Save share the row evenly, icon + label. */
+.db-actions-row .btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex: 1 1 0;
+  min-width: 0;
+}
+:is(.db-tools, .ua-tools) .rp-seg.st-switch .rp-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+/* Swatches: the chosen colour sits in a lighter gray ring, nothing else. */
+.db-swatch,
+.db-swatch.active {
+  border: 0;
+  box-shadow: none;
+}
+.db-swatch.active {
+  box-shadow: 0 0 0 4px #3f3f3f;
+}
+:is(.db-tools, .ua-tools) .db-swatches {
+  padding: 6px 8px;
+}
+.db-player-dot {
+  box-shadow: none;
+}
+.db-actions-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+}
+.db-actions-row .btn {
+  width: 100%;
+  border: 0;
+}
+.db-actions-row .btn .ds-ic {
+  color: currentColor;
+}
+
+/* Drawing Board: Undo and Save are one size (a circle-button rule gave the
+   plain one 36px and no padding). */
+#db-tools .db-actions-row .btn,
+#db-tools .db-actions-row .btn.primary {
+  height: 32px;
+  min-height: 32px;
+  padding: 0 12px;
+  line-height: 1;
+  border-radius: 999px;
+  border: 0;
+}
+
+/* Drawing Board: Saved sits under Board in one left column, so the map gets
+   the rest of the width. */
+.db-shell {
+  grid-template-columns: 220px minmax(0, 1fr);
+}
+.db-side {
+  display: flex;
+  flex-direction: column;
+  gap: 32px;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 16px;
+  scrollbar-width: thin;
+  scrollbar-color: #2a2a2a transparent;
+}
+.db-side .db-tools,
+.db-side .db-library {
+  padding: 0;
+  overflow: visible;
+  flex: 0 0 auto;
+}
+@media (max-width: 800px) {
+  .db-shell {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Drawing Board how-to, over the top of the map; fades after 8s or a click. */
+.db-stage {
+  position: relative;
+}
+.db-hint {
+  position: absolute;
+  top: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100% - 48px);
+  margin: 0;
+  color: #f0f0f0;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.6;
+  text-align: center;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+  pointer-events: none;
+  opacity: 1;
+  transition: opacity 0.6s ease;
+}
+.db-hint.gone {
+  opacity: 0;
+}
+
+/* Replay viewer + analyzer: every control draws a library icon now. The side
+   swap mark is the pack's horizontal sync_alt, so the old quarter turn goes. */
+.rv-round-swap svg {
+  transform: none;
+}
+.rv-az-pick-x,
+.rv-note-mark-btn {
+  display: inline-grid;
+  place-items: center;
+}
+.rv-az-replay .ds-ic {
+  flex: 0 0 auto;
+}
+
+/* Pagers: icon circles round a bare page number (pagerNavHtml), no line above,
+   no boxed buttons. */
+.st-pager,
+.rp-mine-pager {
+  border-top: 0;
+}
+.st-pager-meta,
+.rp-mine-pager-meta {
+  color: var(--ds-text-3);
+  font: 500 12px var(--ds-font);
+  font-variant-numeric: tabular-nums;
+}
+.ds-pager-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.ds-pager-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ds-text-2);
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+.ds-pager-btn:hover:not(:disabled) {
+  background: var(--ds-fill);
+  color: var(--ds-text);
+}
+.ds-pager-btn:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+.ds-pager-btn:focus-visible {
+  outline: 2px solid var(--ds-accent-line);
+  outline-offset: 1px;
+}
+.ds-pager-page {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  padding: 0 6px;
+  color: var(--ds-text);
+  font: 600 13px var(--ds-font);
+  font-variant-numeric: tabular-nums;
+}
+.ds-pager-of {
+  color: var(--ds-text-3);
+  font-weight: 500;
+}
+.ds-pager-input {
+  box-sizing: content-box;
+  min-width: 2ch;
+  height: 26px;
+  margin: 0;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 13px;
+  background: transparent;
+  color: var(--ds-text);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  -moz-appearance: textfield;
+  appearance: textfield;
+  transition: background-color 0.12s ease;
+}
+.ds-pager-input::-webkit-outer-spin-button,
+.ds-pager-input::-webkit-inner-spin-button {
+  margin: 0;
+  -webkit-appearance: none;
+}
+.ds-pager-input:hover,
+.ds-pager-input:focus {
+  background: var(--ds-fill);
+  outline: none;
+}
+
+/* Database > Zones: the bar's button (red icon once a zone is picked) and the
+   radar panel it opens. */
+.st-filters .st-zone-btn {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 14px;
+  background-image: none;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.st-filters .st-zone-btn.is-set .mb-icon,
+.st-filters .st-zone-btn[aria-expanded='true'] .mb-icon {
+  color: var(--ds-accent);
+}
+.st-filters .st-zone-btn:hover .mb-icon {
+  color: var(--ds-text);
+}
+.st-filters .st-zone-btn.is-set:hover .mb-icon {
+  color: var(--ds-accent);
+}
+.st-zone-pop {
+  position: fixed;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: min(480px, calc(100vw - 16px));
+  padding: 10px;
+  border-radius: 16px;
+  background: var(--ds-pop);
+  box-shadow: var(--ds-shadow);
+  font: 400 13px var(--ds-font);
+  color: var(--ds-text);
+}
+.st-zone-pop[hidden] {
+  display: none;
+}
+.st-zone-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.st-zone-pop .rp-seg.st-switch {
+  display: inline-flex;
+  gap: 0;
+  padding: 2px;
+  border-radius: var(--ds-r-pill);
+  background: var(--ds-fill);
+}
+.st-zone-pop .rp-seg.st-switch[hidden] {
+  display: none;
+}
+.st-zone-pop .rp-seg.st-switch .rp-seg-btn {
+  height: var(--ds-h-sm);
+  min-height: var(--ds-h-sm);
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--ds-r-pill);
+  background: transparent;
+  color: var(--ds-text-2);
+  font: 500 13px var(--ds-font);
+  cursor: pointer;
+}
+.st-zone-pop .rp-seg.st-switch .rp-seg-btn:hover {
+  color: var(--ds-text);
+}
+.st-zone-pop .rp-seg.st-switch .rp-seg-btn.active {
+  background: #333;
+  color: var(--ds-text);
+}
+.st-zone-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ds-text-2);
+  cursor: pointer;
+}
+.st-zone-close:hover {
+  background: var(--ds-fill);
+  color: var(--ds-text);
+}
+.st-zone-board {
+  position: relative;
+  border-radius: 12px;
+  overflow: hidden;
+  background: #0a0a0a;
+  line-height: 0;
+}
+.st-zone-canvas {
+  display: block;
+  width: 100%;
+  touch-action: none;
+  user-select: none;
+}
+.st-zone-tip {
+  position: absolute;
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: rgba(12, 12, 12, 0.94);
+  color: var(--ds-text);
+  font: 600 12px/1.3 var(--ds-font);
+  white-space: nowrap;
+  pointer-events: none;
+}
+.st-zone-tip[hidden] {
+  display: none;
+}
+.st-zone-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--ds-h-sm);
+}
+.st-zone-list {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding-left: 4px;
+  color: var(--ds-text);
+  font: 500 13px/1.5 var(--ds-font);
+}
+.st-zone-item {
+  display: inline;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.st-zone-item:hover {
+  color: var(--ds-text-2);
+  text-decoration: line-through;
+}
+.st-zone-sep {
+  color: var(--ds-text-3);
+}
+.st-zone-hint {
+  color: var(--ds-text-3);
+  font-size: 12px;
+}
+.st-zone-pop .st-zone-clear {
+  flex: 0 0 auto;
+}
+.st-zone-pop .st-zone-clear[hidden] {
+  display: none;
+}
+.st-filters [data-st-zones-wrap][hidden] {
+  display: none;
+}
+/* Advanced Filters: the round timeline under the map. */
+.st-zone-time {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 2px 6px;
+}
+.st-zone-time-edge {
+  flex: 0 0 auto;
+  min-width: 36px;
+  color: var(--ds-text-2);
+  font: 500 12px var(--ds-font);
+  font-variant-numeric: tabular-nums;
+}
+.st-zone-time-edge:last-child {
+  text-align: right;
+}
+.st-zone-time.is-set .st-zone-time-edge {
+  color: var(--ds-text);
+}
+.st-zone-time-slot {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.st-zone-time .rs {
+  height: 22px;
+}
+.st-zone-time .rs-fill {
+  background: rgba(255, 255, 255, 0.3);
+}
+.st-zone-time.is-set .rs-fill {
+  background: var(--ds-accent);
+}
+.st-zone-time .rs-input::-webkit-slider-thumb {
+  width: 16px;
+  height: 16px;
+  border: 0;
+  background: #f2f2f2;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+}
+.st-zone-time .rs-input::-moz-range-thumb {
+  width: 16px;
+  height: 16px;
+  border: 0;
+  background: #f2f2f2;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+}
+
+/* ---- 3D failure panel (replays/viewer/view3dErrors.js) ---------------------
+   Over the radar after the 3D view gives up: what step, what error, why. */
+.rv-3d-error {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: min(460px, calc(100% - 32px));
+  max-height: calc(100% - 32px);
+  overflow: auto;
+  padding: 14px 16px 16px;
+  border-radius: 16px;
+  background: var(--ds-pop);
+  box-shadow: var(--ds-shadow);
+  color: var(--ds-text);
+  font: 400 13px/1.45 var(--ds-font);
+  transform: translate(-50%, -50%);
+}
+.rv-3d-error[hidden] {
+  display: none;
+}
+.rv-3d-error-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.rv-3d-error-title {
+  flex: 1 1 auto;
+  font-size: 15px;
+  font-weight: 600;
+}
+.rv-3d-error-close {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ds-text-2);
+  cursor: pointer;
+}
+.rv-3d-error-close:hover {
+  background: var(--ds-fill);
+  color: var(--ds-text);
+}
+.rv-3d-error-rows {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 6px 14px;
+  margin: 0;
+}
+.rv-3d-error-rows dt {
+  color: var(--ds-text-3);
+  font-size: 12px;
+  line-height: 19px;
+}
+.rv-3d-error-rows dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.rv-3d-error-actions {
+  display: flex;
+  gap: 8px;
+}
+.rv-3d-error-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--ds-r-pill);
+  background: transparent;
+  color: var(--ds-text);
+  font: 500 13px var(--ds-font);
+  cursor: pointer;
+}
+.rv-3d-error-btn.is-main {
+  background: var(--ds-fill);
+}
+.rv-3d-error-btn:hover {
+  background: var(--ds-fill-2);
+}
+
+/* A boot that stopped moving, on the boot screen itself. */
+.c3-boot-stuck {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  max-width: min(520px, 90%);
+  color: var(--ds-text);
+  font: 500 13px/1.45 var(--ds-font);
+  text-align: center;
+}
+.c3-boot-stuck-actions {
+  display: flex;
+  gap: 8px;
+}
+.c3-boot-stuck-btn {
+  height: 32px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--ds-r-pill);
+  background: rgba(0, 0, 0, 0.55);
+  color: var(--ds-text);
+  font: 500 13px var(--ds-font);
+  cursor: pointer;
+}
+.c3-boot-stuck-btn:hover {
+  background: rgba(0, 0, 0, 0.75);
+}

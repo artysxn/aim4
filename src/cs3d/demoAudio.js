@@ -13,9 +13,15 @@
 //
 // With no pack there is no sound. Nothing is synthesised to stand in for it.
 //
-// A demo is not played in real time, so every call is "this happened now".
-// The viewer only reports events it crossed going forward at a watchable
-// speed; a seek or a rewind makes no sound.
+// A demo is not played in real time, so every call is "this happened now",
+// optionally with a delay: the viewer learns of an event on the frame after it
+// happened, and passes how far into that frame it fell, so two footsteps a few
+// milliseconds apart stay a few milliseconds apart instead of landing together
+// on the frame clock. The viewer only reports events it crossed going forward
+// at a watchable speed; a seek or a rewind makes no sound.
+//
+// While the timeline is being dragged everything plays at SCRUB_LEVEL: what is
+// already ringing is turned down, and what starts during the drag stays down.
 //
 // Positions are in the viewer's scene space: game units, y up. An event's
 // height offset (60 for a muzzle, 20 for a footstep) is added here, so callers
@@ -24,12 +30,34 @@
 
 import { assetBase } from './mapLoader.js';
 import { packFetch } from './packFetch.js';
-import { eventFiles, resolveVoices, shotEvent } from './soundEvents.js';
+import { airAbsorption, curveGain, eventFiles, occlusionBands, resolveVoices, shotEvent } from './soundEvents.js';
 
-/** Everything at once is loud; the game mixes into headroom as well. */
-const MASTER = 0.55;
-/** Voices alive at once. At 4x a firefight asks for far more than is audible. */
-const MAX_VOICES = 40;
+/**
+ * Overall level before the user's volume. The game's own mix groups already
+ * sit well under 1 (weapons 0.6), so this is headroom for a limiter, not a
+ * balance between sounds: that comes from the pack.
+ */
+const MASTER = 0.9;
+/**
+ * Voices alive at once. A shot is two (near and distant), each rings for a
+ * second or two, and a rifle fires ten a second: two players spraying at 1x
+ * fill 40. Past this a new sound takes the place of the faintest one already
+ * playing (see _makeRoom) rather than being dropped, which is what used to
+ * happen to every shot and step after the first few in a firefight.
+ */
+const MAX_VOICES = 64;
+/**
+ * How fast a ringing voice loses its claim to its place, per second of age:
+ * a tail a second old counts as a third of its starting level. The samples
+ * decay about that fast, and the start of a sound is what the ear follows.
+ */
+const VOICE_AGE_FADE = 2;
+/** Seconds a voice that gives up its place takes to fade out (no click). */
+const STEAL_FADE = 0.015;
+/** Level of every sound while the timeline is dragged, relative to normal. */
+export const SCRUB_LEVEL = 0.1;
+/** Seconds the level takes to settle when a drag starts or ends. */
+const SCRUB_RAMP = 0.03;
 
 export class DemoAudio {
   /** @param {{ base?: string }} [opts]  where the pack is; defaults to the shared `sounds` pack */
@@ -39,6 +67,8 @@ export class DemoAudio {
     this.master = null;
     this.enabled = true;
     this.voices = 0;
+    /** The voices playing or waiting to: { src, gain, level, t0, released }. */
+    this._active = [];
     this.manifest = null;
     /** 'idle' | 'loading' | 'ready' | 'missing' */
     this.state = 'idle';
@@ -48,6 +78,14 @@ export class DemoAudio {
     this._wanted = null;
     /** 0..1 from settings: master volume times the replays volume. */
     this.volume = 1;
+    /** Line-of-sight test for walls; see setOcclusionTest(). */
+    this._occluded = null;
+    /** True while the timeline is being dragged; see setScrubbing(). */
+    this.scrubbing = false;
+    /** Where normal voices go: turned down to SCRUB_LEVEL during a drag. */
+    this._live = null;
+    /** Where voices started during a drag go: SCRUB_LEVEL for their whole life. */
+    this._scrubBus = null;
   }
 
   /** Loudness 0..1 (settings' master x replays). Takes effect at once, on what is already ringing too. */
@@ -81,6 +119,12 @@ export class DemoAudio {
         this.master.gain.value = MASTER * this.volume;
         this.master.connect(limiter);
         limiter.connect(this.ctx.destination);
+        this._live = this.ctx.createGain();
+        this._live.gain.value = this.scrubbing ? SCRUB_LEVEL : 1;
+        this._live.connect(this.master);
+        this._scrubBus = this.ctx.createGain();
+        this._scrubBus.gain.value = SCRUB_LEVEL;
+        this._scrubBus.connect(this.master);
       }
       if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
     } catch {
@@ -100,7 +144,14 @@ export class DemoAudio {
       const m = this.manifest;
       console.log(`cs3d: sounds ready (${Object.keys(m.weapons || {}).length} weapons, ${Object.keys(m.events || {}).length} events)`);
       // The few everything needs, whatever the round holds.
-      for (const name of [...Object.values(m.steps || {}), ...Object.values(m.grenades || {}), ...Object.values(m.bomb || {})]) {
+      for (const name of [
+        ...Object.values(m.steps || {}),
+        ...Object.values(m.grenades || {}),
+        ...Object.values(m.bomb || {}),
+        ...Object.values(m.bounces || {}),
+        ...Object.values(m.throws || {}),
+        m.land
+      ]) {
         this._preloadEvent(name);
       }
       if (this._wanted) this.preload(this._wanted);
@@ -121,6 +172,23 @@ export class DemoAudio {
     if (!this.enabled) this.pause();
   }
 
+  /**
+   * The timeline is being dragged (or no longer is). Sounds already ringing
+   * are turned down with it; ones that start during the drag play at
+   * SCRUB_LEVEL to the end, so letting go does not bring a tail back up.
+   */
+  setScrubbing(on) {
+    const next = Boolean(on);
+    if (next === this.scrubbing) return;
+    this.scrubbing = next;
+    if (!this._live || !this.ctx) return;
+    const g = this._live.gain;
+    const now = this.ctx.currentTime;
+    g.cancelScheduledValues(now);
+    g.setValueAtTime(g.value, now);
+    g.setTargetAtTime(next ? SCRUB_LEVEL : 1, now, SCRUB_RAMP);
+  }
+
   /** Stop the clock while the viewer is hidden. */
   pause() {
     if (this.ctx && this.ctx.state === 'running') this.ctx.suspend().catch(() => {});
@@ -130,7 +198,11 @@ export class DemoAudio {
     const ctx = this.ctx;
     this.ctx = null;
     this.master = null;
+    this._live = null;
+    this._scrubBus = null;
     this.buffers.clear();
+    this._active.length = 0;
+    this.voices = 0;
     ctx?.close?.().catch(() => {});
   }
 
@@ -144,8 +216,8 @@ export class DemoAudio {
     if (this.state !== 'ready' || !weapons) return;
     for (const name of weapons) {
       const w = this.manifest.weapons?.[name];
-      if (!w) continue;
-      for (const event of Object.values(w)) this._preloadEvent(event);
+      if (w) for (const event of Object.values(w)) this._preloadEvent(event);
+      for (const [, event] of this.manifest.draws?.[name]?.cues || []) this._preloadEvent(event);
     }
   }
 
@@ -214,10 +286,11 @@ export class DemoAudio {
    * @param {string} weapon  bare name
    * @param {{x:number,y:number,z:number}|null} at  the shooter's feet; null for
    *   the player being watched in first person, whose gun is at the ear
+   * @param {number} [delay]  seconds from now (see the header)
    */
-  shot(weapon, at = null) {
+  shot(weapon, at = null, delay = 0) {
     if (!this.running) return;
-    this.play(shotEvent(this.manifest, weapon), at);
+    this.play(shotEvent(this.manifest, weapon), at, delay);
   }
 
   /** The watched player's scope going up or coming down. Heard only by them. */
@@ -228,51 +301,215 @@ export class DemoAudio {
   }
 
   /** A grenade went off. A type the pack has no event for (a decoy) is silent. */
-  blast(type, at) {
+  blast(type, at, delay = 0) {
     if (!this.running) return;
-    this.play(this.manifest.grenades?.[type], at);
+    this.play(this.manifest.grenades?.[type], at, delay);
   }
 
   /** The bomb: 'planted', 'defused' or 'exploded'. */
-  bomb(what, at) {
+  bomb(what, at, delay = 0) {
     if (!this.running) return;
-    this.play(this.manifest.bomb?.[what], at);
+    this.play(this.manifest.bomb?.[what], at, delay);
   }
 
   /** One footfall. `at` null for the player being watched in first person. */
-  step(side, at = null) {
+  step(side, at = null, delay = 0) {
     if (!this.running) return;
     const steps = this.manifest.steps || {};
-    this.play(steps[side] || steps.CT, at);
+    this.play(steps[side] || steps.CT, at, delay);
+  }
+
+  /** A jump's take-off: the game plays the surface's footstep for it. */
+  jump(side, at = null, delay = 0) {
+    this.step(side, at, delay);
+  }
+
+  /**
+   * Coming down from a jump or a drop.
+   * @param {number} volume  0..1 by how hard (footsteps.js landVolume)
+   */
+  land(at = null, delay = 0, volume = 1) {
+    if (!this.running || !(volume > 0)) return;
+    this.play(this.manifest.land, at, delay, volume);
+  }
+
+  /** A grenade of this type hitting a wall or the floor in flight. */
+  bounce(type, at, delay = 0) {
+    if (!this.running) return;
+    this.play(this.manifest.bounces?.[type], at, delay);
+  }
+
+  /** A grenade of this type leaving the thrower's hand. `at` null for the player being watched. */
+  thrown(type, at = null, delay = 0) {
+    if (!this.running) return;
+    this.play(this.manifest.throws?.[type], at, delay);
+  }
+
+  /**
+   * A weapon's pull-out, as its draw clip times it: `{ duration, cues }` with
+   * cues `[seconds into the game's clip, event]`, or null when the pack has
+   * none. The viewer plays each cue as the clip on screen passes its time,
+   * through draw().
+   */
+  drawCues(weapon) {
+    return this.manifest?.draws?.[weapon] || null;
+  }
+
+  /**
+   * One cue of a pull-out. Heard only by the player holding the gun, the way
+   * the game plays it (the clip's events are ClientOnly, at the eye).
+   */
+  draw(event) {
+    if (!this.running) return;
+    this.play(event, null);
+  }
+
+  /**
+   * How to tell whether the map stands between the listener and a sound:
+   * `fn(ear, source)` in scene coordinates, returning the share of paths that
+   * are blocked, 0..1. The viewer supplies it once the map's collision has
+   * loaded; until then nothing is muffled.
+   */
+  setOcclusionTest(fn) {
+    this._occluded = typeof fn === 'function' ? fn : null;
   }
 
   /**
    * Play one event: itself and its children, each as loud as its own curve
-   * makes it at this distance.
+   * and its mix group make it at this distance, placed the way its stereo
+   * curve says, thinned by distance and muffled by walls as it asks.
    */
-  play(event, at = null) {
+  play(event, at = null, delay = 0, volume = 1) {
     if (!event || !this.running) return;
+    const late = Number.isFinite(delay) && delay > 0 ? Math.min(delay, 0.25) : 0;
     const distance = at ? Math.hypot(at.x - this._ear.x, at.y - this._ear.y, at.z - this._ear.z) : 0;
-    for (const v of resolveVoices(this.manifest, event, distance)) {
-      if (this.voices >= MAX_VOICES) return;
+    const voices = resolveVoices(this.manifest, event, distance);
+    if (!voices.length) return;
+    if (volume !== 1) for (const v of voices) v.gain *= Math.max(0, volume);
+    // One line-of-sight test per event, not per voice, and only when some
+    // voice in it cares about walls. Taken at the sound's own height.
+    let blocked = 0;
+    if (at && this._occluded && voices.some((v) => v.occlusion > 0)) {
+      const src = { x: at.x, y: at.y + (voices[0].offsetZ || 0), z: at.z };
+      try {
+        blocked = Number(this._occluded(this._ear, src)) || 0;
+      } catch {
+        blocked = 0;
+      }
+    }
+    for (const v of voices) {
       const buffer = this._buffer(v.file);
-      if (buffer) this._voice(buffer, v, at);
+      if (buffer) this._voice(buffer, v, at, distance, blocked, late);
     }
   }
 
-  _voice(buffer, v, at) {
+  /**
+   * Make a place for a voice this loud, if one has to go. The voice that
+   * gives way is the one with the least left to say: its level discounted by
+   * how long it has been ringing. When even that is louder than the newcomer,
+   * the newcomer is the one not heard. Returns whether it may start.
+   */
+  _makeRoom(level) {
+    if (this.voices < MAX_VOICES) return true;
+    const now = this.ctx.currentTime;
+    let victim = null;
+    let least = Infinity;
+    for (const a of this._active) {
+      if (a.released) continue;
+      const claim = a.level / (1 + Math.max(0, now - a.t0) * VOICE_AGE_FADE);
+      if (claim < least) {
+        least = claim;
+        victim = a;
+      }
+    }
+    if (!victim || least > level) return false;
+    victim.released = true;
+    this.voices = Math.max(0, this.voices - 1);
+    const g = victim.gain.gain;
+    g.cancelScheduledValues(now);
+    g.setValueAtTime(g.value, now);
+    g.linearRampToValueAtTime(0, now + STEAL_FADE);
+    try {
+      victim.src.stop(now + STEAL_FADE + 0.005);
+    } catch {
+      // Already stopped.
+    }
+    return true;
+  }
+
+  /**
+   * One sample through its own small graph:
+   *
+   *   source -> gain -> [band shaping: air + walls] -+-> stereo share -----------> out
+   *                                                  +-> mono -> HRTF panner ---> out
+   *
+   * The stereo branch is the file as authored (most CS2 gun samples are
+   * stereo) and is what the player holding the gun hears. The other branch is
+   * the sound placed in the world: folded to mono first, because a spatialiser
+   * places a point, and a stereo file fed to one keeps its width and loses its
+   * direction. The event's stereo curve sets the split by distance, and for
+   * the AWP-style events its time curve opens the tail out as it rings.
+   *
+   * HRTF is the closest the browser has to Steam Audio's binaural renderer,
+   * which is what CS2 places sounds with. The panner does no distance
+   * attenuation of its own: loudness has already come off the event's curve.
+   */
+  _voice(buffer, v, at, distance, blocked, late = 0) {
     const ctx = this.ctx;
+    const t0 = ctx.currentTime + v.delay + late;
+    // Band gains: air absorption times walls. The mid band is a plain gain,
+    // the other two are shelves relative to it.
+    const air = at ? airAbsorption(distance, v.air) : { low: 1, mid: 1, high: 1 };
+    const wall = at && blocked > 0 ? occlusionBands(blocked, v.occlusion, v.occlusionFreq) : { low: 1, mid: 1, high: 1 };
+    const low = air.low * wall.low;
+    const mid = air.mid * wall.mid;
+    const high = air.high * wall.high;
+    const level = v.gain * mid;
+    if (!this._makeRoom(level)) return;
+
+    // Normal voices go through the bus a drag turns down; ones that start
+    // during a drag stay at the drag's level for good.
+    const out = this.scrubbing ? this._scrubBus || this.master : this._live || this.master;
     const src = ctx.createBufferSource();
     src.buffer = buffer;
     src.playbackRate.value = v.rate;
+
     const gain = ctx.createGain();
-    gain.gain.value = v.gain;
+    gain.gain.value = level;
     src.connect(gain);
-    if (at) {
-      // The panner only places the sound. How loud it is at this distance has
-      // already been read off the event's curve, so its own rolloff is off.
+    let tail = gain;
+    const db = (x) => 20 * Math.log10(Math.max(1e-4, x));
+    if (Math.abs(db(low / mid)) > 0.1) {
+      const shelf = ctx.createBiquadFilter();
+      shelf.type = 'lowshelf';
+      shelf.frequency.value = 800;
+      shelf.gain.value = db(low / mid);
+      tail.connect(shelf);
+      tail = shelf;
+    }
+    if (Math.abs(db(high / mid)) > 0.1) {
+      const shelf = ctx.createBiquadFilter();
+      shelf.type = 'highshelf';
+      shelf.frequency.value = 8000;
+      shelf.gain.value = db(high / mid);
+      tail.connect(shelf);
+      tail = shelf;
+    }
+
+    if (!at) {
+      // At the listener: the file as authored, nothing to place.
+      tail.connect(out);
+    } else {
+      const stereo = ctx.createGain();
+      tail.connect(stereo);
+      stereo.connect(out);
+
+      const mono = ctx.createGain();
+      mono.channelCount = 1;
+      mono.channelCountMode = 'explicit';
+      mono.channelInterpretation = 'speakers';
       const panner = ctx.createPanner();
-      panner.panningModel = 'equalpower';
+      panner.panningModel = 'HRTF';
       panner.distanceModel = 'linear';
       panner.rolloffFactor = 0;
       const y = at.y + v.offsetZ;
@@ -283,15 +520,32 @@ export class DemoAudio {
       } else {
         panner.setPosition(at.x, y, at.z);
       }
-      gain.connect(panner);
-      panner.connect(this.master);
-    } else {
-      gain.connect(this.master);
+      tail.connect(mono);
+      mono.connect(panner);
+      panner.connect(out);
+
+      // The split, and its course over the sound's life where the event has one.
+      const s0 = v.stereo;
+      const share = (st) => Math.min(1, Math.max(0, s0 + (1 - s0) * st));
+      const first = v.stereoTime ? share(curveGain(v.stereoTime, 0)) : s0;
+      stereo.gain.setValueAtTime(first, t0);
+      mono.gain.setValueAtTime(1 - first, t0);
+      for (const [sec, value] of v.stereoTime || []) {
+        if (!(sec > 0)) continue;
+        const s = share(value);
+        stereo.gain.linearRampToValueAtTime(s, t0 + sec / v.rate);
+        mono.gain.linearRampToValueAtTime(1 - s, t0 + sec / v.rate);
+      }
     }
+
+    const entry = { src, gain, level, t0, released: false };
+    this._active.push(entry);
     this.voices++;
     src.onended = () => {
-      this.voices = Math.max(0, this.voices - 1);
+      const i = this._active.indexOf(entry);
+      if (i >= 0) this._active.splice(i, 1);
+      if (!entry.released) this.voices = Math.max(0, this.voices - 1);
     };
-    src.start(ctx.currentTime + v.delay);
+    src.start(t0);
   }
 }

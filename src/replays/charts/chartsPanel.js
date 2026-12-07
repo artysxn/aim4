@@ -14,7 +14,9 @@ import { placeRankMenu, rankFilterHtml, syncRankSummary } from '../shared/vrsRan
 import { getStatsPayload, statsCacheGeneration, statsCacheKey } from '../statsCache.js';
 import { scheduleUiJob } from '../../lib/frameBudget.js';
 import { CAP } from '../../../shared/entitlements/keys.js';
-import { ECONOMIES, MAPS } from '../shared/roundId.js';
+import { ECONOMIES, MAPS, mapIcon } from '../shared/roundId.js';
+import { buySummaryInner, mapCountHtml, mapEmptyClass } from '../../ui/controls.js';
+import { icon } from '../../ui/icons.js';
 import {
   CT_TACTICAL,
   T_TACTICAL,
@@ -30,9 +32,7 @@ import {
   metricsFor,
   seriesFor
 } from './chartFields.js';
-import settingsIcon from '../../icons/icon_settings.svg?url';
-import calendarIcon from '../../icons/icon_calendar.svg?url';
-import { mbSummary, mbWrap } from '../../icons/menubuttons.js';
+import { mbIcon, mbSummary, mbWrap } from '../../icons/menubuttons.js';
 import {
   computeChart,
   correlationWords,
@@ -458,25 +458,29 @@ export function createChartsPanel({ escapeHtml }) {
   }
 
   /** Multi-select dropdown (Map / Role / buys) with placeholder text in the closed control. */
-  function multiDropdown(scope, key, options, selected, emptyLabel, icon = '') {
+  function multiDropdown(scope, key, options, selected, emptyLabel, iconKind = '', { extra = '', awpOn = false } = {}) {
     if (!options.length) return '';
     const sel = (selected || []).map(String);
     const selSet = new Set(sel);
     const checks = options
       .map(
-        (o) => `<label class="ch-dd-opt">
+        (o) => `<label class="ch-dd-opt${key === 'maps' ? mapEmptyClass(facts?.mapMatches, o.key) : ''}">
         <input type="checkbox" data-chip-check="${scope}|${key}" value="${escapeHtml(String(o.key))}" ${
           selSet.has(String(o.key)) ? 'checked' : ''
-        } />
-        <span>${escapeHtml(o.label)}</span>
+        } />${
+          key === 'maps' && mapIcon(o.key)
+            ? `<img class="rp-check-map" src="${mapIcon(o.key)}" alt="" draggable="false" />`
+            : ''
+        }
+        <span>${escapeHtml(o.label)}</span>${key === 'maps' ? mapCountHtml(facts?.mapMatches, o.key) : ''}
       </label>`
       )
       .join('');
-    const labelText = escapeHtml(summaryLabel(options, sel, emptyLabel));
-    const label = icon ? mbSummary(icon, labelText) : labelText;
+    const labelText = buySummaryInner(escapeHtml(summaryLabel(options, sel, emptyLabel)), awpOn);
+    const label = iconKind ? mbSummary(iconKind, labelText) : `<span class="mb-label">${labelText}</span>`;
     return `<details class="ch-dd" data-ch-dd="${scope}|${key}">
       <summary class="site-select ch-dd-summary" aria-label="${escapeHtml(emptyLabel)}">${label}</summary>
-      <div class="ch-dd-menu" role="group" aria-label="${escapeHtml(emptyLabel)}">${checks}</div>
+      <div class="ch-dd-menu" role="group" aria-label="${escapeHtml(emptyLabel)}">${checks}${extra}</div>
     </details>`;
   }
 
@@ -484,7 +488,7 @@ export function createChartsPanel({ escapeHtml }) {
     const sides = new Set((f.sides || []).map(String));
     const active =
       sides.has('T') && !sides.has('CT') ? 'T' : sides.has('CT') && !sides.has('T') ? 'CT' : '';
-    return `<div class="rp-seg rp-seg-side ch-side-seg" role="group" aria-label="Side">
+    return `<div class="rp-seg rp-seg-side st-switch ch-side-seg" role="group" aria-label="Side">
       <button type="button" class="rp-seg-btn${active === 'T' ? ' active' : ''}" data-side-seg="${scope}" data-value="T" aria-label="T" title="T">
         <img src="/icons/icon_t.png" alt="" width="16" height="16" draggable="false" />
       </button>
@@ -494,15 +498,32 @@ export function createChartsPanel({ escapeHtml }) {
     </div>`;
   }
 
-  function awpToggle(scope, key, on) {
-    return `<label class="rp-awp-toggle ch-awp-toggle${on ? ' active' : ''}" title="Has AWP">
-      <input type="checkbox" data-flag="${scope}|${key}" ${on ? 'checked' : ''} aria-label="Has AWP" />
-      <span>AWP</span>
+  function awpRow(scope, key, on) {
+    return `<label class="ch-dd-opt st-buy-awp${on ? ' active' : ''}">
+      <input type="checkbox" data-flag="${scope}|${key}" ${on ? 'checked' : ''} />
+      ${icon('awp', { size: 18, cls: 'mb-icon' })}<span>Has AWP</span>
     </label>`;
   }
 
+  /** Repaint a menu's closed label from its ticks (and the AWP mark on buys). */
+  function syncDdSummary(details, emptyLabel) {
+    const summary = details?.querySelector('summary');
+    if (!summary) return;
+    const boxes = [...details.querySelectorAll('input[data-chip-check]')];
+    const opts = boxes.map((b) => ({
+      key: b.value,
+      label: b.parentElement?.querySelector('span')?.textContent || b.value
+    }));
+    const cur = boxes.filter((b) => b.checked).map((b) => b.value);
+    const awpOn = Boolean(details.querySelector('.st-buy-awp input')?.checked);
+    const html = buySummaryInner(escapeHtml(summaryLabel(opts, cur, emptyLabel)), awpOn);
+    const slot = summary.querySelector('.mb-label');
+    if (slot) slot.innerHTML = html;
+    else summary.innerHTML = `<span class="mb-label">${html}</span>`;
+  }
+
   function exclusiveSeg(scope, key, options, value, extraClass = '') {
-    return `<div class="rp-seg ${extraClass}" role="group">
+    return `<div class="rp-seg st-switch ${extraClass}" role="group">
       ${options
         .map((o) => {
           const on = String(value || '') === String(o.key);
@@ -518,11 +539,12 @@ export function createChartsPanel({ escapeHtml }) {
 
   function axisGear(scope) {
     const open = Boolean(axisFilterOpen[scope]);
-    const active = filterWords(state[scope].filter).length > 0 || open;
-    return `<button type="button" class="ch-gear${active ? ' active' : ''}" data-axis-gear="${scope}" aria-expanded="${
+    const set = filterWords(state[scope].filter).length > 0;
+    const active = set || open;
+    return `<button type="button" class="ch-gear${active ? ' active' : ''}${set ? ' has-filter' : ''}" data-axis-gear="${scope}" aria-expanded="${
       open ? 'true' : 'false'
     }" aria-label="${scope === 'y' ? 'Y' : 'X'} filters" title="Filters">
-      <img src="${settingsIcon}" alt="" width="16" height="16" draggable="false" />
+      ${mbIcon('filter', 18)}
     </button>`;
   }
 
@@ -586,102 +608,111 @@ export function createChartsPanel({ escapeHtml }) {
     const econOpts = Object.entries(ECONOMIES).map(([code, e]) => ({ key: code, label: e.label }));
     const arr = (key) => f[key] || [];
 
+    const box = (...parts) => {
+      const inner = parts.filter(Boolean).join('');
+      return inner ? `<div class="rp-fbox ch-fbox">${inner}</div>` : '';
+    };
+    const sw = (key, options, value) =>
+      exclusiveSeg(scope, key, options, value);
+
     const rows = [
-      scope === 'g'
-        ? ''
-        : switchFlag(scope, 'perRound', 'Divide by played rounds', Boolean(f.perRound)),
-      maps.length > 1 && !(scope === 'g' && state.compare?.on)
-        ? multiDropdown(scope, 'maps', maps, arr('maps'), 'Map', 'map')
-        : '',
-      rankFilterHtml({
-        own: f.rankOwn,
-        opp: f.rankOpp,
-        scope,
-        summaryClass: 'site-select ch-dd-summary st-rank-summary'
-      }),
-      sideSegHtml(scope, f),
-      src === 'player' || src === 'kill'
-        ? multiDropdown(scope, 'roles', roleFilterOptions(f), arr('roles'), 'Role')
-        : '',
-      `<div class="ch-filter-row">${multiDropdown(
-        scope,
-        'econ',
-        econOpts,
-        arr('econ'),
-        'Own buy'
-      )}${awpToggle(scope, 'hasAwp', Boolean(f.hasAwp))}</div>`,
-      `<div class="ch-filter-row">${multiDropdown(
-        scope,
-        'oppEcon',
-        econOpts,
-        arr('oppEcon'),
-        'Enemy buy'
-      )}${awpToggle(scope, 'oppHasAwp', Boolean(f.oppHasAwp))}</div>`,
-      `<div class="ch-round-segs">
-        ${exclusiveSeg(
+      scope === 'g' ? '' : box(switchFlag(scope, 'perRound', 'Divide by played rounds', Boolean(f.perRound))),
+      box(
+        maps.length > 1 && !(scope === 'g' && state.compare?.on)
+          ? multiDropdown(scope, 'maps', maps, arr('maps'), 'Map', 'map')
+          : '',
+        rankFilterHtml({
+          own: f.rankOwn,
+          opp: f.rankOpp,
           scope,
+          summaryClass: 'site-select ch-dd-summary st-rank-summary'
+        })
+      ),
+      box(
+        sideSegHtml(scope, f),
+        src === 'player' || src === 'kill'
+          ? multiDropdown(scope, 'roles', roleFilterOptions(f), arr('roles'), 'Role')
+          : ''
+      ),
+      box(
+        multiDropdown(scope, 'econ', econOpts, arr('econ'), 'Own buy', '', {
+          extra: awpRow(scope, 'hasAwp', Boolean(f.hasAwp)),
+          awpOn: Boolean(f.hasAwp)
+        }),
+        multiDropdown(scope, 'oppEcon', econOpts, arr('oppEcon'), 'Enemy buy', '', {
+          extra: awpRow(scope, 'oppHasAwp', Boolean(f.oppHasAwp)),
+          awpOn: Boolean(f.oppHasAwp)
+        })
+      ),
+      `<div class="ch-fbox-row">${box(
+        sw(
           'result',
           [
-            { key: 'won', label: 'Won', short: 'W' },
-            { key: 'lost', label: 'Lost', short: 'L' }
+            { key: 'won', label: 'Won' },
+            { key: 'lost', label: 'Lost' }
           ],
           f.result || ''
-        )}
-        ${exclusiveSeg(
-          scope,
+        )
+      )}${box(
+        sw(
           'opening',
           [
-            { key: '5v4', label: '5v4', short: '5v4' },
-            { key: '4v5', label: '4v5', short: '4v5' }
+            { key: '5v4', label: '5v4' },
+            { key: '4v5', label: '4v5' }
           ],
           f.opening || ''
-        )}
-        ${exclusiveSeg(
-          scope,
+        )
+      )}</div>`,
+      box(
+        sw(
           'half',
           [
-            { key: '1', label: '1st half', short: '1. half' },
-            { key: '2', label: '2nd half', short: '2. half' }
+            { key: '1', label: '1st half' },
+            { key: '2', label: '2nd half' }
           ],
           f.half || ''
-        )}
-      </div>`,
-      `<div class="ch-range ch-range-fill">
-        <input class="site-input" type="number" min="1" max="99" placeholder="from" value="${
+        ),
+        `<div class="ch-range ch-range-fill">
+        <input class="site-input" type="number" min="1" max="99" placeholder="Round from" value="${
           f.roundFrom ?? ''
         }" data-num="${scope}|roundFrom" aria-label="Round from" />
         <input class="site-input" type="number" min="1" max="99" placeholder="to" value="${
           f.roundTo ?? ''
         }" data-num="${scope}|roundTo" aria-label="Round to" />
-      </div>`,
-      killable ? multiDropdown(scope, 'killKinds', KILL_KINDS, arr('killKinds'), 'Kill type') : '',
-      killable ? multiDropdown(scope, 'phases', PHASES, arr('phases'), 'Phase') : '',
-      killable
-        ? `<div class="ch-range ch-range-fill">
-            <input class="site-input" type="number" step="1" placeholder="from s" value="${
+      </div>`
+      ),
+      box(
+        killable ? multiDropdown(scope, 'killKinds', KILL_KINDS, arr('killKinds'), 'Kill type') : '',
+        killable ? multiDropdown(scope, 'phases', PHASES, arr('phases'), 'Phase') : '',
+        killable
+          ? `<div class="ch-range ch-range-fill">
+            <input class="site-input" type="number" step="1" placeholder="Time from s" value="${
               f.timeFrom ?? ''
             }" data-num="${scope}|timeFrom" aria-label="Time from" />
             <input class="site-input" type="number" step="1" placeholder="to s" value="${
               f.timeTo ?? ''
             }" data-num="${scope}|timeTo" aria-label="Time to" />
           </div>`
-        : '',
-      facts?.teams?.length || (facts?.players?.length && !(scope === 'g' && state.compare?.on))
-        ? entityFilterHtml(scope, f)
-        : '',
-      killable && facts?.weapons?.length
-        ? multiDropdown(
-            scope,
-            'weapons',
-            facts.weapons.slice(0, 40).map((w) => ({ key: w, label: w })),
-            arr('weapons'),
-            'Weapons'
-          )
-        : ''
+          : '',
+        killable && facts?.weapons?.length
+          ? multiDropdown(
+              scope,
+              'weapons',
+              facts.weapons.slice(0, 40).map((w) => ({ key: w, label: w })),
+              arr('weapons'),
+              'Weapons'
+            )
+          : ''
+      ),
+      box(
+        facts?.teams?.length || (facts?.players?.length && !(scope === 'g' && state.compare?.on))
+          ? entityFilterHtml(scope, f)
+          : ''
+      )
     ];
 
     return `<div class="ch-filter">${rows.filter(Boolean).join('')}
-      <button type="button" class="btn btn-sm" data-clear="${scope}">Clear</button>
+      <button type="button" class="btn btn-sm ch-clear" data-clear="${scope}">${mbIcon('filter-off')}<span>Clear filters</span></button>
     </div>`;
   }
 
@@ -790,7 +821,7 @@ export function createChartsPanel({ escapeHtml }) {
     return `<div class="ch-date-wrap${open ? ' open' : ''}${active ? ' has-range' : ''}">
       <button type="button" class="ch-date-toggle${active ? ' active' : ''}" data-compare-calendar="${slot}"
         aria-expanded="${open ? 'true' : 'false'}" aria-label="Date range" title="Date range">
-        <img src="${calendarIcon}" alt="" width="18" height="18" draggable="false" />
+        ${mbIcon('calendar', 20)}
       </button>
       <div class="ch-date-popover" ${open ? '' : 'hidden'}>
         <label class="ch-date-field">
@@ -867,8 +898,8 @@ export function createChartsPanel({ escapeHtml }) {
             { cls: 'site-select ch-subject-select' }
           )}
           <input class="site-input ch-min-rounds" type="number" min="0" value="${
-            state.minRounds
-          }" data-opt="minRounds" aria-label="Min rounds" title="Min rounds" />
+            state.minRounds || ''
+          }" placeholder="Min rounds" data-opt="minRounds" aria-label="Min rounds" />
         </div>
         ${compareSlotsBlock()}
       </div>
@@ -1870,12 +1901,7 @@ export function createChartsPanel({ escapeHtml }) {
       const cur = boxes.filter((b) => b.checked).map((b) => b.value);
       f[key] = key === 'econ' || key === 'oppEcon' ? cur.map(Number) : cur;
       const details = t.closest('details.ch-dd');
-      const summary = details?.querySelector('summary');
-      if (summary) {
-        const opts = boxes.map((b) => ({
-          key: b.value,
-          label: b.parentElement?.querySelector('span')?.textContent || b.value
-        }));
+      if (details) {
         const emptyLabels = {
           maps: 'Map',
           roles: 'Role',
@@ -1885,7 +1911,7 @@ export function createChartsPanel({ escapeHtml }) {
           phases: 'Phase',
           weapons: 'Weapons'
         };
-        summary.textContent = summaryLabel(opts, cur, emptyLabels[key] || 'Selected');
+        syncDdSummary(details, emptyLabels[key] || 'Selected');
       }
       afterChange({ rebuildSide: key === 'maps' });
       return;
@@ -1898,7 +1924,12 @@ export function createChartsPanel({ escapeHtml }) {
     if (t.matches('[data-flag]')) {
       const [scope, key] = t.dataset.flag.split('|');
       filterFor(scope)[key] = Boolean(t.checked);
-      t.closest?.('.rp-awp-toggle')?.classList.toggle('active', t.checked);
+      const awpRowEl = t.closest?.('.st-buy-awp');
+      if (awpRowEl) {
+        awpRowEl.classList.toggle('active', t.checked);
+        const dd = awpRowEl.closest('details.ch-dd');
+        syncDdSummary(dd, key === 'oppHasAwp' ? 'Enemy buy' : 'Own buy');
+      }
       t.closest?.('.ch-switch-btn')?.classList.toggle('active', t.checked);
       afterChange({ rebuildSide: false });
       return;

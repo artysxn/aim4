@@ -14,6 +14,7 @@ export const PERF_HELP = [
   'r_bloom [0|1]         HDR bloom composite',
   'r_shadows [0|1]       redraw the live shadow map',
   'r_shadow_bodies [0|1] redraw shadows for moving bodies',
+  'r_ao [0|1]            ambient occlusion',
   'r_simple [0|1]        lightmap-only world shader',
   'r_skypass [0|1]       3D sky two-pass',
   'r_onesubmit [0|1]     one GPU submit per frame',
@@ -41,6 +42,7 @@ export function dumpFlags(f) {
     `r_bloom ${f.bloom ? 1 : 0}`,
     `r_shadows ${f.shadows ? 1 : 0}`,
     `r_shadow_bodies ${f.shadowBodies ? 1 : 0}`,
+    `r_ao ${f.ao !== false ? 1 : 0}`,
     `r_simple ${f.simple ? 1 : 0}`,
     `r_skypass ${f.skyPass ? 1 : 0}`,
     `r_onesubmit ${f.oneSubmit !== false ? 1 : 0}`,
@@ -76,6 +78,7 @@ function cheapOf(f) {
     bloom: false,
     shadows: false,
     shadowBodies: false,
+    ao: false,
     simple: true,
     skyPass: false,
     // Pure savings, same pixels: the cheap cluster keeps them.
@@ -86,7 +89,7 @@ function cheapOf(f) {
 }
 
 /**
- * @param {Partial<{profile:boolean,msaa:boolean,dpr:number,bloom:boolean,shadows:boolean,shadowBodies:boolean,simple:boolean,skyPass:boolean,oneSubmit:boolean,staticRefresh:boolean,bundles:boolean,fpsMax:number}>} init
+ * @param {Partial<{profile:boolean,msaa:boolean,dpr:number,bloom:boolean,shadows:boolean,shadowBodies:boolean,ao:boolean,simple:boolean,skyPass:boolean,oneSubmit:boolean,staticRefresh:boolean,bundles:boolean,fpsMax:number}>} init
  * @param {(flags: object) => void} [onChange]
  */
 export function createPerfFlags(init = {}, onChange) {
@@ -97,6 +100,7 @@ export function createPerfFlags(init = {}, onChange) {
     bloom: init.bloom !== false,
     shadows: init.shadows !== false,
     shadowBodies: init.shadowBodies !== false,
+    ao: init.ao !== false,
     simple: !!init.simple,
     skyPass: init.skyPass !== false,
     oneSubmit: init.oneSubmit !== false,
@@ -144,6 +148,8 @@ export function createPerfFlags(init = {}, onChange) {
         return setBool('shadows', args[0], 'r_shadows');
       case 'r_shadow_bodies':
         return setBool('shadowBodies', args[0], 'r_shadow_bodies');
+      case 'r_ao':
+        return setBool('ao', args[0], 'r_ao');
       case 'r_simple':
         return setBool('simple', args[0], 'r_simple');
       case 'r_skypass':

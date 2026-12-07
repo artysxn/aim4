@@ -54,8 +54,16 @@ export const INDEX_VERSION = 3;
  * Economy classes a scan stays inside. Full buy covers both stored digits
  * (4 and 5, with and without an AWP).
  */
-export const ECON_CLASSES = ['pistol', 'eco', 'half', 'force', 'full'];
-const ECON_LABELS = { pistol: 'Pistol', eco: 'Eco', half: 'Half buy', force: 'Force buy', full: 'Full buy' };
+// Indexed by buyBucket: 5 never comes out of it (it folds into full), 6 is a hero buy.
+export const ECON_CLASSES = ['pistol', 'eco', 'half', 'force', 'full', '', 'hero'];
+const ECON_LABELS = {
+  pistol: 'Pistol',
+  eco: 'Eco',
+  half: 'Half buy',
+  force: 'Force buy',
+  full: 'Full buy',
+  hero: 'Hero'
+};
 
 export function econClass(code) {
   return ECON_CLASSES[buyBucket(code)] || '';
@@ -176,12 +184,83 @@ export function dominanceOf(series, eps = 1) {
       anchor = v;
     }
   }
+  let sum = 0;
+  for (let i = 0; i < n; i++) sum += series[i];
   return {
     dominance: Math.max(0, Math.round(100 - drop)),
     drop: Math.round(drop),
     start: Math.round(series[0]),
-    end: Math.round(series[n - 1])
+    end: Math.round(series[n - 1]),
+    // What the score is ranked on: what the side kept (100 - drop, unrounded),
+    // ties broken by its average win chance over the round, which adds under 1.
+    raw: Math.max(0, 100 - drop) + sum / n / 101
   };
+}
+
+/**
+ * Raw dominance (dominanceOf's `raw`) at every percentile 0..100 of round
+ * wins: all 3,982 won rounds of the local library, measured 2026-12-05. Before
+ * the curve, 40% of wins read 90+ and the median win read 83.
+ */
+const DOMINANCE_QUANTILES = Object.freeze([
+  0.236, 0.429, 0.512, 0.611, 0.737, 4.808, 10.176, 15.396, 19.222, 22.281,
+  24.781, 27.364, 30.047, 33.201, 35.549, 37.755, 39.38, 41.117, 42.757, 45.164,
+  46.808, 48.908, 51.151, 52.734, 54.488, 56.073, 57.798, 59.453, 61.286, 62.304,
+  63.419, 64.912, 66.078, 67.057, 68.074, 68.898, 70.064, 71.199, 72.051, 72.98,
+  73.952, 74.792, 75.718, 76.551, 77.404, 78.235, 78.954, 79.858, 80.691, 81.676,
+  82.653, 83.465, 84.364, 85.032, 85.689, 86.458, 87.232, 87.822, 88.376, 89.091,
+  89.692, 90.226, 90.579, 91.167, 91.639, 91.967, 92.412, 92.859, 93.26, 93.576,
+  93.884, 94.191, 94.518, 94.775, 95.093, 95.432, 95.721, 96, 96.291, 96.562,
+  96.838, 96.996, 97.19, 97.366, 97.564, 97.835, 98.041, 98.199, 98.407, 98.619,
+  98.886, 99.165, 99.364, 99.6, 99.785, 99.944, 100.79, 100.901, 100.947, 100.966,
+  100.978
+]);
+
+/**
+ * The shown dominance of a win: where its raw score ranks among all wins,
+ * spread on a bell curve (mean 50, spread 17). Most wins read 35 to 65; 90+
+ * is about one win in a hundred. A side that lost reads 0, so a win reads at
+ * least 1.
+ */
+export function dominanceScore(raw) {
+  if (!Number.isFinite(raw)) return 0;
+  const q = DOMINANCE_QUANTILES;
+  let p;
+  if (raw <= q[0]) p = 0;
+  else if (raw >= q[q.length - 1]) p = 1;
+  else {
+    let lo = 0;
+    let hi = q.length - 1;
+    while (hi - lo > 1) {
+      const mid = (lo + hi) >> 1;
+      if (q[mid] <= raw) lo = mid;
+      else hi = mid;
+    }
+    const span = q[hi] - q[lo];
+    p = (lo + (span > 0 ? (raw - q[lo]) / span : 0.5)) / (q.length - 1);
+  }
+  const z = probit(Math.min(0.9995, Math.max(0.0005, p)));
+  return Math.max(1, Math.min(100, Math.round(50 + 17 * z)));
+}
+
+/** Inverse of the standard normal CDF (Acklam's approximation, error under 1e-9). */
+function probit(p) {
+  const a = [-39.69683028665376, 220.9460984245205, -275.9285104469687, 138.357751867269, -30.66479806614716, 2.506628277459239];
+  const b = [-54.47609879822406, 161.5858368580409, -155.6989798598866, 66.80131188771972, -13.28068155288572];
+  const c = [-0.007784894002430293, -0.3223964580411365, -2.400758277161838, -2.549732539343734, 4.374664141464968, 2.938163982698783];
+  const d = [0.007784695709041462, 0.3224671290700398, 2.445134137142996, 3.754408661907416];
+  const lowP = 0.02425;
+  if (p < lowP) {
+    const q = Math.sqrt(-2 * Math.log(p));
+    return (((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]) / ((((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1);
+  }
+  if (p > 1 - lowP) {
+    const q = Math.sqrt(-2 * Math.log(1 - p));
+    return -(((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]) / ((((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1);
+  }
+  const q = p - 0.5;
+  const r = q * q;
+  return ((((((a[0] * r + a[1]) * r + a[2]) * r + a[3]) * r + a[4]) * r + a[5]) * q) / (((((b[0] * r + b[1]) * r + b[2]) * r + b[3]) * r + b[4]) * r + 1);
 }
 
 /**
@@ -211,7 +290,7 @@ export function sidesDominance(series) {
   const tWon = t[t.length - 1] >= 50;
   const read = (values, won) => {
     const d = dominanceOf(withoutTrades(values));
-    return won ? d : { ...d, dominance: 0 };
+    return { ...d, dominance: won ? dominanceScore(d.raw) : 0 };
   };
   return { T: read(t, tWon), CT: read(t.map((v) => 100 - v), !tWon) };
 }
@@ -262,6 +341,7 @@ export function roundDominance(meta, ticks) {
   return {
     T: dom.T.dominance,
     CT: dom.CT.dominance,
+    raw: { T: dom.T.raw, CT: dom.CT.raw },
     winner: meta.winnerSide || sides[meta.winner === 2 ? 2 : 1] || '',
     teams: { T: teamOf('T'), CT: teamOf('CT') }
   };

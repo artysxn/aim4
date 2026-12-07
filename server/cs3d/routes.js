@@ -56,7 +56,7 @@ const filling = new Map();
 const sharedIndexChecked = new Set();
 
 /** Flat packs filled from the public bucket, not per-map bake output. */
-export const SHARED_CS3D_PACKS = new Set(['weapons', 'players', 'fx', 'bullets', 'sounds']);
+export const SHARED_CS3D_PACKS = new Set(['weapons', 'players', 'fx', 'bullets', 'sounds', 'blood']);
 
 export function sharedPackIndexRel(slug) {
   return slug === 'fx' ? 'fx.json' : 'manifest.json';

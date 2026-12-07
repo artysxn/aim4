@@ -5,7 +5,7 @@
 // ---------------------------------------------------------------------------
 
 import { normalizePlayerName } from './teamStandings.js';
-import { teamNameKey } from './statsMath.js';
+import { demoPassesDate, teamNameKey } from './statsMath.js';
 
 /** Demo ids featuring a player, newest first. */
 export function demosForPlayer(roster, playerId) {
@@ -129,4 +129,38 @@ export function demosForMap(roster, map) {
     .filter((d) => d.m === want || !d.m)
     .sort((a, b) => b.u - a.u)
     .map((d) => d.id);
+}
+
+/**
+ * Matches per map in the catalogue: the map menus' counts. '' is every map.
+ *
+ * @param {object} roster  fetchRoster's answer
+ * @param {{ ids?: Iterable<string> | null, players?: string[], dateFrom?: string, dateTo?: string }} [o]
+ *   ids: only these demos (a page's scope); players: demos any of them sat in;
+ *   the dates as the Database's window reads them (the upload time).
+ * @returns {Map<string, number> | null}  null with no catalogue yet
+ */
+export function rosterMapCounts(roster, { ids = null, players = [], dateFrom = '', dateTo = '' } = {}) {
+  if (!roster?.demos) return null;
+  const only = ids ? new Set(ids) : null;
+  const seats = new Set();
+  if (players?.length) {
+    const want = new Set(players.map(String));
+    (roster.players || []).forEach((p, at) => {
+      if (want.has(String(p.i))) seats.add(at);
+    });
+  }
+  const counts = new Map([['', 0]]);
+  for (const d of roster.demos) {
+    if (only && !only.has(d.id)) continue;
+    if ((dateFrom || dateTo) && !demoPassesDate({ uploadedAt: d.u }, { dateFrom, dateTo })) continue;
+    if (players?.length) {
+      let hit = false;
+      for (let i = 0; i < (d.p || []).length && !hit; i += 2) hit = seats.has(d.p[i]);
+      if (!hit) continue;
+    }
+    counts.set('', counts.get('') + 1);
+    if (d.m) counts.set(d.m, (counts.get(d.m) || 0) + 1);
+  }
+  return counts;
 }

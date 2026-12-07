@@ -36,6 +36,7 @@ import { HULL_STAND, HULL_DUCK, EYE_STAND, EYE_DUCK, HULL_HALF_WIDE } from '../.
 import { hudLoadout, inventoryAt, bareWeapon } from '../replays/viewer/equipmentIcons.js';
 import { demoSprayPunch, shotsByPlayer } from './demoRecoil.js';
 import { markXrayObject, xrayIconList } from './xray.js';
+import { showBody } from './bodyShadows.js';
 import {
   consumeForward,
   resolveDemoHit,
@@ -289,7 +290,7 @@ export class DemoView {
     const out = [];
     for (let slot = 0; slot < (h.playerCount || 10); slot++) {
       const bodyState = this._bodies[slot];
-      const obj = bodyState.model?.group?.visible
+      const obj = bodyState.model?.group?.visible && !bodyState.model.group.userData.cs3dShadowOnly
         ? bodyState.model.group
         : bodyState.group.visible
           ? bodyState.group
@@ -614,7 +615,7 @@ export class DemoView {
           });
           m.group.position.set(pose.x, pose.z, -pose.y);
           m.update(demoDt);
-          m.group.visible = visible;
+          showBody(m.group, visible ? 'shown' : 'hidden');
         } else {
           if (bodyState.model) bodyState.model.group.visible = false;
           bodyState.group.visible = visible;
@@ -714,7 +715,8 @@ export class DemoView {
         });
         m.group.position.set(x, z, -y);
         m.update(demoDt);
-        m.group.visible = visible;
+        // Through this player's eyes the body is not drawn, but its shadow is.
+        showBody(m.group, visible ? 'shown' : 'shadow');
       } else {
         if (bodyState.model) bodyState.model.group.visible = false;
         const g = bodyState.group;

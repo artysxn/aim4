@@ -1,7 +1,17 @@
 // Run: node src/cs3d/soundEvents.test.js
 
 import assert from 'node:assert/strict';
-import { audibleRange, curveGain, eventFiles, resolveVoices, shotEvent } from './soundEvents.js';
+import {
+  airAbsorption,
+  audibleRange,
+  curveGain,
+  eventFiles,
+  mixGain,
+  occlusionBands,
+  resolveVoices,
+  shotEvent,
+  stereoShare
+} from './soundEvents.js';
 
 // The AK's two events as the game ships them (curves from
 // soundevents/game_sounds_weapons.vsndevts_c).
@@ -113,5 +123,64 @@ assert.equal(resolveVoices(manifest, 'Weapon_AK47.Single', 0, () => 1)[0].file, 
 
 assert.deepEqual(resolveVoices(manifest, 'nope', 0), []);
 assert.equal(resolveVoices(manifest, 'Loop', 0).length, 1, 'a cycle of children plays once');
+
+// ---- mix, stereo, air, walls -------------------------------------------------
+
+{
+  const m = {
+    mix: { Weapons: 0.6, Footsteps: 0.8 },
+    events: {
+      Shot: {
+        files: ['s.m4a'],
+        children: [],
+        volume: 1,
+        pitch: 1,
+        curve: [],
+        mixgroup: 'Weapons',
+        stereo: [[35, 1], [300, 0]],
+        occlusion: 0.6,
+        occlusionFreq: 1,
+        air: 1
+      },
+      Plain: { files: ['p.m4a'], children: [], volume: 1, pitch: 1, curve: [], mixgroup: 'Nope' }
+    }
+  };
+  assert.equal(mixGain(m, 'Weapons'), 0.6);
+  assert.equal(mixGain(m, 'Nope'), 1, 'a group the mix does not list plays at 1');
+  assert.equal(mixGain(null, 'Weapons'), 1);
+
+  const [near] = resolveVoices(m, 'Shot', 0, () => 0);
+  assert.equal(near.gain, 0.6, 'the mix group is part of the gain');
+  assert.equal(near.stereo, 1, "the watched player's own shot is the file's own stereo");
+  const [far] = resolveVoices(m, 'Shot', 1000, () => 0);
+  assert.equal(far.stereo, 0, 'a shot across the map is placed in the world');
+  assert.ok(Math.abs(resolveVoices(m, 'Shot', 167.5, () => 0)[0].stereo - 0.5) < 1e-9, 'halfway through the blend');
+  assert.equal(resolveVoices(m, 'Plain', 0, () => 0)[0].stereo, 0, 'no stereo curve: always placed');
+  assert.equal(near.occlusion, 0.6);
+  assert.equal(near.air, 1);
+
+  assert.equal(stereoShare(null, 0), 0);
+  assert.equal(stereoShare({ stereo: [[50, 1], [60, 0]] }, 55), 0.5);
+}
+
+{
+  const none = airAbsorption(1000, 0);
+  assert.deepEqual(none, { low: 1, mid: 1, high: 1 }, 'mix 0 leaves the sound alone');
+  const here = airAbsorption(0, 1);
+  assert.deepEqual(here, { low: 1, mid: 1, high: 1 });
+  const far = airAbsorption(2000, 1); // ~51 m
+  assert.ok(far.high < far.mid && far.mid < far.low, 'the top end goes first');
+  assert.ok(Math.abs(far.high - Math.exp(-0.0182 * 50.8)) < 1e-9);
+}
+
+{
+  assert.deepEqual(occlusionBands(0, 0.6), { low: 1, mid: 1, high: 1 }, 'a clear line changes nothing');
+  assert.deepEqual(occlusionBands(1, 0), { low: 1, mid: 1, high: 1 }, 'an event that ignores walls');
+  const wall = occlusionBands(1, 0.6, 1);
+  assert.ok(Math.abs(wall.low - 0.46) < 1e-9);
+  assert.ok(wall.high < wall.mid && wall.mid < wall.low, 'a wall takes more of the top');
+  const half = occlusionBands(0.5, 0.6, 1);
+  assert.ok(half.low > wall.low && half.low < 1, 'partly blocked is in between');
+}
 
 console.log('soundEvents.test: ok');

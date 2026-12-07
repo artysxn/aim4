@@ -30,7 +30,8 @@ export class ScoutError extends Error {}
 
 /** The stored buy buckets a word stands for (shared/roundId.js): 0 pistol, 1 eco, 2 half, 3 force, 4 full. */
 const BUY_WORDS = { pistol: [0], eco: [1], half: [2], force: [3], full: [4], low: [1, 2, 3], bought: [2, 3, 4], any: null };
-const BUY_NAMES = ['pistol', 'eco', 'half', 'force', 'full'];
+// By stored digit: 5 is the legacy full buy + AWP, 6 a hero buy.
+const BUY_NAMES = ['pistol', 'eco', 'half', 'force', 'full', 'full', 'hero'];
 export const HIT_KINDS = ['execute', 'split', 'rush', 'contact', 'no-hit'];
 const ENDINGS = ['elimination', 'bomb', 'defuse', 'time'];
 const KNOWN = new Set([

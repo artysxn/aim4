@@ -77,6 +77,17 @@ export const VIEWMODEL_ENV_INTENSITY = 0.28;
  * map, without knowing anything about that map's numbers.
  */
 export const VIEWMODEL_SUN = 0.7 * Math.PI;
+/**
+ * The pass's light when its materials are the bodies' own (`ViewModel.materialFor`):
+ * the map's numbers, times this.
+ *
+ * One, and that is the point. The fill-and-key rig above put a rifle on screen
+ * at under half the brightness of the same rifle in a bot's hands a step away
+ * (measured: 0.7π of sun against the map's 5, a fill of 1.6/π of the ambient
+ * against all of it), so the gun read as a dark cut-out pasted over a sunlit
+ * street. In the game the two are lit by the same thing.
+ */
+export const VIEWMODEL_MAP_LIGHT = 1;
 /** Half-width of the viewmodel pass's shadow frustum, in Source units. */
 const VM_SHADOW_EXTENT = 30;
 /** How far out the pass's sun sits. Only the direction matters to the shading;
@@ -514,6 +525,12 @@ export class ViewModel {
     this.group.add(this.rig);
 
     this.side = 'T';
+    /**
+     * Loader material → the material this pass draws it with, when the owner
+     * sets one (PlayerModels.viewMaterial: the bodies' light). Left null the
+     * arms and guns keep the loader's standard materials.
+     */
+    this.materialFor = null;
     this.weapon = null; // the table row
     this.weaponName = '';
     /** Counts setWeapon calls: only the latest may mount what it fetched. */
@@ -587,6 +604,7 @@ export class ViewModel {
       this.rig.remove(this.arms);
     }
     this.arms = cloneSkinned(tmpl);
+    this._dress(this.arms);
     this.rig.add(this.arms);
     // Rooted at the rig, not the arms: a viewmodel clip drives TWO skeletons.
     // The arms are one; the weapon's own bones are the other, and they are a
@@ -687,6 +705,15 @@ export class ViewModel {
     this.group.updateMatrixWorld(true);
   }
 
+  /** Swap a fresh clone's loader materials for this pass's own (`materialFor`). */
+  _dress(object) {
+    const pick = this.materialFor;
+    if (!pick || !object) return;
+    object.traverse((o) => {
+      if (o.isMesh && o.material && !Array.isArray(o.material)) o.material = pick(o.material) || o.material;
+    });
+  }
+
   /** Cull side for the current hand; see setHand. Call after new meshes arrive. */
   _applyCull() {
     const mirrored = this.hand === 'left';
@@ -730,8 +757,12 @@ export class ViewModel {
    * Hold a weapon by its bare name. Plays the draw, and blocks firing for the
    * table's deploy duration — the pull-out the operator asked for, at the
    * game's own timing.
+   *
+   * `lock: false` plays the draw without the block: a replay's shots are what
+   * happened, and a wall-clock lockout would drop the ones that land inside it
+   * at a playback speed other than 1x.
    */
-  async setWeapon(name, { draw = true } = {}) {
+  async setWeapon(name, { draw = true, lock = true } = {}) {
     const bare = String(name || '').replace(/^weapon_/, '');
     if (bare === this.weaponName) return;
     const stats = this.assets.stats(bare);
@@ -750,6 +781,10 @@ export class ViewModel {
     }
     this.actions.clear();
     this.mixer?.stopAllAction();
+    // Nothing is playing until the new weapon's first clip starts, and the
+    // last weapon's stopped action must not read as this one's draw.
+    this._current = null;
+    this._currentAction = '';
     // And drop the mixer's cached bindings with them. Every weapon's skeleton
     // uses the same bone names (`weapon`, `trigger`, `magazine`), so a binding
     // cached against the rig would still be pointing at the LAST gun's bone of
@@ -783,6 +818,7 @@ export class ViewModel {
         );
       }
       this.weaponModel = cloneSkinned(model);
+      this._dress(this.weaponModel);
       // Still on the mount, even now that the weapon brings its own skeleton.
       //
       // A clip carries the weapon's bones as a SIBLING of the arms', both at
@@ -802,7 +838,7 @@ export class ViewModel {
     // duration. Storing the duration made the lockout expire the moment
     // `performance.now()/1000` passed it — about one second after the page
     // loaded — so every draw after that was interruptible on the first click.
-    this.nextAttack = draw ? performance.now() / 1000 + (stats.deploy || 0) : 0;
+    this.nextAttack = draw && lock ? performance.now() / 1000 + (stats.deploy || 0) : 0;
     // Fade 0, same reasoning as setSide: stopAllAction/uncacheRoot above left
     // nothing to cross-fade from, and a fade-in needs mixer TIME to reach
     // weight 1 — a paused demo hands update() dt 0 forever, so the 0.06 fade
@@ -858,7 +894,20 @@ export class ViewModel {
     a.play();
     this._current = a;
     this._currentLoops = loop;
+    this._currentAction = action;
     return a;
+  }
+
+  /**
+   * How far the draw on screen has got: `{ time, duration }` in the clip's
+   * own seconds, or null when the draw is not what is playing (not started
+   * yet, finished, or cut off by a shot). The replay times the pull-out's
+   * sounds off this, so they follow the animation at any playback speed.
+   */
+  drawProgress() {
+    const a = this._current;
+    if (!a || this._currentAction !== 'draw') return null;
+    return { time: a.time, duration: a.getClip().duration };
   }
 
   /**

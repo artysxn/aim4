@@ -24,6 +24,8 @@ import { buyBucket, econHasAwp, isEqualBuyRound, parseRoundId } from './roundId.
  * @property {number} [econB]         other side of an unordered economy pair
  * @property {boolean} [hasAwpA]      econA side must have had an AWP (digit 5)
  * @property {boolean} [hasAwpB]      econB side must have had an AWP (digit 5)
+ * @property {boolean} [econOrdered]  with `teams`: econA is the selected team's buy, econB the
+ *   other side's. Rounds where both or neither side is selected stay unordered.
  * @property {boolean} [equalBuy]     pistol/half/full vs same (AWP ignored)
  * @property {number[]} [teamEconomies] econ buckets for `teamEconomyOf` only
  * @property {string} [teamEconomyOf] team id the `teamEconomies` filter applies to
@@ -122,6 +124,7 @@ export function compileQuery(query = {}) {
   const hasAwpA = Boolean(query.hasAwpA);
   const hasAwpB = Boolean(query.hasAwpB);
   const anyEconPair = econA !== undefined || econB !== undefined || hasAwpA || hasAwpB;
+  const econOrdered = Boolean(query.econOrdered);
   const equalBuy = Boolean(query.equalBuy);
 
   const teamEconomyOf =
@@ -162,8 +165,19 @@ export function compileQuery(query = {}) {
     }
 
     // Unordered pair: "full buy vs eco" matches either seating of the two teams.
-    if (anyEconPair && !matchesEconPair(meta.econ1, meta.econ2, econA, econB, hasAwpA, hasAwpB)) {
-      return false;
+    if (anyEconPair) {
+      // Ordered: the selected team's buy is econA. Falls back to the unordered
+      // pair when both sides (or neither) are selected.
+      const s1 = econOrdered && teams ? teams.has(meta.team1) : false;
+      const s2 = econOrdered && teams ? teams.has(meta.team2) : false;
+      if (s1 !== s2) {
+        const ok = s1
+          ? econOrientationOk(meta.econ1, meta.econ2, econA, econB, hasAwpA, hasAwpB)
+          : econOrientationOk(meta.econ2, meta.econ1, econA, econB, hasAwpA, hasAwpB);
+        if (!ok) return false;
+      } else if (!matchesEconPair(meta.econ1, meta.econ2, econA, econB, hasAwpA, hasAwpB)) {
+        return false;
+      }
     }
 
     if (equalBuy && !isEqualBuyRound(meta.econ1, meta.econ2)) return false;

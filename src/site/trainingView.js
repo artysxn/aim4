@@ -17,9 +17,9 @@ import {
   SCENARIO_ICONS,
   PRECISION_ICON,
   SNIPING_ICON,
-  ALL_MODES_ICON,
-  LEADERBOARD_ICON
+  ALL_MODES_ICON
 } from '../aim4/icons.js';
+import { icon as dsIcon } from '../ui/icons.js';
 import { DEFAULT_ELO, eloFor } from '../lib/adaptiveElo.js';
 
 const CATEGORY_ICONS = {
@@ -78,7 +78,7 @@ export function initTrainingView({ escapeHtml, openLeaderboards }) {
       <div class="training-row-actions">
         ${playCells}
         <button type="button" class="training-cell training-cell-icon" data-lb-mode="${key}" title="${escapeHtml(meta.title)} leaderboard" aria-label="${escapeHtml(meta.title)} leaderboard">
-          <img src="${LEADERBOARD_ICON}" alt="" width="15" height="15" />
+          ${dsIcon('leaderboards', { size: 18 })}
         </button>
       </div>
     </div>`;

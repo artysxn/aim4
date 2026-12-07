@@ -7,6 +7,11 @@
 // count updates over a full library as fast as a directory listing.
 // ---------------------------------------------------------------------------
 
+import { icon as dsIcon } from '../ui/icons.js';
+import { mapCountHtml, mapEmptyClass, pagerNavHtml } from '../ui/controls.js';
+import { selectionActive, selectionFromParams, selectionToParams } from '../replays/stats/zoneSelection.js';
+import { rosterMapCounts } from '../replays/shared/rosterQuery.js';
+import { fileForRound, readViewerLink, viewerHref } from '../replays/shared/viewerLink.js';
 import {
   deleteDemo,
   deletePlaylist,
@@ -27,6 +32,7 @@ import {
   setDemoVisibility,
   uploadDemo,
   uploadImport,
+  fetchRoster,
   fetchVrsRanks
 } from '../replays/api.js';
 import {
@@ -43,10 +49,13 @@ import { formatMatchScore, orientMatchSides } from '../replays/shared/matchSides
 import {
   demoPassesRank,
   hasRankFilter,
+  getVrsRankTable,
   placeRankMenu,
   rankFilterHtml,
   rankNameKey,
-  syncRankSummary
+  rankOfName,
+  syncRankSummary,
+  UNRANKED_RANK
 } from '../replays/shared/vrsRanks.js';
 import { openingSituation, SITUATION_OPTIONS } from '../replays/shared/openingSituation.js';
 import { findRoundDecided } from '../replays/coach/roundDecided.js';
@@ -62,7 +71,8 @@ import {
 } from '../replays/statsCache.js';
 import commentsIcon from '../icons/demos_comments.svg?raw';
 import bookmarkIcon from '../icons/demos_bookmarks_added.svg?raw';
-import { mbWrap } from '../icons/menubuttons.js';
+import { mbIcon, mbWrap } from '../icons/menubuttons.js';
+import { cutsPickerHtml, cutsTeams } from '../replays/viewer/killCutsPicker.js';
 import { spinnerHtml, watchSlowLoad } from '../lib/spinner.js';
 import { yieldToPaint } from '../lib/frameBudget.js';
 import { createRangeSlider } from '../lib/rangeSlider.js';
@@ -496,13 +506,17 @@ export function initReplaysView({ auth = null, escapeHtml, pathForPage = null, o
     return s.slice(0, 2).toUpperCase() || '?';
   }
 
+  const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+  /** "Oct 5th, 2026". */
   function formatWhen(ts) {
     if (!ts) return '-';
     const d = new Date(ts);
     if (Number.isNaN(d.getTime())) return '-';
-    const pad = (n) => String(n).padStart(2, '0');
-    const yy = String(d.getFullYear()).slice(-2);
-    return `${pad(d.getDate())}.${pad(d.getMonth() + 1)}.${yy}`;
+    const day = d.getDate();
+    const teen = day % 100 >= 11 && day % 100 <= 13;
+    const ord = teen ? 'th' : ['th', 'st', 'nd', 'rd'][day % 10] || 'th';
+    return `${MONTHS[d.getMonth()]} ${day}${ord}, ${d.getFullYear()}`;
   }
 
   /**
@@ -535,6 +549,11 @@ export function initReplaysView({ auth = null, escapeHtml, pathForPage = null, o
     const c2 = teamCrestColors(key2);
     const fk1 = resolveFilterKey(ids.id1, t1);
     const fk2 = resolveFilterKey(ids.id2, t2);
+    // VRS rank in quiet gray beside the name; nothing for a team off the ladder.
+    const rankHtml = (name) => {
+      const rank = rankOfName(name, getVrsRankTable());
+      return rank && rank < UNRANKED_RANK ? `<span class="rp-side-rank" title="VRS rank">#${rank}</span>` : '';
+    };
     return `
       <div class="rp-row-match">
         <div class="rp-side home">
@@ -544,6 +563,7 @@ export function initReplaysView({ auth = null, escapeHtml, pathForPage = null, o
           <button type="button" class="rp-side-name" data-filter-team="${escapeHtml(
             fk1
           )}" title="Filter by ${escapeHtml(t1)}">${escapeHtml(t1)}</button>
+          ${rankHtml(t1)}
         </div>
         <div class="rp-score">${escapeHtml(score)}</div>
         <div class="rp-side away">
@@ -553,12 +573,13 @@ export function initReplaysView({ auth = null, escapeHtml, pathForPage = null, o
           <button type="button" class="rp-side-name" data-filter-team="${escapeHtml(
             fk2
           )}" title="Filter by ${escapeHtml(t2)}">${escapeHtml(t2)}</button>
+          ${rankHtml(t2)}
         </div>
       </div>`;
   }
 
   function deleteIconHtml() {
-    return `<svg viewBox="0 -960 960 960" width="16" height="16" fill="currentColor"><path d="M280-120q-33 0-56.5-23.5T200-200v-520h-40v-80h200v-40h240v40h200v80h-40v520q0 33-23.5 56.5T680-120H280Zm400-600H280v520h400v-520ZM360-280h80v-360h-80v360Zm160 0h80v-360h-80v360ZM280-720v520-520Z"/></svg>`;
+    return dsIcon('delete', { size: 18 });
   }
 
   function statsIconHtml() {
@@ -567,7 +588,7 @@ export function initReplaysView({ auth = null, escapeHtml, pathForPage = null, o
 
   /** The play control is a real link, so Ctrl/middle-click or "open in new tab" gives the match its own tab. */
   function demoHref(escapedId) {
-    return `/demos?demo=${escapedId}`;
+    return viewerHref({ demoId: escapedId, whole: true }) || `/demos?demo=${escapedId}`;
   }
 
   /** A click on a play link that the browser (or the desktop app) should open in a new tab instead. */
@@ -589,12 +610,11 @@ export function initReplaysView({ auth = null, escapeHtml, pathForPage = null, o
           )}" title="Filter by ${escapeHtml(label)}">${escapeHtml(label)}</button>`
         : '';
     }
-    return `<button type="button" class="rp-map-filter" data-filter-map="${escapeHtml(
+    return `<button type="button" class="rp-map-filter rp-map-pill" data-filter-map="${escapeHtml(
       mapCode
     )}" title="Filter by ${escapeHtml(label)}">
-      <img class="rp-map-icon" src="${escapeHtml(src)}" alt="${escapeHtml(
-        label
-      )}" width="20" height="20" loading="lazy" draggable="false" />
+      <img class="rp-map-icon" src="${escapeHtml(src)}" alt="" width="22" height="22" loading="lazy" draggable="false" />
+      <span class="rp-map-name">${escapeHtml(label)}</span>
     </button>`;
   }
 
@@ -621,15 +641,10 @@ export function initReplaysView({ auth = null, escapeHtml, pathForPage = null, o
     if (top?.name && Number.isFinite(top.rating)) {
       parts.push(
         `<span class="rp-demo-fact top" title="Best rating in this match">
+          ${mbIcon('won', 14)}
           <span class="rp-demo-fact-name">${escapeHtml(top.name)}</span>
           <span class="rp-demo-fact-value">${top.rating.toFixed(2)}</span>
         </span>`
-      );
-    }
-    const views = Number(d?.views) || 0;
-    if (views > 0) {
-      parts.push(
-        `<span class="rp-demo-fact views" title="Rounds opened from this match">${views}</span>`
       );
     }
     const tags = Array.isArray(d?.tags) ? d.tags : [];
@@ -641,9 +656,9 @@ export function initReplaysView({ auth = null, escapeHtml, pathForPage = null, o
   }
 
   const VISIBILITY_OPTIONS = [
-    { key: 'public', label: 'Public', note: 'Anyone on the site can watch it.' },
-    { key: 'unlisted', label: 'Unlisted', note: 'Your team, and anyone with the link.' },
-    { key: 'private', label: 'Private', note: 'Only you, link or not.' }
+    { key: 'public', label: 'Public', icon: 'public', note: 'Anyone on the site can watch it.' },
+    { key: 'unlisted', label: 'Unlisted', icon: 'eye-off', note: 'Your team, and anyone with the link.' },
+    { key: 'private', label: 'Private', icon: 'private', note: 'Only you, link or not.' }
   ];
 
   function readUploadVisibility() {
@@ -658,16 +673,19 @@ export function initReplaysView({ auth = null, escapeHtml, pathForPage = null, o
 
   let uploadVisibility = readUploadVisibility();
 
-  function visSegHtml(current, { demoId = '', aria = 'Visibility' } = {}) {
-    return `<div class="rp-seg rp-mine-vis-seg" role="group" aria-label="${escapeHtml(aria)}">
+  function visSegHtml(current, { demoId = '', aria = 'Visibility', labels = false } = {}) {
+    return `<div class="rp-seg rp-mine-vis-seg${labels ? '' : ' is-icons'}" role="group" aria-label="${escapeHtml(aria)}">
       ${VISIBILITY_OPTIONS.map((o) => {
         const on = current === o.key;
         const bind = demoId
           ? `data-set-visibility="${escapeHtml(demoId)}" data-vis="${o.key}"`
           : `data-upload-visibility="${o.key}"`;
+        const tip = `${o.label}: ${o.note}`;
         return `<button type="button" class="rp-seg-btn vis-${o.key}${on ? ' active' : ''}" ${bind} title="${escapeHtml(
-          o.note
-        )}" aria-pressed="${on ? 'true' : 'false'}">${escapeHtml(o.label)}</button>`;
+          tip
+        )}" aria-label="${escapeHtml(o.label)}" aria-pressed="${on ? 'true' : 'false'}">${dsIcon(o.icon, { size: 18 })}${
+          labels ? `<span>${escapeHtml(o.label)}</span>` : ''
+        }</button>`;
       }).join('')}
     </div>`;
   }
@@ -675,7 +693,8 @@ export function initReplaysView({ auth = null, escapeHtml, pathForPage = null, o
   function renderUploadVis() {
     if (!uploadVisEl) return;
     uploadVisEl.innerHTML = visSegHtml(uploadVisibility, {
-      aria: 'Visibility for new uploads'
+      aria: 'Visibility for new uploads',
+      labels: true
     });
   }
 
@@ -850,16 +869,26 @@ export function initReplaysView({ auth = null, escapeHtml, pathForPage = null, o
    * is parsed again, and without this stamp there is nothing on the page that
    * says so.
    */
-  function parserStampHtml(d) {
+  function parserStampTitle(d) {
     const rev = Number(d?.parser?.revision);
     const ver = String(d?.parser?.version || '').trim();
     const parts = [];
     if (Number.isFinite(rev) && rev > 0) parts.push(String(rev));
     if (ver && ver !== 'unknown') parts.push(ver);
-    if (!parts.length) return '';
-    return `<span class="rp-mine-parser" title="Adapter revision and parser version">${escapeHtml(
-      parts.join(' · ')
-    )}</span>`;
+    return parts.length ? `Parser ${parts.join(' · ')}` : '';
+  }
+
+  function mineCrestHtml(id, name) {
+    const c = teamCrestColors(teamColorKey(id, name));
+    return `<span class="rp-crest" style="background:${c.bg};color:${c.fg}">${escapeHtml(initials(name))}</span>`;
+  }
+
+  function mineMapHtml(code, name) {
+    const src = mapIcon(code);
+    if (!name && !src) return '';
+    return `<span class="rp-map-pill rp-mine-map-pill">${
+      src ? `<img class="rp-map-icon" src="${escapeHtml(src)}" alt="" width="22" height="22" loading="lazy" draggable="false" />` : ''
+    }<span class="rp-map-name">${escapeHtml(name || code)}</span></span>`;
   }
 
   function renderMine() {
@@ -903,29 +932,32 @@ export function initReplaysView({ auth = null, escapeHtml, pathForPage = null, o
         const mapName = d.mapName || (d.map ? MAPS[d.map]?.name : '') || '';
         const visibility = demoVisibility(d);
         const checked = selectedMine.has(d.id);
+        const sides = demoMatchSides(d);
+        const stamp = parserStampTitle(d);
         return `
         <tr data-id="${id}" class="${checked ? 'is-selected' : ''}" tabindex="0">
           <td class="rp-mine-check">
             <input type="checkbox" data-mine-check="${id}" ${checked ? 'checked' : ''} aria-label="Select demo" />
           </td>
-          <td class="rp-mine-when">
+          <td class="rp-mine-when"${stamp ? ` title="${escapeHtml(stamp)}"` : ''}>
             ${escapeHtml(formatWhen(d.uploadedAt || d.parsedAt))}
-            ${parserStampHtml(d)}
           </td>
+          <td class="rp-mine-map">${mineMapHtml(d.map, mapName)}</td>
           <td class="rp-mine-match">
             <div class="rp-mine-teams">
+              ${mineCrestHtml(sides.id1, d.team1?.name || sides.t1)}
               <input class="site-input rp-mine-team-input" data-set-team="1" data-demo="${id}"
                 maxlength="48" value="${escapeHtml(d.team1?.name || '')}" aria-label="Team 1" />
               <span class="rp-mine-vs">vs</span>
+              ${mineCrestHtml(sides.id2, d.team2?.name || sides.t2)}
               <input class="site-input rp-mine-team-input" data-set-team="2" data-demo="${id}"
                 maxlength="48" value="${escapeHtml(d.team2?.name || '')}" aria-label="Team 2" />
             </div>
           </td>
-          <td class="rp-mine-map">${escapeHtml(mapName)}</td>
           <td class="rp-mine-tags">
-            <input class="site-input rp-mine-tag-input" data-set-tags="${id}"
+            <label class="rp-mine-tag-field">${dsIcon('category', { size: 16 })}<input class="site-input rp-mine-tag-input" data-set-tags="${id}"
               value="${escapeHtml((d.tags || []).join(', '))}"
-              placeholder="Tags" title="Comma separated. Your own labels." />
+              placeholder="Tags" title="Comma separated. Your own labels." /></label>
           </td>
           <td class="rp-mine-vis">${visSegHtml(visibility, { demoId: d.id })}</td>
           <td class="rp-mine-actions">
@@ -942,21 +974,7 @@ export function initReplaysView({ auth = null, escapeHtml, pathForPage = null, o
     const pager = usePages
       ? `<div class="rp-mine-pager">
           <span class="rp-mine-pager-meta">${from}–${to} of ${total}</span>
-          <div class="rp-mine-pager-btns">
-            <button type="button" class="btn btn-sm" data-mine-page="1"${
-              minePage <= 1 ? ' disabled' : ''
-            }>First</button>
-            <button type="button" class="btn btn-sm" data-mine-page="${minePage - 1}"${
-              minePage <= 1 ? ' disabled' : ''
-            }>Prev</button>
-            <span class="rp-mine-pager-page">Page ${minePage} / ${pages}</span>
-            <button type="button" class="btn btn-sm" data-mine-page="${minePage + 1}"${
-              minePage >= pages ? ' disabled' : ''
-            }>Next</button>
-            <button type="button" class="btn btn-sm" data-mine-page="${pages}"${
-              minePage >= pages ? ' disabled' : ''
-            }>Last</button>
-          </div>
+          ${pagerNavHtml({ page: minePage, pages, attr: 'data-mine-page' })}
         </div>`
       : '';
 
@@ -974,7 +992,7 @@ export function initReplaysView({ auth = null, escapeHtml, pathForPage = null, o
                     allSelected ? 'Deselect page' : 'Select page'
                   }" aria-label="${allSelected ? 'Deselect page' : 'Select page'}" />
                 </th>
-                <th>Uploaded</th><th>Match</th><th>Map</th><th>Tags</th><th>Visibility</th><th></th>
+                <th>Uploaded</th><th>Map</th><th>Match</th><th>Tags</th><th>Visibility</th><th></th>
               </tr></thead>
               <tbody>${rows}</tbody>
             </table>${pager}`
@@ -1126,24 +1144,16 @@ export function initReplaysView({ auth = null, escapeHtml, pathForPage = null, o
 
   /**
    * Open one whole match in the timeline: the library's play button, and the
-   * `/demos?demo=` link every per-match table row now carries on its date.
+   * whole-match link (`/demos?d=`, or the old `?demo=`) every per-match table
+   * row carries on its date.
    *
    * Its own function because the two entry points must not drift. Whether the
    * viewer gets the WHOLE match matters beyond the round list: statsDemoId is
    * what turns the live scoreboard and the coach on, and a link that opened the
    * same rounds without it would look identical and quietly lack both.
    */
-  async function openDemoById(id, { announce = false } = {}) {
-    const key = String(id || '').trim();
-    if (!key) return false;
-    let demo = demos.find((d) => d.id === key);
-    if (!demo) {
-      try {
-        demo = (await fetchDemo(key))?.demo || null;
-      } catch {
-        demo = null;
-      }
-    }
+  async function openDemoById(id, { announce = false, round = 0, moment = null, cuts = null } = {}) {
+    const demo = await findDemo(id);
     if (!demo) {
       // A click in the library can only miss on a demo that just went away; a
       // link can arrive for anything, so that case gets told.
@@ -1155,15 +1165,144 @@ export function initReplaysView({ auth = null, escapeHtml, pathForPage = null, o
       map: demo.map,
       tickRate: r.tickRate || demo.tickRate
     }));
+    // A d= link names the round to start on, and maybe a moment in it.
+    const startFile = fileForRound(list, round);
     // statsDemoId marks a full unspliced match: live scoreboard + coach.
     // Round picks / playlists omit it so those tools stay unavailable.
     launchViewer(
       list,
       'timeline',
       `${demo.team1?.name || 'Team 1'} vs ${demo.team2?.name || 'Team 2'}`,
-      { statsDemoId: demo.id }
+      { statsDemoId: demo.id, startAt: startFile ? { ...(moment || {}), file: startFile } : null, cuts }
     );
     return true;
+  }
+
+  /** A demo record by id: the loaded library first, then the server. Null when it cannot be read. */
+  async function findDemo(id) {
+    const key = String(id || '').trim();
+    if (!key) return null;
+    const loaded = demos.find((d) => d.id === key);
+    if (loaded) return loaded;
+    try {
+      return (await fetchDemo(key))?.demo || null;
+    } catch {
+      return null;
+    }
+  }
+
+  // ---- skull: one player's kills or deaths --------------------------------
+
+  /**
+   * The skull's pop-up on a match row: kills or deaths, then a player. Picking
+   * one opens the match on that player's kills (or deaths) only.
+   * `{ el, btn, demoId, demo, kind }` while open.
+   */
+  let cutsPop = null;
+
+  function closeCutsPop() {
+    if (!cutsPop) return;
+    cutsPop.el.remove();
+    cutsPop.btn.classList.remove('active');
+    cutsPop.btn.setAttribute('aria-expanded', 'false');
+    cutsPop = null;
+    document.removeEventListener('pointerdown', onCutsPopOutside, true);
+    document.removeEventListener('keydown', onCutsPopKey, true);
+    window.removeEventListener('resize', closeCutsPop);
+    window.removeEventListener('scroll', onCutsPopScroll, true);
+  }
+
+  function onCutsPopOutside(e) {
+    if (!cutsPop || cutsPop.el.contains(e.target) || cutsPop.btn.contains(e.target)) return;
+    closeCutsPop();
+  }
+
+  function onCutsPopKey(e) {
+    if (e.key !== 'Escape') return;
+    e.stopPropagation();
+    closeCutsPop();
+  }
+
+  /** It is pinned to the button, so a scroll of the list would leave it behind. */
+  function onCutsPopScroll(e) {
+    if (cutsPop && !cutsPop.el.contains(e.target)) closeCutsPop();
+  }
+
+  /** Under the button, right edges lined up; above it when there is no room below. */
+  function placeCutsPop() {
+    if (!cutsPop) return;
+    const { el, btn } = cutsPop;
+    const r = btn.getBoundingClientRect();
+    const w = el.offsetWidth;
+    const h = el.offsetHeight;
+    const left = Math.max(8, Math.min(window.innerWidth - w - 8, r.right - w));
+    let top = r.bottom + 6;
+    if (top + h > window.innerHeight - 8) top = Math.max(8, r.top - h - 6);
+    el.style.left = `${Math.round(left)}px`;
+    el.style.top = `${Math.round(top)}px`;
+  }
+
+  function renderCutsPop() {
+    if (!cutsPop) return;
+    const { el, demo, kind } = cutsPop;
+    const teams = cutsTeams(demo?.players || [], demo?.team1?.name, demo?.team2?.name);
+    el.innerHTML = !demo
+      ? spinnerHtml('Loading players', { size: 'sm' })
+      : teams.length
+        ? cutsPickerHtml({ teams, kind, escapeHtml })
+        : '<p class="kc-pop-msg">No players in this match</p>';
+    placeCutsPop();
+  }
+
+  function onCutsPopClick(e) {
+    if (!cutsPop) return;
+    const kindBtn = e.target.closest('[data-kc-kind]');
+    if (kindBtn) {
+      cutsPop.kind = kindBtn.dataset.kcKind === 'deaths' ? 'deaths' : 'kills';
+      renderCutsPop();
+      return;
+    }
+    const playerBtn = e.target.closest('[data-kc-player]');
+    const p = playerBtn && (cutsPop.demo?.players || []).find((x) => x.id === playerBtn.dataset.kcPlayer);
+    if (!p) return;
+    const { demoId, kind } = cutsPop;
+    closeCutsPop();
+    void openDemoById(demoId, {
+      cuts: { who: { id: p.id, steamId: p.steamId || '', name: p.name || '' }, kind }
+    });
+  }
+
+  async function toggleCutsPop(btn) {
+    const id = btn.dataset.demoCuts;
+    const same = cutsPop?.demoId === id;
+    closeCutsPop();
+    if (same || !id) return;
+    const el = document.createElement('div');
+    el.className = 'ds-pop kc-pop';
+    el.setAttribute('role', 'dialog');
+    el.setAttribute('aria-label', "One player's kills or deaths");
+    el.addEventListener('click', onCutsPopClick);
+    cutsPop = { el, btn, demoId: id, demo: null, kind: 'kills' };
+    btn.classList.add('active');
+    btn.setAttribute('aria-expanded', 'true');
+    document.body.appendChild(el);
+    renderCutsPop();
+    document.addEventListener('pointerdown', onCutsPopOutside, true);
+    document.addEventListener('keydown', onCutsPopKey, true);
+    window.addEventListener('resize', closeCutsPop);
+    window.addEventListener('scroll', onCutsPopScroll, true);
+    // A listing row may come without its roster: the full record has it.
+    let demo = await findDemo(id);
+    if (!demo?.players?.length) {
+      try {
+        demo = (await fetchDemo(id))?.demo || demo;
+      } catch {
+        /* the pop-up says there is no one to pick */
+      }
+    }
+    if (cutsPop?.el !== el) return;
+    cutsPop.demo = demo || { players: [] };
+    renderCutsPop();
   }
 
   async function handleDemoAction(target) {
@@ -1172,7 +1311,12 @@ export function initReplaysView({ auth = null, escapeHtml, pathForPage = null, o
     const retry = target.closest('[data-retry]');
     const rename = target.closest('[data-rename]');
     const demoStats = target.closest('[data-demo-stats]');
+    const demoCuts = target.closest('[data-demo-cuts]');
 
+    if (demoCuts) {
+      await toggleCutsPop(demoCuts);
+      return true;
+    }
     if (open) {
       await openDemoById(open.dataset.open);
       return true;
@@ -2213,6 +2357,20 @@ export function initReplaysView({ auth = null, escapeHtml, pathForPage = null, o
     </div>`;
   }
 
+  /** When the round was decided: midround or late. */
+  function decidedSegHtml() {
+    const btn = (p, label) =>
+      `<button type="button" class="rp-seg-btn${
+        filters.decidedPhases.has(p) ? ' active' : ''
+      }" data-adv-decided="${p}">${label}</button>`;
+    return `<div class="rp-filter-group">
+      <div class="rp-seg rp-seg-decided" role="group" aria-label="Round decided phase">
+        ${btn('mid', 'Decided Midround')}
+        ${btn('late', 'Decided Lateround')}
+      </div>
+    </div>`;
+  }
+
   function situationSegHtml(enabled) {
     if (!enabled) return '';
     return `<div class="rp-filter-group">
@@ -2262,8 +2420,7 @@ export function initReplaysView({ auth = null, escapeHtml, pathForPage = null, o
   function pruneRoundTypeFilters() {
     if (!roundFiltersEnabled()) {
       clearRoundTypeFilters();
-      // Side without a focused team only exists to drive round-type search.
-      if (filters.teams.size !== 1) filters.side = '';
+      if (!filters.teams.size) filters.side = '';
       return;
     }
     const map = roundFilterMap();
@@ -2276,17 +2433,18 @@ export function initReplaysView({ auth = null, escapeHtml, pathForPage = null, o
   }
 
   function roundTypeFilterHtml() {
+    if (filters.side !== 'T' && filters.side !== 'CT') return '';
     if (!roundFiltersEnabled()) {
       const off = (label) => `<div class="rp-filter-group">
         <div class="rp-typeahead">
           ${mbWrap(
             'menu',
             `<input type="search" class="site-input rp-filter-search" placeholder="${label}"
-            disabled title="Pick one map and a side first" aria-label="${label}" />`
+            disabled title="Pick one map first" aria-label="${label}" />`
           )}
         </div>
       </div>`;
-      return off('Round type…') + off('vs round type…');
+      return off('Round type') + off('Enemy round type');
     }
     const map = roundFilterMap();
     const ownSide = filters.side;
@@ -2313,42 +2471,48 @@ export function initReplaysView({ auth = null, escapeHtml, pathForPage = null, o
     return `
       <div class="rp-filter-group${ownOpen ? ' menu-open' : ''}">
         <div class="rp-typeahead" id="rp-round-own-typeahead">
-          ${mbWrap(
+          ${pickFieldHtml(
             'menu',
+            'roundOwn',
+            ownSelected,
             `<input type="search" class="site-input rp-filter-search" id="rp-round-own-search"
-            placeholder="${escapeHtml(ownSide)} rounds…" spellcheck="false" autocomplete="off"
-            value="${escapeHtml(roundOwnSearch)}" aria-label="${escapeHtml(ownSide)} rounds"
+            placeholder="Round type" spellcheck="false" autocomplete="off"
+            value="${escapeHtml(roundOwnSearch)}" aria-label="Round type"
             aria-expanded="${ownOpen ? 'true' : 'false'}" aria-haspopup="listbox" />`
           )}
           ${typeaheadMenuHtml('roundOwn', ownOptions, roundOwnSearch, { openOnEmpty: ownOpen })}
         </div>
-        ${selectedChipsHtml('roundOwn', ownSelected)}
       </div>
       <div class="rp-filter-group${oppOpen ? ' menu-open' : ''}">
         <div class="rp-typeahead" id="rp-round-opp-typeahead">
-          ${mbWrap(
+          ${pickFieldHtml(
             'menu',
+            'roundOpp',
+            oppSelected,
             `<input type="search" class="site-input rp-filter-search" id="rp-round-opp-search"
-            placeholder="vs ${escapeHtml(oppSide)} rounds…" spellcheck="false" autocomplete="off"
-            value="${escapeHtml(roundOppSearch)}" aria-label="vs ${escapeHtml(oppSide)} rounds"
+            placeholder="Enemy round type" spellcheck="false" autocomplete="off"
+            value="${escapeHtml(roundOppSearch)}" aria-label="Enemy round type"
             aria-expanded="${oppOpen ? 'true' : 'false'}" aria-haspopup="listbox" />`
           )}
           ${typeaheadMenuHtml('roundOpp', oppOptions, roundOppSearch, { openOnEmpty: oppOpen })}
         </div>
-        ${selectedChipsHtml('roundOpp', oppSelected)}
       </div>`;
   }
 
-  function selectedChipsHtml(group, items) {
-    if (!items.length) return '';
-    return `<div class="rp-chips rp-selected-chips">${items
+  /** A search field whose picked values sit inside it as plain text, before the
+   *  caret. Click a name to drop it; Backspace on an empty field drops the last. */
+  function pickFieldHtml(kind, group, picks, inputHtml) {
+    if (!picks.length) return mbWrap(kind, inputHtml);
+    const names = picks
       .map(
         ([value, label]) =>
-          `<button type="button" class="rp-chip active" data-group="${group}" data-value="${escapeHtml(
+          `<button type="button" class="rp-pick" data-group="${group}" data-value="${escapeHtml(
             String(value)
-          )}" title="Remove">${escapeHtml(label)}</button>`
+          )}" title="Remove">${escapeHtml(label)}${mbIcon('close', 14)}</button>`
       )
-      .join('')}</div>`;
+      .join('');
+    const input = inputHtml.replace(/\splaceholder="[^"]*"/, ' placeholder=""');
+    return `<div class="mb-control mb-control--${kind} rp-pick-field">${mbIcon(kind)}${names}${input}</div>`;
   }
 
   function typeaheadMenuHtml(group, options, query, { openOnEmpty = false } = {}) {
@@ -2384,18 +2548,65 @@ export function initReplaysView({ auth = null, escapeHtml, pathForPage = null, o
     return `${n} maps`;
   }
 
-  function mapMenuHtml() {
-    const items = Object.entries(MAPS)
+  /** The catalogue, for the map menu's counts while only the first page of demos is loaded. */
+  let mapRoster = null;
+  let mapRosterLoading = null;
+
+  /**
+   * Demos on each map, for the map menu. With the whole library loaded (any
+   * filter on), the demos the page's scope, tags, rank, teams and players keep;
+   * with only the first page, nothing is filtered, so the catalogue's count of
+   * the library is the answer. Null until that catalogue is in.
+   */
+  function mapCounts() {
+    if (libraryFull) {
+      const teamIds = filters.teams.size ? new Set(expandClusterKeys(filters.teams).map(String)) : null;
+      const counts = new Map([['', 0]]);
+      for (const d of scopedDemos()) {
+        if (teamIds && !teamIds.has(String(d.team1?.id || '')) && !teamIds.has(String(d.team2?.id || ''))) continue;
+        if (filters.players.size && !(d.players || []).some((p) => filters.players.has(p.id))) continue;
+        counts.set('', counts.get('') + 1);
+        if (d.map) counts.set(d.map, (counts.get(d.map) || 0) + 1);
+      }
+      return counts;
+    }
+    if (!mapRoster && !mapRosterLoading) {
+      mapRosterLoading = fetchRoster()
+        .then((res) => {
+          mapRoster = res;
+          const menu = filtersEl?.querySelector('#rp-map-multi .rp-multi-menu');
+          if (menu) menu.innerHTML = mapRowsHtml();
+        })
+        .catch(() => {})
+        .finally(() => {
+          mapRosterLoading = null;
+        });
+    }
+    return rosterMapCounts(mapRoster);
+  }
+
+  function mapRowsHtml() {
+    const counts = mapCounts();
+    return Object.entries(MAPS)
       .map(
         ([code, m]) => `
-      <label class="rp-check-option">
+      <label class="rp-check-option${mapEmptyClass(counts, code)}">
         <input type="checkbox" data-map="${escapeHtml(code)}" ${
           filters.maps.has(code) ? 'checked' : ''
         } />
-        <span>${escapeHtml(m.name)}</span>
+        ${
+          mapIcon(code)
+            ? `<img class="rp-check-map" src="${escapeHtml(mapIcon(code))}" alt="" width="20" height="20" loading="lazy" draggable="false" />`
+            : '<span class="rp-check-map"></span>'
+        }
+        <span>${escapeHtml(m.name)}</span>${mapCountHtml(counts, code)}
       </label>`
       )
       .join('');
+  }
+
+  function mapMenuHtml() {
+    const items = mapRowsHtml();
     return `
       <div class="rp-multi${mapMenuOpen ? ' open' : ''}" id="rp-map-multi">
         ${mbWrap(
@@ -2421,18 +2632,43 @@ export function initReplaysView({ auth = null, escapeHtml, pathForPage = null, o
     </div>`;
   }
 
-  /** Did the picked team win or lose the round. */
+  /**
+   * What the won/lost buttons call the picked team: its name when it is one
+   * word under 8 letters, the initials when it is two words or more (The Golden
+   * Horde: TGH), else "Team". Several teams picked: "Team".
+   */
+  function teamShortName() {
+    if (filters.teams.size !== 1) return 'Team';
+    const key = [...filters.teams][0];
+    // 'ex-' marks a former roster; it is not part of the name (ex-Zero Tenacity: ZT).
+    const name = String(teamClustersByKey.get(key)?.name || '')
+      .trim()
+      .replace(/^ex[-\s]+/i, '');
+    const words = name.split(/\s+/).filter(Boolean);
+    if (words.length >= 2) return words.map((w) => w[0].toUpperCase()).join('');
+    return name && name.length < 8 ? name : 'Team';
+  }
+
+  /** Did the picked team win or lose the round. Only there once a team is picked. */
   function wonBySegHtml() {
-    const hasTeams = filters.teams.size > 0;
-    return resultSegHtml(
-      'data-won-by',
-      hasTeams ? filters.wonByMode : '',
-      [
-        ['selected', 'Won', 'Rounds the selected team won'],
-        ['opponent', 'Lost', 'Rounds the selected team lost']
-      ],
-      { disabled: !hasTeams, title: hasTeams ? '' : 'Select a team first', label: 'Round winner' }
-    );
+    if (!filters.teams.size) return '';
+    const who = escapeHtml(teamShortName());
+    const btn = (value, iconName, text) =>
+      `<button type="button" class="rp-seg-btn rp-seg-btn--icon${
+        filters.wonByMode === value ? ' active' : ''
+      }" data-won-by="${value}">${mbIcon(iconName, 16)}<span>${who} ${text}</span></button>`;
+    return `<div class="rp-filter-group">
+      <div class="rp-seg rp-seg-result" role="group" aria-label="Round winner">
+        ${btn('selected', 'check', 'won')}
+        ${btn('opponent', 'close', 'lost')}
+      </div>
+    </div>`;
+  }
+
+  /** Side, opening situation and round types: all read from the picked team. */
+  function teamRoundBoxHtml() {
+    if (!filters.teams.size) return '';
+    return `${sideSegHtml(true)}${situationSegHtml(filters.teams.size === 1)}${roundTypeFilterHtml()}`;
   }
 
   /** Which side won the round, read from the round itself. */
@@ -2506,82 +2742,70 @@ export function initReplaysView({ auth = null, escapeHtml, pathForPage = null, o
       .map((c) => [c.key, c.name]);
 
     const teamMenuOpen = Boolean(teamSearch.trim());
-    const teamPicked = filters.teams.size === 1;
-    // Side is needed for round-type search even with no team: tags are absolute
-    // T/CT. Situations stay team-scoped (opening duel from a subject side).
-    const sideEnabled = teamPicked || Boolean(roundFilterMap());
+    const hasTeams = filters.teams.size > 0;
+    // Side, situations and round types only exist with a picked team now.
+    if (!hasTeams && (filters.side || filters.roundOwn.size || filters.roundOpp.size)) {
+      filters.side = '';
+      clearRoundTypeFilters();
+    }
 
+    // One outlined box per kind of filter; a box whose filter is hidden is dropped.
+    const box = (html) => (html.trim() ? `<div class="rp-fbox">${html}</div>` : '');
     filtersEl.innerHTML = `
-      ${
+      <div class="rp-filters-head">
+        <h2 class="rp-filters-title">${mbIcon('filter', 18)}<span>Filters</span></h2>
+        <button type="button" class="rp-filters-clear" id="rp-clear" aria-label="Clear filters">${mbIcon(
+          'filter-off'
+        )}<span>Clear</span></button>
+      </div>
+      ${box(`${
         teamClusters.length
           ? `<div class="rp-filter-group${teamMenuOpen ? ' menu-open' : ''}">
               <div class="rp-typeahead" id="rp-team-typeahead">
-                ${mbWrap(
+                ${pickFieldHtml(
                   'search',
+                  'teams',
+                  selectedTeams,
                   `<input type="search" class="site-input rp-filter-search" id="rp-team-search"
                   placeholder="Search teams" spellcheck="false" autocomplete="off"
                   value="${escapeHtml(teamSearch)}" aria-label="Search teams" />`
                 )}
                 ${typeaheadMenuHtml('teams', teamOptions, teamSearch)}
               </div>
-              ${selectedChipsHtml('teams', selectedTeams)}
-            </div>`
+            </div>
+            ${wonBySegHtml()}`
           : ''
       }
       <div class="rp-filter-group${mapMenuOpen ? ' menu-open' : ''}">
         ${mapMenuHtml()}
       </div>
       <div class="rp-filter-group">
-        <div class="rp-econ-pair">
-          <div class="rp-econ-side">
-            ${econSelectHtml('rp-econ-a', filters.econA, "Team 1's buy")}
-            ${hasAwpCheckHtml('rp-awp-a', filters.hasAwpA)}
-          </div>
-          <div class="rp-econ-side">
-            ${econSelectHtml('rp-econ-b', filters.econB, "Team 2's buy")}
-            ${hasAwpCheckHtml('rp-awp-b', filters.hasAwpB)}
-          </div>
-        </div>
-      </div>
-      ${sideSegHtml(sideEnabled)}
-      <div class="rp-filter-group">
-        <div class="rp-result-stack">
-          ${teamClusters.length ? wonBySegHtml() : ''}
-          ${winnerSideSegHtml()}
-          ${dominanceRangeHtml()}
-        </div>
-      </div>
-      ${roundTypeFilterHtml()}
-      <div class="rp-filter-group">
         ${rankFilterHtml({
           own: filters.rankOwn,
           opp: filters.rankOpp,
           summaryClass: 'site-select st-rank-summary'
         })}
-      </div>
-      <div class="rp-filter-group rp-advanced-wrap">
-        <div class="rp-advanced-body" id="rp-advanced-body">
-          <div class="rp-filter-group">
-            <div class="rp-seg rp-seg-decided" role="group" aria-label="Round decided phase">
-              ${[
-                ['mid', 'Decided Midround'],
-                ['late', 'Decided Lateround']
-              ]
-                .map(
-                  ([p, label]) =>
-                    `<button type="button" class="rp-seg-btn${
-                      filters.decidedPhases.has(p) ? ' active' : ''
-                    }" data-adv-decided="${p}">${label}</button>`
-                )
-                .join('')}
-            </div>
+      </div>`)}
+      ${box(`<div class="rp-filter-group">
+        <div class="rp-econ-pair">
+          <div class="rp-econ-side">
+            ${econSelectHtml('rp-econ-a', filters.econA, hasTeams ? "Team's buy" : "Team 1's buy")}
+            ${hasAwpCheckHtml('rp-awp-a', filters.hasAwpA)}
+          </div>
+          <button type="button" class="rp-econ-swap" id="rp-econ-swap" title="Swap" aria-label="Swap">${mbIcon(
+            'swap',
+            18
+          )}</button>
+          <div class="rp-econ-side">
+            ${econSelectHtml('rp-econ-b', filters.econB, hasTeams ? 'Enemy buy' : "Team 2's buy")}
+            ${hasAwpCheckHtml('rp-awp-b', filters.hasAwpB)}
           </div>
         </div>
-      </div>
-      ${situationSegHtml(teamPicked)}
-      ${tagFilterHtml()}
-      ${libraryScopeHtml()}
-      <button type="button" class="btn btn-sm" id="rp-clear">Clear filters</button>`;
+      </div>`)}
+      ${box(teamRoundBoxHtml())}
+      ${box(`<div class="rp-filter-group">${dominanceRangeHtml()}</div>${decidedSegHtml()}<div class="rp-filter-group">${winnerSideSegHtml()}</div>`)}
+      ${box(tagFilterHtml())}
+      ${box(libraryScopeHtml())}`;
 
     const bindEcon = (id, key) => {
       filtersEl.querySelector(`#${id}`)?.addEventListener('change', (e) => {
@@ -2732,6 +2956,24 @@ export function initReplaysView({ auth = null, escapeHtml, pathForPage = null, o
     }
   });
 
+  filtersEl?.addEventListener('keydown', (e) => {
+    if (e.key !== 'Backspace') return;
+    const input = e.target.closest('.rp-pick-field > input');
+    if (!input || input.value) return;
+    const last = [...input.parentElement.querySelectorAll('.rp-pick')].pop();
+    if (!last) return;
+    e.preventDefault();
+    last.click();
+    requestAnimationFrame(() => filtersEl.querySelector('#' + input.id)?.focus());
+  });
+
+  filtersEl?.addEventListener('mousedown', (e) => {
+    const field = e.target.closest('.rp-pick-field');
+    if (!field || e.target.closest('.rp-pick, input')) return;
+    e.preventDefault();
+    field.querySelector('input')?.focus();
+  });
+
   filtersEl?.addEventListener('input', (e) => {
     const rank = e.target.closest('[data-rank]');
     if (rank) {
@@ -2795,6 +3037,13 @@ export function initReplaysView({ auth = null, escapeHtml, pathForPage = null, o
       const next = scopeBtn.dataset.libraryScope === 'mine' ? 'mine' : 'public';
       if (filters.libraryScope === next) return;
       filters.libraryScope = next;
+      renderFilters();
+      runQuery();
+      return;
+    }
+    if (e.target.closest('#rp-econ-swap')) {
+      [filters.econA, filters.econB] = [filters.econB, filters.econA];
+      [filters.hasAwpA, filters.hasAwpB] = [filters.hasAwpB, filters.hasAwpA];
       renderFilters();
       runQuery();
       return;
@@ -2864,15 +3113,11 @@ export function initReplaysView({ auth = null, escapeHtml, pathForPage = null, o
       if (group === 'teams') {
         teamSearch = '';
         if (!filters.teams.size) filters.wonByMode = '';
-        // Situations need a single subject team. Side + round types do not.
-        if (filters.teams.size !== 1) {
-          filters.situations.clear();
-          if (!roundFilterMap()) {
-            filters.side = '';
-            clearRoundTypeFilters();
-          } else {
-            pruneRoundTypeFilters();
-          }
+        // Situations need a single subject team; side and round types need one or more.
+        if (filters.teams.size !== 1) filters.situations.clear();
+        if (!filters.teams.size) {
+          filters.side = '';
+          clearRoundTypeFilters();
         }
       }
       if (group === 'players') playerSearch = '';
@@ -2948,7 +3193,8 @@ export function initReplaysView({ auth = null, escapeHtml, pathForPage = null, o
       econA: Number.isFinite(filters.econA) ? filters.econA : undefined,
       econB: Number.isFinite(filters.econB) ? filters.econB : undefined,
       hasAwpA: filters.hasAwpA || undefined,
-      hasAwpB: filters.hasAwpB || undefined
+      hasAwpB: filters.hasAwpB || undefined,
+      econOrdered: teams.length ? true : undefined
     };
   }
 
@@ -3615,13 +3861,91 @@ export function initReplaysView({ auth = null, escapeHtml, pathForPage = null, o
     });
   }
 
+  /**
+   * Which of a match's two teams the table reads as "the team": the picked
+   * team when one is picked and plays in it, else team 1.
+   */
+  function tableTeamIndex(sample) {
+    const focus = focusTeamIds();
+    return sample && focus.size && focusTeamIndex(sample, sample, focus) === 2 ? 2 : 1;
+  }
+
+  /** Column heads of a match's round table. */
+  function roundTableHeadHtml(demo, sample) {
+    const own = tableTeamIndex(sample);
+    const opp = own === 1 ? 2 : 1;
+    const ownName = teamName(demo, own, own === 1 ? sample?.team1 : sample?.team2);
+    const oppName = teamName(demo, opp, opp === 1 ? sample?.team1 : sample?.team2);
+    return `<div class="rp-round-thead" aria-hidden="true">
+      <span></span>
+      <span>Round</span>
+      <span>Winner</span>
+      <span>Dominance</span>
+      <span class="rp-th-team" title="${escapeHtml(ownName)}">${escapeHtml(ownName)}</span>
+      <span class="rp-th-team" title="${escapeHtml(oppName)}">${escapeHtml(oppName)}</span>
+      <span>Round type</span>
+      <span></span>
+      <span></span>
+    </div>`;
+  }
+
+  /** Dominance as a bolt and a number; empty while it is read. */
+  function roundDomCellHtml(file) {
+    if (!dominanceByFile.has(file)) return '<span class="rp-round-dom-cell is-loading"></span>';
+    const v = dominanceOf(file);
+    if (v == null) return '<span class="rp-round-dom-cell is-none">-</span>';
+    return `<span class="rp-round-dom-cell" title="Dominance">${mbIcon('dominance', 16)}<span class="rp-dom-val">${Math.round(
+      v
+    )}</span></span>`;
+  }
+
+  /**
+   * Every round type a round earned. A call both sides carry ("All B hits")
+   * is written once in plain text; the rest are coloured by the side that ran
+   * them, T first. "Default / Other" is left out: it only says nothing else
+   * matched.
+   */
+  function roundTypesCellHtml(r, demo) {
+    const file = r.file;
+    const map = demo?.map || r.map || '';
+    if (!roundTypesByFile.has(file)) {
+      return hasRoundLibrary(map)
+        ? '<span class="rp-round-types is-loading"></span>'
+        : '<span class="rp-round-types is-none">-</span>';
+    }
+    const tags = roundTypesByFile.get(file);
+    const labelsOf = (side) => {
+      const names = new Map(roundTypeRows(map, side).map((row) => [row.key, row.label]));
+      const out = [];
+      for (const k of roundKeysOnSide(tags, side)) {
+        if (!k || k === 'default') continue;
+        const label = names.get(k) || k;
+        if (!out.includes(label)) out.push(label);
+      }
+      return out;
+    };
+    const t = labelsOf('T');
+    const ct = labelsOf('CT');
+    const items = [
+      ...t.map((label) => [label, ct.includes(label) ? 'both' : 't']),
+      ...ct.filter((label) => !t.includes(label)).map((label) => [label, 'ct'])
+    ];
+    if (!items.length) return '<span class="rp-round-types is-none">-</span>';
+    const html = items
+      .map(([label, side]) => `<span class="rp-round-type side-${side}">${escapeHtml(label)}</span>`)
+      .join('');
+    return `<span class="rp-round-types" title="${escapeHtml(items.map(([label]) => label).join(', '))}">${html}</span>`;
+  }
+
   function roundRowHtml(r, demo) {
     const selected = selectedFiles.has(r.file);
     const side = winningSide(r);
     const winTeam = r.winner === 1 ? 1 : 2;
     const winnerName = teamName(demo, winTeam, winTeam === 1 ? r.team1 : r.team2);
-    const t1 = teamName(demo, 1, r.team1);
-    const t2 = teamName(demo, 2, r.team2);
+    const own = tableTeamIndex(r);
+    const ownEcon = own === 1 ? r.econ1 : r.econ2;
+    const oppEcon = own === 1 ? r.econ2 : r.econ1;
+    const file = escapeHtml(r.file);
     const marks = [];
     if (notedFiles.has(r.file)) {
       marks.push(
@@ -3633,25 +3957,95 @@ export function initReplaysView({ auth = null, escapeHtml, pathForPage = null, o
         `<span class="rp-round-mark bookmark" title="In a playlist">${svgIcon(bookmarkIcon)}</span>`
       );
     }
-    if (dominanceActive()) {
-      const dom = dominanceOf(r.file);
-      if (dom != null) marks.unshift(`<span class="rp-round-dom" title="Dominance">${dom}</span>`);
-    }
     return `
-      <button type="button" class="rp-round-row${selected ? ' selected' : ''} side-${side.toLowerCase()}"
-        data-file="${escapeHtml(r.file)}" aria-pressed="${selected ? 'true' : 'false'}">
-        <span class="rp-round-num">${String(r.round).padStart(2, '0')}</span>
-        <span class="rp-round-econ">
-          <span class="rp-econ" title="${escapeHtml(t1)}">${escapeHtml(economyLabel(r.econ1))}</span>
-          <span class="rp-econ-vs">vs</span>
-          <span class="rp-econ" title="${escapeHtml(t2)}">${escapeHtml(economyLabel(r.econ2))}</span>
+      <div class="rp-round-row${selected ? ' selected' : ''} side-${side.toLowerCase()}" role="button" tabindex="0"
+        data-file="${file}" aria-pressed="${selected ? 'true' : 'false'}">
+        <span class="rp-round-check">${mbIcon(selected ? 'check-circle' : 'add', 18)}</span>
+        <span class="rp-round-num">${r.round}</span>
+        <span class="rp-round-winner" title="Winner">
+          <span class="rp-winner-side side-${side.toLowerCase()}">${side}</span>
+          <span class="rp-winner-name">${escapeHtml(winnerName)}</span>
         </span>
-        <span class="rp-round-winner side-${side.toLowerCase()}" title="Winner">
-          ${escapeHtml(winnerName)}
-          <span class="rp-winner-side">${side}</span>
-        </span>
+        ${roundDomCellHtml(r.file)}
+        <span class="rp-econ">${escapeHtml(economyLabel(ownEcon))}</span>
+        <span class="rp-econ">${escapeHtml(economyLabel(oppEcon))}</span>
+        ${roundTypesCellHtml(r, demo)}
         <span class="rp-round-marks">${marks.join('')}</span>
-      </button>`;
+        <a class="rp-round-play" data-open-round="${file}" href="${escapeHtml(
+          viewerHref({ file: r.file })
+        )}" title="Play this round" aria-label="Play round ${r.round}">${playIconHtml()}</a>
+      </div>`;
+  }
+
+  /**
+   * Round types of the open matches, read from the stats rows (row.rl), one
+   * request per match not read yet; the list is drawn again when they arrive.
+   */
+  const roundTypesByFile = new Map();
+  const roundTypesDemos = new Set();
+  function fillOpenRoundTypes(groups) {
+    const want = [];
+    for (const g of groups) {
+      if (!expandedDemos.has(g.demoId) || roundTypesDemos.has(g.demoId)) continue;
+      const map = g.demo?.map || g.rounds?.[0]?.map || '';
+      if (!hasRoundLibrary(map)) continue;
+      want.push(g);
+    }
+    if (!want.length) return;
+    for (const g of want) roundTypesDemos.add(g.demoId);
+    getStatsPayload(
+      want.map((g) => g.demoId),
+      { columns: 'roundLibrary' }
+    )
+      .then((payload) => {
+        for (const d of payload?.demos || []) {
+          for (const row of d.rounds || []) {
+            if (!row?.f) continue;
+            roundTypesByFile.set(row.f, {
+              t: (row.rl?.t || []).map((x) => x.k).filter(Boolean),
+              ct: (row.rl?.ct || []).map((x) => x.k).filter(Boolean)
+            });
+          }
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        // Rounds the payload did not carry read as "no type", not "loading".
+        for (const g of want) {
+          for (const r of g.rounds || []) {
+            if (r.file && !roundTypesByFile.has(r.file)) roundTypesByFile.set(r.file, null);
+          }
+        }
+        renderResults();
+      });
+  }
+
+  /**
+   * An open match shows every round's dominance, so read the ones not known
+   * yet for the open matches and draw the list again once they arrive.
+   */
+  const dominancePending = new Set();
+  function fillOpenDominance(groups) {
+    const want = [];
+    for (const g of groups) {
+      if (!expandedDemos.has(g.demoId)) continue;
+      for (const r of g.rounds || []) {
+        if (r.file && !dominanceByFile.has(r.file) && !dominancePending.has(r.file)) want.push(r.file);
+      }
+    }
+    if (!want.length) return;
+    for (const f of want) dominancePending.add(f);
+    fetchRoundDominance(want)
+      .then((got) => {
+        for (const f of want) dominanceByFile.set(f, got?.get(f) || null);
+      })
+      .catch(() => {
+        for (const f of want) dominanceByFile.set(f, null);
+      })
+      .finally(() => {
+        for (const f of want) dominancePending.delete(f);
+        renderResults();
+      });
   }
 
   function demoGroupHeadHtml(g) {
@@ -3673,6 +4067,8 @@ export function initReplaysView({ auth = null, escapeHtml, pathForPage = null, o
         ${demoFactsHtml(d)}
         <div class="rp-row-actions">
           <button type="button" class="rp-btn-icon" data-demo-stats="${id}" title="Database for this match">${statsIconHtml()}</button>
+          <button type="button" class="rp-btn-icon" data-demo-cuts="${id}" title="One player's kills or deaths"
+            aria-haspopup="true">${dsIcon('player-cuts', { size: 18 })}</button>
           ${
             canManageDemo(d)
               ? `<button type="button" class="rp-btn-icon" data-rename="${id}" title="Rename teams">Aa</button>
@@ -3721,13 +4117,16 @@ export function initReplaysView({ auth = null, escapeHtml, pathForPage = null, o
           ${demoGroupHeadHtml(g)}
           <div class="rp-demo-rounds" ${open ? '' : 'hidden'}>
             <div class="rp-demo-rounds-tools">
-              <button type="button" class="rp-select-demo-rounds" data-select-demo="${escapeHtml(
+              <button type="button" class="btn btn-sm rp-select-demo-rounds" data-select-demo="${escapeHtml(
                 g.demoId
-              )}">${allSelected ? 'Deselect all' : 'Select all'}</button>
+              )}">${mbIcon(allSelected ? 'cancel' : 'check-circle', 16)}<span>${
+                allSelected ? 'Deselect all' : 'Select all'
+              }</span></button>
               <span class="rp-demo-rounds-meta">${demoRounds.length} round${
                 demoRounds.length === 1 ? '' : 's'
               }</span>
             </div>
+            ${roundTableHeadHtml(d, demoRounds[0])}
             ${demoRounds.map((r) => roundRowHtml(r, d)).join('')}
           </div>
         </section>`;
@@ -3747,11 +4146,19 @@ export function initReplaysView({ auth = null, escapeHtml, pathForPage = null, o
       rounds.length > 0 && rounds.every((r) => selectedFiles.has(r.file));
     const selectAllBtn =
       rounds.length && !allMatchingSelected
-        ? `<button type="button" class="btn btn-sm" id="rp-select-all" title="Select every round that matches these filters">Select all</button>`
+        ? `<button type="button" class="btn btn-sm" id="rp-select-all" title="Select every round that matches these filters">${mbIcon('check-circle', 16)}<span>Select all</span></button>`
         : '';
     const deselectBtn = selCount
-      ? `<button type="button" class="btn btn-sm" id="rp-deselect-all" title="Clear the current selection">Deselect all</button>`
+      ? `<button type="button" class="btn btn-sm" id="rp-deselect-all" title="Clear the current selection">${mbIcon('cancel', 16)}<span>Deselect all</span></button>`
       : '';
+    const filtered = hasActiveFilters();
+    const shownStored = Math.min(libraryLimit, demoTotal);
+    const loadMoreBtn =
+      !filtered && demoHasMore
+        ? `<button type="button" class="btn btn-sm rp-load-more" data-load-more-demos${
+            loadingMoreDemos ? ' disabled' : ''
+          }>${mbIcon('add', 16)}<span class="rp-load-more-label">${loadingMoreDemos ? 'Loading…' : 'Load more'}</span></button>`
+        : '';
     const head =
       rounds.length || selCount
         ? `<div class="rp-result-head">
@@ -3760,22 +4167,23 @@ export function initReplaysView({ auth = null, escapeHtml, pathForPage = null, o
         <div class="rp-result-actions">
           <button type="button" class="btn btn-sm" id="rp-stats-selected" title="${escapeHtml(
             selCount ? `Database for the ${selCount} selected round${selCount === 1 ? '' : 's'}` : 'Open Database for every round that matches these filters'
-          )}">Database${selCount ? ` (${selCount})` : ''}</button>
+          )}">${mbIcon('database', 16)}<span>Database${selCount ? ` (${selCount})` : ''}</span></button>
           <button type="button" class="btn btn-sm primary" id="rp-load-rounds" ${
             selCount ? '' : 'disabled'
-          }>${loadLabel}</button>
+          }>${mbIcon('play', 16)}<span>${loadLabel}</span></button>
           <button type="button" class="btn btn-sm rp-btn-analyzer" id="rp-analyzer" ${
             analyze.ok ? '' : 'disabled'
-          } title="${escapeHtml(analyzeTitle)}">${analyzeLabel}</button>
+          } title="${escapeHtml(analyzeTitle)}">${mbIcon('pf-antistrat', 16)}<span>${analyzeLabel}</span></button>
+          ${loadMoreBtn}
         </div>
       </div>`
         : '';
 
-    const filtered = hasActiveFilters();
     const wide = libraryWideFilters();
+    const shownGroups = [];
     const demoBlocks = wide
       ? groupRoundsByDemo(rounds)
-          .map((g) => demoGroupBlock(g))
+          .map((g) => (shownGroups.push(g), demoGroupBlock(g)))
           .filter(Boolean)
           .join('')
       : sortedDemos
@@ -3784,19 +4192,14 @@ export function initReplaysView({ auth = null, escapeHtml, pathForPage = null, o
             if (status !== 'ready') return filtered ? '' : demoRow(d);
             const demoRounds = roundsForDemo(d);
             if (!demoRounds.length) return '';
-            return demoGroupBlock({ demoId: d.id, demo: d, rounds: demoRounds });
+            const g = { demoId: d.id, demo: d, rounds: demoRounds };
+            shownGroups.push(g);
+            return demoGroupBlock(g);
           })
           .filter(Boolean)
           .join('');
 
-    const shownStored = Math.min(libraryLimit, demoTotal);
-    const loadMoreBtn =
-      !filtered && demoHasMore
-        ? `<button type="button" class="btn btn-sm" data-load-more-demos${
-            loadingMoreDemos ? ' disabled' : ''
-          }>${loadingMoreDemos ? 'Loading…' : 'Load more'}</button>`
-        : '';
-    const pageNote =
+    const pageFoot =
       !filtered && demoTotal > 0
         ? `<div class="rp-library-page">
         <span class="rp-library-page-count">Showing ${shownStored} of ${demoTotal} demo${
@@ -3808,7 +4211,6 @@ export function initReplaysView({ auth = null, escapeHtml, pathForPage = null, o
 
     resultEl.innerHTML = `
       ${head}
-      ${pageNote}
       <div class="rp-demo-groups rp-list">
         ${
           demoBlocks ||
@@ -3821,7 +4223,10 @@ export function initReplaysView({ auth = null, escapeHtml, pathForPage = null, o
           }</p>`
         }
       </div>
-      ${!filtered && demoHasMore && demoBlocks ? pageNote : ''}`;
+      ${demoBlocks ? pageFoot : ''}`;
+
+    fillOpenDominance(shownGroups);
+    fillOpenRoundTypes(shownGroups);
 
     resultEl.querySelectorAll('[data-load-more-demos]').forEach((btn) => {
       btn.addEventListener('click', () => loadMoreDemos());
@@ -3967,7 +4372,72 @@ export function initReplaysView({ auth = null, escapeHtml, pathForPage = null, o
     };
   }
 
+  // ---- round rows: click toggles one, drag paints a range ---------------
+  /** @type {{ startEl: HTMLElement, on: boolean, before: Set<string>, moved: boolean } | null} */
+  let roundDrag = null;
+  let swallowRoundClick = false;
+
+  function paintRoundRow(row, on) {
+    row.classList.toggle('selected', on);
+    row.setAttribute('aria-pressed', on ? 'true' : 'false');
+    const check = row.querySelector('.rp-round-check');
+    if (check) check.innerHTML = mbIcon(on ? 'check-circle' : 'add', 18);
+  }
+
+  resultEl?.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || e.pointerType === 'touch') return;
+    const row = e.target.closest('.rp-round-row[data-file]');
+    if (!row || e.target.closest('a, button')) return;
+    roundDrag = {
+      startEl: row,
+      on: !selectedFiles.has(row.dataset.file),
+      before: new Set(selectedFiles),
+      moved: false
+    };
+  });
+
+  resultEl?.addEventListener('pointerover', (e) => {
+    if (!roundDrag) return;
+    const row = e.target.closest('.rp-round-row[data-file]');
+    if (!row || (!roundDrag.moved && row === roundDrag.startEl)) return;
+    roundDrag.moved = true;
+    document.body.classList.add('rp-round-dragging');
+    // The range between the first row and this one takes the first row's new
+    // state; every other row goes back to what it was when the drag began.
+    const rows = [...resultEl.querySelectorAll('.rp-round-row[data-file]')];
+    const a = rows.indexOf(roundDrag.startEl);
+    const b = rows.indexOf(row);
+    if (a < 0 || b < 0) return;
+    const [lo, hi] = a < b ? [a, b] : [b, a];
+    rows.forEach((el, i) => {
+      const file = el.dataset.file;
+      const on = i >= lo && i <= hi ? roundDrag.on : roundDrag.before.has(file);
+      if (on) selectedFiles.add(file);
+      else selectedFiles.delete(file);
+      paintRoundRow(el, on);
+    });
+  });
+
+  window.addEventListener('pointerup', () => {
+    if (!roundDrag) return;
+    const moved = roundDrag.moved;
+    roundDrag = null;
+    document.body.classList.remove('rp-round-dragging');
+    if (!moved) return;
+    // A drag that ends on its first row still fires a click there.
+    swallowRoundClick = true;
+    setTimeout(() => (swallowRoundClick = false), 0);
+    renderResults();
+  });
+
   resultEl?.addEventListener('click', async (e) => {
+    const playRound = e.target.closest('a[data-open-round]');
+    if (playRound) {
+      if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+      e.preventDefault();
+      openSharedRound(playRound.dataset.openRound);
+      return;
+    }
     if (opensNewTab(e)) return;
     if (e.target.closest('a[data-open]')) e.preventDefault();
     if (await handleDemoAction(e.target)) return;
@@ -4048,6 +4518,7 @@ export function initReplaysView({ auth = null, escapeHtml, pathForPage = null, o
 
     const row = e.target.closest('.rp-round-row[data-file]');
     if (!row) return;
+    if (swallowRoundClick) return;
     const file = row.dataset.file;
     if (selectedFiles.has(file)) selectedFiles.delete(file);
     else selectedFiles.add(file);
@@ -4056,6 +4527,12 @@ export function initReplaysView({ auth = null, escapeHtml, pathForPage = null, o
 
   resultEl?.addEventListener('keydown', (e) => {
     if (e.key !== 'Enter' && e.key !== ' ') return;
+    const roundRow = e.target.closest('.rp-round-row[data-file]');
+    if (roundRow && e.target === roundRow) {
+      e.preventDefault();
+      roundRow.click();
+      return;
+    }
     const toggle = e.target.closest('[data-toggle-demo]');
     if (!toggle || e.target.closest('.rp-row-actions, button, a')) return;
     e.preventDefault();
@@ -4109,7 +4586,8 @@ export function initReplaysView({ auth = null, escapeHtml, pathForPage = null, o
       focusName: focus.focusName || '',
       teamOptions: focus.teamOptions || [],
       statsDemoId: focus.statsDemoId || '',
-      startAt: focus.startAt || null
+      startAt: focus.startAt || null,
+      startCuts: focus.cuts || null
     });
   }
 
@@ -4198,7 +4676,7 @@ export function initReplaysView({ auth = null, escapeHtml, pathForPage = null, o
               <td class="rp-pl-when">${escapeHtml(formatWhen(p.updatedAt || p.createdAt))}</td>
               <td class="rp-pl-count">${(p.rounds || []).length}</td>
               <td class="rp-pl-actions">
-                <button type="button" class="rp-btn-replay" data-play="${escapeHtml(p.id)}">▶ Replay</button>
+                <button type="button" class="rp-btn-replay" data-play="${escapeHtml(p.id)}">${dsIcon('play', { size: 16 })}<span>Replay</span></button>
                 ${
                   mine
                     ? `<button type="button" class="rp-btn-icon danger" data-drop="${escapeHtml(
@@ -4424,7 +4902,9 @@ export function initReplaysView({ auth = null, escapeHtml, pathForPage = null, o
   function statsViewToParams(state = {}) {
     const q = new URLSearchParams();
     if (state.tab === 'teams' || state.tab === 'players') q.set('tab', state.tab);
-    const map = Array.isArray(state.maps) && state.maps[0] ? state.maps[0] : state.map;
+    // Several maps travel as one comma list: map=ANC,MIR.
+    const maps = Array.isArray(state.maps) ? state.maps.filter(Boolean) : [];
+    const map = maps.length ? maps.join(',') : state.map;
     if (map) q.set('map', String(map));
     if (state.side === 'T' || state.side === 'CT') q.set('side', state.side);
     if (state.result === 'won' || state.result === 'lost') q.set('result', state.result);
@@ -4446,6 +4926,14 @@ export function initReplaysView({ auth = null, escapeHtml, pathForPage = null, o
     }
     if (state.roundOwn) q.set('round', String(state.roundOwn));
     if (state.roundOpp) q.set('vsRound', String(state.roundOpp));
+    // Advanced Filters of the one map: zone ids, drawn shapes as short point
+    // lists, and the round-time window.
+    if (maps.length === 1 && selectionActive(state.zones)) {
+      const z = selectionToParams({ ...state.zones, map: maps[0] });
+      if (z.zones) q.set('zones', z.zones);
+      if (z.zshapes) q.set('zshapes', z.zshapes);
+      if (z.ztime) q.set('ztime', z.ztime);
+    }
     if (state.sortKey) q.set('sort', String(state.sortKey));
     if (state.sortDir === 'asc' || state.sortDir === 'desc') q.set('dir', state.sortDir);
     if (Number(state.page) > 1) q.set('page', String(Math.floor(Number(state.page))));
@@ -4475,7 +4963,7 @@ export function initReplaysView({ auth = null, escapeHtml, pathForPage = null, o
   function statsViewFromParams(params = {}) {
     const out = {};
     if (params.tab === 'players' || params.tab === 'teams') out.tab = params.tab;
-    if (params.map) out.maps = [String(params.map)];
+    if (params.map) out.maps = String(params.map).split(',').map((m) => m.trim()).filter(Boolean);
     if (params.side === 'T' || params.side === 'CT') out.side = params.side;
     if (params.result === 'won' || params.result === 'lost') out.result = params.result;
     if (params.adv) out.advantage = String(params.adv);
@@ -4512,6 +5000,11 @@ export function initReplaysView({ auth = null, escapeHtml, pathForPage = null, o
     if (params.vsRound) out.roundOpp = String(params.vsRound);
     if (params.roundOwn) out.roundOwn = String(params.roundOwn);
     if (params.roundOpp) out.roundOpp = String(params.roundOpp);
+    // Always set, so Back to a URL without zones drops them.
+    out.zones =
+      out.maps?.length === 1 && (params.zones || params.zshapes || params.ztime)
+        ? selectionFromParams(out.maps[0], params.zones, params.zshapes, params.ztime)
+        : null;
     if (params.sort) out.sortKey = String(params.sort);
     if (params.dir === 'asc' || params.dir === 'desc') out.sortDir = params.dir;
     if (params.page) out.page = Math.max(1, Math.floor(Number(params.page) || 1));
@@ -4735,29 +5228,29 @@ export function initReplaysView({ auth = null, escapeHtml, pathForPage = null, o
   // ---- deep links ---------------------------------------------------------
 
   /**
-   * A moment out of the URL: `tick` plus an optional camera.
-   *
-   * Only meaningful alongside `round`, which is why it is read here rather than
-   * folded into the general param handling.
+   * Open what a viewer link names (viewerLink.js): one round, or the whole
+   * match from a round on, either with a moment. Short links name the round
+   * by number, which the match's round list turns into the file; old round=
+   * links name the file itself.
    */
-  function momentFromParams(params) {
-    const tick = Number(params?.tick);
-    if (!Number.isFinite(tick)) return null;
-    const zoom = Number(params?.zoom);
-    return {
-      tick,
-      zoom: Number.isFinite(zoom) ? zoom : 0,
-      panX: Number(params?.px) || 0,
-      panY: Number(params?.py) || 0,
-      // `focus=<player id>` frames one body instead of naming a camera. A
-      // stratbook link cannot know the reader's window size, and pan offsets
-      // are in canvas pixels, so px/py from a generated link would land
-      // somewhere else on every screen.
-      focus: String(params?.focus || '')
-    };
+  async function openViewerLink(link) {
+    if (link.kind === 'demo') {
+      await openDemoById(link.demoId, { announce: true, round: link.round, moment: link.moment });
+      return;
+    }
+    let file = link.file;
+    if (!file) {
+      const demo = await findDemo(link.demoId);
+      file = fileForRound(demo?.rounds, link.round);
+      if (!file) {
+        setStatus(demo ? 'That round is not in this match.' : 'That match is not in this library.', true);
+        return;
+      }
+    }
+    await openSharedRound(file, link.moment);
   }
 
-  /** /demos?round=<name> opens straight into that round. */
+  /** One round by file name, optionally at a moment. */
   async function openSharedRound(file, startAt = null) {
     if (!file) return;
     return openSharedRounds([file], startAt);
@@ -4950,7 +5443,9 @@ export function initReplaysView({ auth = null, escapeHtml, pathForPage = null, o
       renderQuota(lastLibraryUsage || status.usage);
       renderDemos();
       renderFilters();
-      void fetchVrsRanks().catch(() => {});
+      void fetchVrsRanks()
+        .then(() => renderResults())
+        .catch(() => {});
       // My Uploads needs the full owned list — libraryLimit is only for /demos paging.
       if (subpage === 'upload' || mineDemosLoaded) {
         await refreshMineDemos();
@@ -5016,7 +5511,8 @@ export function initReplaysView({ auth = null, escapeHtml, pathForPage = null, o
   function paintLoadMoreState() {
     resultEl?.querySelectorAll('[data-load-more-demos]').forEach((btn) => {
       btn.disabled = loadingMoreDemos;
-      btn.textContent = loadingMoreDemos ? 'Loading…' : 'Load more';
+      const label = btn.querySelector('.rp-load-more-label') || btn;
+      label.textContent = loadingMoreDemos ? 'Loading…' : 'Load more';
     });
   }
 
@@ -5169,17 +5665,15 @@ export function initReplaysView({ auth = null, escapeHtml, pathForPage = null, o
               focusName: params.name || ''
             });
           }
-        } else if (params.round && params.round !== openedRound) {
-          openedRound = params.round;
-          openSharedRound(params.round, momentFromParams(params));
-        } else if (params.demo) {
-          // One whole match, by id. Namespaced in the same guard the round
-          // links use so closing the viewer rewrites the URL and re-entering
-          // the view does not reopen what was closed.
-          const key = `demo:${params.demo}`;
-          if (key !== openedRound) {
-            openedRound = key;
-            void openDemoById(params.demo, { announce: true });
+        } else {
+          // One round (r=, or the old round=) or one whole match (d=, or the
+          // old demo=). Keyed in the same guard as the lists so closing the
+          // viewer rewrites the URL and re-entering the view does not reopen
+          // what was closed.
+          const link = readViewerLink(params);
+          if (link && link.key !== openedRound) {
+            openedRound = link.key;
+            void openViewerLink(link);
           }
         }
       }

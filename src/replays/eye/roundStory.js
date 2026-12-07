@@ -92,7 +92,8 @@ export function findExecute(throws) {
 }
 
 /** The buy class a comparison groups by: eco and pistol, half and force, full. */
-const buyClass = (econ) => (econ >= 4 ? 'full' : econ >= 2 ? 'force' : 'eco');
+// A hero buy (6) is a partial buy, compared with forces.
+const buyClass = (econ) => (econ === 6 ? 'force' : econ >= 4 ? 'full' : econ >= 2 ? 'force' : 'eco');
 
 const median = (xs) => {
   const v = xs.filter((x) => Number.isFinite(x)).sort((a, b) => a - b);

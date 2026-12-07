@@ -19,6 +19,7 @@
 // ---------------------------------------------------------------------------
 
 import { createRangeSlider } from '../../lib/rangeSlider.js';
+import { icon as dsIcon } from '../../ui/icons.js';
 import { clockAt, timingFor, totalSeconds } from '../viewer/roundClock.js';
 import { DEFAULT_QUALITY, MAX_FPS, MAX_SECONDS, MIN_FPS, clampFps, frameTicks, outputSize, qualityScale } from './gifCore.js';
 import { GIF_CREATOR_DESCRIPTION_MAX, GIF_DESCRIPTION_MAX, GIF_TITLE_MAX, gifMetaFromRound } from './gifMeta.js';
@@ -66,11 +67,14 @@ const START_FPS = 24;
  */
 export function createGifCreator({ panel, mapEl, canvas, photoIcon = '', escapeHtml, viewer, onSaved }) {
   panel.innerHTML = `
-    <p class="rv-playlist-label">Create visual note</p>
+    <div class="rv-pop-head">
+      <span class="rv-pop-ic">${dsIcon('add-photo', { size: 18 })}</span>
+      <span class="rv-pop-title">Visual note</span>
+    </div>
     <div class="rv-gif-form">
       <div data-gif-picker></div>
       <div class="rv-gif-row" data-gif-area-row hidden>
-        <button type="button" class="btn btn-sm" data-gif-area>Select area</button>
+        <button type="button" class="rv-pop-btn is-inline" data-gif-area>${dsIcon('zone-select', { size: 18 })}<span>Select area</span></button>
         <span class="rv-gif-read" data-gif-area-read>Whole map</span>
         <button type="button" class="rv-gif-link" data-gif-area-reset hidden>Reset</button>
       </div>
@@ -79,30 +83,28 @@ export function createGifCreator({ panel, mapEl, canvas, photoIcon = '', escapeH
         <div class="rv-strat-range-read" data-gif-range-read></div>
       </div>
       <div class="rv-gif-row">
-        <span class="rv-gif-label">Quality</span>
+        <span class="rv-gif-label">${dsIcon('resolution', { size: 18 })}<span>Quality</span></span>
         <div class="rp-seg" role="group" aria-label="Quality">
           <button type="button" class="rp-seg-btn" data-gif-quality="1" aria-pressed="false">1</button>
           <button type="button" class="rp-seg-btn" data-gif-quality="2" aria-pressed="false">2</button>
           <button type="button" class="rp-seg-btn active" data-gif-quality="3" aria-pressed="true">3</button>
         </div>
         <label class="rv-gif-fps"><span>FPS</span>
-          <input type="number" class="site-input" data-gif-fps min="${MIN_FPS}" max="${MAX_FPS}" step="1" value="${START_FPS}" />
+          <input type="number" class="rv-pop-input" data-gif-fps min="${MIN_FPS}" max="${MAX_FPS}" step="1" value="${START_FPS}" />
         </label>
       </div>
-      <input type="text" class="site-input" data-gif-title maxlength="${GIF_TITLE_MAX}" placeholder="Title" aria-label="Title" />
-      <textarea class="site-input rv-gif-desc" data-gif-desc maxlength="${GIF_CREATOR_DESCRIPTION_MAX}" rows="3" placeholder="Description. <setpos ...> becomes a copy link." aria-label="Description"></textarea>
+      <input type="text" class="rv-pop-input" data-gif-title maxlength="${GIF_TITLE_MAX}" placeholder="Title" aria-label="Title" />
+      <textarea class="rv-pop-input rv-gif-desc" data-gif-desc maxlength="${GIF_CREATOR_DESCRIPTION_MAX}" rows="3" placeholder="Description. <setpos ...> becomes a copy link." aria-label="Description"></textarea>
       <div class="rv-gif-checks">
-        <label class="rv-strat-check">
-          <input type="checkbox" data-gif-clock checked />
-          <span>Round clock</span>
+        <label class="rv-pop-opt">
+          <input type="checkbox" data-gif-clock checked />${dsIcon('history', { size: 18 })}<span>Round clock</span>
         </label>
-        <label class="rv-strat-check">
-          <input type="checkbox" data-gif-setpos />
-          <span>Automatically append setpos</span>
+        <label class="rv-pop-opt">
+          <input type="checkbox" data-gif-setpos />${dsIcon('team-positions', { size: 18 })}<span>Automatically append setpos</span>
         </label>
       </div>
       <p class="rv-gif-est" data-gif-est></p>
-      <button type="button" class="rv-playlist-strategy rv-gif-go" data-gif-go>${photoIcon}<span>CREATE NOTE</span></button>
+      <button type="button" class="rv-pop-btn rv-gif-go" data-gif-go>${photoIcon}<span>Create note</span></button>
       <div class="rv-gif-progress" data-gif-progress hidden><span></span></div>
       <span class="rv-popover-msg" data-gif-msg></span>
       <button type="button" class="rv-gif-link" data-gif-bg-cancel hidden>Cancel it</button>
@@ -114,15 +116,15 @@ export function createGifCreator({ panel, mapEl, canvas, photoIcon = '', escapeH
           <span class="rv-gif-result-facts" data-gif-note hidden></span>
         </div>
         <button type="button" class="rv-gif-action" data-gif-copy="page" hidden>
-          <span class="rv-gif-action-name">Copy page link</span>
+          <span class="rv-gif-action-name">${dsIcon('open-new', { size: 18 })}<span>Copy page link</span></span>
           <span class="rv-gif-action-detail" data-detail="Page with every perspective, title, description and setpos links">Page with every perspective, title, description and setpos links</span>
         </button>
         <button type="button" class="rv-gif-action" data-gif-copy="image" hidden>
-          <span class="rv-gif-action-name">Copy image link</span>
+          <span class="rv-gif-action-name">${dsIcon('add-photo', { size: 18 })}<span>Copy image link</span></span>
           <span class="rv-gif-action-detail" data-detail="The first perspective as a GIF. Plays when pasted in Discord">The first perspective as a GIF. Plays when pasted in Discord</span>
         </button>
         <button type="button" class="rv-gif-action" data-gif-download>
-          <span class="rv-gif-action-name">Download</span>
+          <span class="rv-gif-action-name">${dsIcon('cloud-download', { size: 18 })}<span>Download</span></span>
           <span class="rv-gif-action-detail" data-gif-download-detail></span>
         </button>
       </div>
@@ -269,7 +271,8 @@ export function createGifCreator({ panel, mapEl, canvas, photoIcon = '', escapeH
     layer.classList.toggle('is-picking', picking);
     paintBox(picking ? drag?.frac || null : area);
     areaBtn.classList.toggle('active', picking);
-    areaBtn.textContent = picking ? 'Drag over the map' : 'Select area';
+    const areaLabel = areaBtn.querySelector('span');
+    if (areaLabel) areaLabel.textContent = picking ? 'Drag over the map' : 'Select area';
     const px = areaPixels();
     areaRead.textContent = area ? `${px.sw} x ${px.sh}` : 'Whole map';
     areaReset.hidden = !area;
@@ -468,10 +471,14 @@ export function createGifCreator({ panel, mapEl, canvas, photoIcon = '', escapeH
   }
 
   function setBusy(on) {
-    goLabel.textContent = on ? 'CANCEL' : 'CREATE NOTE';
+    goLabel.textContent = on ? 'Cancel' : 'Create note';
     goBtn.classList.toggle('is-busy', on);
     progressEl.hidden = !on;
-    panel.querySelectorAll('input, textarea, select, .rp-seg-btn, .rv-pp-chip, [data-gif-area], [data-gif-area-reset]').forEach((n) => {
+    // The picker's dropdowns are details, which cannot be disabled: the panel's
+    // busy class takes their summaries out of reach instead.
+    panel.classList.toggle('is-busy', on);
+    picker.closeMenus?.();
+    panel.querySelectorAll('input, textarea, select, .rp-seg-btn, [data-pp-slot], [data-pp-other], [data-pp-shoot], [data-pp-unshoot], [data-gif-area], [data-gif-area-reset]').forEach((n) => {
       n.disabled = on;
     });
   }

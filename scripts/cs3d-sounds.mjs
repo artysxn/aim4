@@ -27,10 +27,21 @@
 //      re-encoded to AAC with the ffmpeg that is already a dependency
 //      (ffmpeg-static), which every browser that can run the viewer decodes.
 //
-// What is NOT taken, deliberately: reloads, draws, bolt and slide foley,
-// grenade bounces, voice lines, music and map ambience. A replay has no event
-// for most of them, and each is a decision about what the viewer should sound
-// like rather than a gap in this script. Add an entry to ROLES to pack more.
+// Draws are taken from the draw ANIMATIONS, not from a list: CS2 plays a
+// pull-out's sounds from events inside the viewmodel clip (`draw_ak` has
+// `Weapon_AK47.Draw` at 0.17 s and `Weapon_AK47.BoltPull_Q` at 0.27 s), so
+// each weapon's draw clip, the same one the viewer animates, is read for its
+// sound events and their times. See readDrawCues().
+//
+// Grenade bounces, throws and landings have no event in a replay either; the
+// viewer finds their moments in the data it has (a grenade's recorded path,
+// its throw tick, a player's airborne flag) and plays the game's events for
+// them, which are packed here through ROLES.
+//
+// What is NOT taken, deliberately: reloads, voice lines, music and map
+// ambience. A replay has no moment for them, and each is a decision about
+// what the viewer should sound like rather than a gap in this script. Add an
+// entry to ROLES to pack more.
 //
 // Usage:
 //   node scripts/cs3d-sounds.mjs                 # import (if missing) + pack
@@ -47,14 +58,26 @@ import { createRequire } from 'node:module';
 
 import { ROOT, fail as failWith, assertLocalOutput, findVrf, findGameDir, runVrf } from './lib/vrf.mjs';
 import { parseKv3, resolveBase } from './lib/kv3.mjs';
+import { VM_SETS, weaponVmSet, vmAvailable, listVmClips } from './lib/vmSets.mjs';
 
 const TAG = 'cs3d-sounds';
 const fail = (msg) => failWith(TAG, msg);
 
-export const PACK_VERSION = 1;
+// 2: events carry how they are mixed and placed (mixgroup, stereo curves,
+//    occlusion, distance filtering), and the manifest carries the game's mix.
+// 3: `draws`: each weapon's pull-out sounds, timed from its draw clip.
+// 4: `bounces`, `throws` (per grenade type) and `land`: a grenade hitting
+//    something, leaving a hand, and a player coming down from a jump or a drop.
+export const PACK_VERSION = 4;
 const RAW_DIR = path.join(ROOT, 'server', 'data', 'cs3d', 'raw', 'sounds');
 const PACK_DIR = path.join(ROOT, 'server', 'data', 'cs3d', 'pack', 'sounds');
 const WEAPON_TABLE = path.join(ROOT, 'server', 'data', 'cs3d', 'raw', 'weapons', 'weapons.vdata.txt');
+/** The weapons pack's raw folder: its viewmodel clips say which draw each weapon plays. */
+const WEAPONS_RAW = path.join(ROOT, 'server', 'data', 'cs3d', 'raw', 'weapons');
+/** The weapons pack: the names and classes the viewer holds weapons by. */
+const WEAPONS_MANIFEST = path.join(ROOT, 'server', 'data', 'cs3d', 'pack', 'weapons', 'manifest.json');
+/** The draw clips' sound events, read once from the install and kept. */
+const DRAW_CUES = path.join(RAW_DIR, 'draw-cues.json');
 
 const args = process.argv.slice(2);
 const flag = (n) => args.includes(n);
@@ -67,6 +90,16 @@ const skipImport = flag('--skip-import');
 
 /** The event tables that hold everything below. */
 const EVENT_FILES = ['weapons', 'footsteps', 'player'];
+
+/**
+ * The game's mixer: how loud each mix group plays relative to the others
+ * (Weapons 0.6, Footsteps 0.8, Explosions 0.7, ...). An event names its group;
+ * without this a footstep and a rifle would sit at the levels of their raw
+ * samples, which is not how the game balances them. A plain KV3 text file.
+ */
+const MIXER_FILE = 'scripts/soundmixers.txt';
+/** The mixer the game runs with outside replays and menus. */
+const MIXER_NAME = 'Default_Mix';
 
 /** AAC bitrate. Gunshots are all transient; this is where they stop smearing. */
 const BITRATE = '128k';
@@ -90,11 +123,33 @@ const ROLES = {
     exploded: ['c4.explode']
   },
   // The surface under a player is not in a demo's tick data, so every step is
-  // on concrete: the commonest floor on every map in the pool.
+  // on concrete: the commonest floor on every map in the pool. A jump is a
+  // step too: the game plays the surface's footstep at take-off.
   steps: {
     T: ['T_Concrete.StepLeft', 'T_Default.StepLeft', 'CT_Concrete.StepLeft'],
     CT: ['CT_Concrete.StepLeft', 'CT_Default.StepLeft']
-  }
+  },
+  // A grenade touching a wall or the floor in flight, one event per type. The
+  // decoy has none of its own in the tables and falls to the flashbang's.
+  bounces: {
+    hegrenade: ['HEGrenade.Bounce'],
+    flashbang: ['Flashbang.Bounce'],
+    smokegrenade: ['SmokeGrenade.Bounce'],
+    molotov: ['Molotov.Bounce'],
+    incgrenade: ['IncGrenade.Bounce', 'Molotov.Bounce'],
+    decoy: ['Decoy.Bounce', 'Flashbang.Bounce']
+  },
+  // A grenade leaving the hand. Broadcast events: everyone near hears a throw.
+  throws: {
+    hegrenade: ['HEGrenade.Throw'],
+    flashbang: ['Flashbang.Throw'],
+    smokegrenade: ['SmokeGrenade.Throw'],
+    molotov: ['Molotov.Throw'],
+    incgrenade: ['IncGrenade.Throw', 'Molotov.Throw'],
+    decoy: ['Decoy.Throw', 'Flashbang.Throw']
+  },
+  // Coming down from a jump or a drop, on concrete like the steps.
+  land: ['Land_Concrete.StepLeft', 'Land_Default.StepLeft', 'Base.Land']
 };
 
 /** vdata entries that are not something a player fires. */
@@ -133,12 +188,24 @@ function readEvent(table, name) {
   const num = (v, d) => (Number.isFinite(Number(v)) ? Number(v) : d);
   // Curve points are [distance, value, slope in, slope out, mode, mode]; the
   // first two are the picture and the rest is spline shaping within a segment.
-  const curve = e.use_distance_volume_mapping_curve === false
-    ? []
-    : (e.distance_volume_mapping_curve || [])
-        .filter((p) => Array.isArray(p) && p.length >= 2)
-        .map((p) => [Math.round(num(p[0], 0) * 10) / 10, Math.round(num(p[1], 0) * 1000) / 1000]);
+  const points = (raw) =>
+    (raw || [])
+      .filter((p) => Array.isArray(p) && p.length >= 2)
+      .map((p) => [Math.round(num(p[0], 0) * 10) / 10, Math.round(num(p[1], 0) * 1000) / 1000]);
+  const curve = e.use_distance_volume_mapping_curve === false ? [] : points(e.distance_volume_mapping_curve);
   return {
+    mixgroup: typeof e.mixgroup === 'string' ? e.mixgroup : '',
+    // How much of the sound plays as its own stereo file rather than placed in
+    // the world, by distance: 1 at the shooter's own ear, 0 a few metres off.
+    // Null when the event does not use it, which means always placed.
+    stereo: e.use_distance_unfiltered_stereo_mapping_curve ? points(e.distance_unfiltered_stereo_mapping_curve) : null,
+    // The same by seconds since the sound started: an AWP's tail opens out.
+    stereoTime: e.use_time_unfiltered_stereo_mapping_curve ? points(e.time_unfiltered_stereo_mapping_curve) : null,
+    // Muffling through walls, 0..1, and how much of it falls on the top end.
+    occlusion: num(e.occlusion_intensity, 0),
+    occlusionFreq: num(e.occlusion_frequency_scale, 1),
+    // How much air absorption (the top end thinning with distance) applies.
+    air: num(e.distance_effect_mix, 0),
     files,
     children,
     volume: num(e.volume, 1),
@@ -177,6 +244,76 @@ function readWeaponSounds() {
     };
   }
   return out;
+}
+
+// ---- draws ------------------------------------------------------------------
+
+/** Clip names the viewer plays for a pull-out, in its own order (viewModel.js CLIP_ALIASES.draw). */
+const DRAW_NAMES = ['draw', 'draw_silenced', 'deploy'];
+
+/**
+ * Which draw clip each weapon plays, as the install path of its .vnmclip_c.
+ *
+ * The same choice the viewer makes: the weapon's own clip folder first, then
+ * its class's `_default_<class>` folder, and within a folder `draw`, then
+ * `draw_silenced`, then `deploy`. Read off the clips cs3d:weapons extracted.
+ */
+function drawClipFor(name, cls, available) {
+  const sets = [];
+  const own = weaponVmSet(name, cls, available);
+  if (own) sets.push(own);
+  const fallback = VM_SETS.find((s) => s.key === cls) || VM_SETS.find((s) => s.key === 'rifle');
+  if (fallback) sets.push(fallback);
+  for (const set of sets) {
+    const clips = listVmClips(WEAPONS_RAW, set);
+    for (const want of DRAW_NAMES) {
+      const c = clips.find((x) => x.name === want);
+      if (!c) continue;
+      const rel = path.relative(path.join(WEAPONS_RAW, 'vmanims'), c.file).split(path.sep).join('/');
+      return rel.replace(/\.glb$/, '.vnmclip_c');
+    }
+  }
+  return '';
+}
+
+/**
+ * The sound events inside draw clips: `{ [clip]: { duration, cues: [[seconds, event], ...] } }`.
+ *
+ * One VRF run for every clip not already read (each run opens the VPK index,
+ * which is most of its time), split on the `[n/m] path` line VRF prints
+ * before each file. Kept in raw/ so a re-pack does not ask the install again.
+ */
+async function readDrawCues(vrf, pak, clips) {
+  const have = !force && fs.existsSync(DRAW_CUES) ? JSON.parse(fs.readFileSync(DRAW_CUES, 'utf8')) : {};
+  const todo = clips.filter((c) => !have[c]);
+  if (todo.length && vrf) {
+    for (let i = 0; i < todo.length; i += 40) {
+      const batch = todo.slice(i, i + 40);
+      const txt = await runVrf(vrf, ['-i', pak, '-f', batch.join(','), '-b', 'DATA'], `draw clips ${i + 1}-${i + batch.length} of ${todo.length}`, { capture: true, quiet: true });
+      const parts = txt.split(/^\[\d+\/\d+\] (\S+)\s*$/m);
+      for (let k = 1; k + 1 < parts.length; k += 2) {
+        const clip = parts[k].trim();
+        const body = parts[k + 1];
+        const start = body.indexOf('<!-- kv3');
+        if (start < 0) continue;
+        let doc;
+        try {
+          doc = parseKv3(body.slice(start));
+        } catch {
+          continue;
+        }
+        const cues = [];
+        for (const e of doc.m_events || []) {
+          if (e?._class !== 'CNmSoundEvent' || !e.m_name) continue;
+          cues.push([Math.round(Number(e.m_flStartTime?.m_flValue || 0) * 10000) / 10000, String(e.m_name)]);
+        }
+        cues.sort((a, b) => a[0] - b[0]);
+        have[clip] = { duration: Number(doc.m_flDuration) || 0, cues };
+      }
+    }
+    await fsp.writeFile(DRAW_CUES, JSON.stringify(have, null, 1));
+  }
+  return have;
 }
 
 // ---- encoding -------------------------------------------------------------
@@ -291,6 +428,36 @@ async function main() {
     // both feet (17 takes on concrete), picked at random like any other.
     steps[side] = firstOf(names);
   }
+  const bounces = {};
+  for (const [type, names] of Object.entries(ROLES.bounces)) bounces[type] = firstOf(names);
+  const throws = {};
+  for (const [type, names] of Object.entries(ROLES.throws)) throws[type] = firstOf(names);
+  const land = firstOf(ROLES.land);
+
+  // Pull-outs: every weapon the viewer can hold, by the draw clip it plays.
+  const draws = {};
+  const drawMissing = [];
+  if (!fs.existsSync(WEAPONS_MANIFEST)) {
+    console.log('  no weapons pack, so no draw sounds. Run `npm run cs3d:weapons` first.');
+  } else {
+    const held = JSON.parse(fs.readFileSync(WEAPONS_MANIFEST, 'utf8')).weapons || {};
+    const available = vmAvailable(WEAPONS_RAW);
+    const clipOf = {};
+    for (const [name, w] of Object.entries(held)) {
+      const clip = drawClipFor(name, w.class, available);
+      if (clip) clipOf[name] = clip;
+    }
+    const cues = await readDrawCues(vrf, pak, [...new Set(Object.values(clipOf))]);
+    for (const [name, clip] of Object.entries(clipOf)) {
+      const c = cues[clip];
+      if (!c) {
+        drawMissing.push(`${name} (${clip})`);
+        continue;
+      }
+      const list = c.cues.map(([t, e]) => [t, want(e)]).filter(([, e]) => e);
+      if (list.length) draws[name] = { clip: clip.split('/').pop().replace(/\.vnmclip_c$/, ''), duration: c.duration, cues: list };
+    }
+  }
 
   // 3. The samples behind those events.
   const samples = new Set();
@@ -340,14 +507,22 @@ async function main() {
   for (const n of empty) delete events[n];
   for (const e of Object.values(events)) e.children = e.children.filter((c) => events[c]);
 
+  // 5. The mix: group volumes, each multiplied up its parent chain to "All".
+  const mix = await readMix(vrf, pak);
+
   const manifest = {
     version: PACK_VERSION,
     generated: new Date().toISOString(),
     format: 'm4a',
+    mix,
     weapons,
     grenades,
     bomb,
     steps,
+    bounces,
+    throws,
+    land,
+    draws,
     events
   };
   await fsp.writeFile(path.join(PACK_DIR, 'manifest.json'), JSON.stringify(manifest));
@@ -356,12 +531,48 @@ async function main() {
     `${TAG}: ${Object.keys(weapons).length} weapons, ${Object.keys(events).length} events, ` +
       `${Object.keys(packed).length} samples (${encoded} encoded now), ${(bytes / 1048576).toFixed(1)} MB -> ${path.relative(ROOT, PACK_DIR)}`
   );
+  console.log(`  draws: ${Object.keys(draws).length} weapons`);
+  if (drawMissing.length) console.log(`  draw clips not read: ${drawMissing.join(', ')}`);
   if (missing.length) console.log(`  events named but not in the game's tables: ${[...new Set(missing)].join(', ')}`);
   if (lost.length) console.log(`  samples that did not export: ${lost.join(', ')}`);
   if (empty.length) console.log(`  events with no sample at all: ${empty.join(', ')}`);
   for (const [role, map] of Object.entries({ grenades, bomb })) {
     for (const [k, v] of Object.entries(map)) if (!v) console.log(`  no event found for ${role}.${k}`);
   }
+}
+
+/**
+ * Group -> volume, from the game's mixer table. A group's level is its own
+ * `vol` times its parents' (most are children of "All").
+ */
+async function readMix(vrf, pak) {
+  const file = path.join(RAW_DIR, 'soundmixers.txt');
+  if (!skipImport && (force || !fs.existsSync(file))) {
+    await runVrf(vrf, ['-i', pak, '-f', MIXER_FILE, '-o', path.join(RAW_DIR, 'mixer')], 'mixer', { quiet: true });
+    const dumped = path.join(RAW_DIR, 'mixer', ...MIXER_FILE.split('/'));
+    if (fs.existsSync(dumped)) await fsp.copyFile(dumped, file);
+  }
+  if (!fs.existsSync(file)) {
+    console.log('  no mixer table; every group plays at 1');
+    return {};
+  }
+  const doc = readKv3Dump(file);
+  const vols = new Map();
+  for (const row of doc.SoundMixers?.[MIXER_NAME] || []) {
+    if (row?.mixgroup && Number.isFinite(Number(row.vol))) vols.set(row.mixgroup, Number(row.vol));
+  }
+  const parent = new Map((doc.MixGroups || []).map((g) => [g.name, g.parent || '']));
+  const out = {};
+  for (const name of parent.keys()) {
+    let v = 1;
+    const seen = new Set();
+    for (let g = name; g && !seen.has(g); g = parent.get(g)) {
+      seen.add(g);
+      v *= vols.has(g) ? vols.get(g) : 1;
+    }
+    out[name] = Math.round(v * 1000) / 1000;
+  }
+  return out;
 }
 
 main().catch((err) => fail(err?.stack || String(err)));

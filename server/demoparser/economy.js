@@ -6,6 +6,8 @@
 //   0 pistol   1 eco   2 half buy   3 force buy   4 full buy
 //   5 full buy + AWP  (legacy filename encoding; UI treats 5 as Full buy
 //                      and exposes Has AWP as a separate filter)
+//   6 hero            one or two players on an AWP, AK or M4, everyone
+//                     else on pistols
 //
 // Thresholds are heuristics over team equipment value, so they live here on
 // their own rather than being scattered through an adapter. Tune this file
@@ -24,6 +26,9 @@ export const THRESHOLDS = {
 };
 
 const AWP_WEAPONS = new Set(['awp', 'weapon_awp']);
+
+/** The guns a hero buy is built around. */
+const HERO_GUNS = new Set(['awp', 'ak47', 'm4a1', 'm4a1_silencer']);
 
 const PISTOLS = new Set([
   'glock',
@@ -69,6 +74,21 @@ function isUtility(b) {
 }
 
 /**
+ * A hero buy: one or two players hold an AWP, AK or M4 and the rest hold
+ * nothing better than a pistol. Needs all five loadouts to say so.
+ */
+export function isHeroBuy(loadouts) {
+  if (!Array.isArray(loadouts) || loadouts.length < 5) return false;
+  let heroes = 0;
+  for (const items of loadouts) {
+    const guns = (items || []).map(bare);
+    if (guns.some((b) => HERO_GUNS.has(b))) heroes += 1;
+    else if (!pistolsOnly([items])) return false;
+  }
+  return heroes >= 1 && heroes <= 2;
+}
+
+/**
  * Classify one side's buy.
  *
  * @param {object} side
@@ -76,7 +96,7 @@ function isUtility(b) {
  * @param {number} side.money         team cash still banked at freezetime end
  * @param {string[][]} side.loadouts  each player's inventory
  * @param {boolean} side.isPistolRound  regulation pistol (r1 / post-halftime only)
- * @returns {number} 0-5
+ * @returns {number} 0-6
  */
 export function classifyEconomy(side) {
   const { equipValue = 0, money = 0, loadouts = [], isPistolRound = false } = side;
@@ -85,6 +105,10 @@ export function classifyEconomy(side) {
   // every value-based bucket even when a side saved into an armor-heavy buy.
   // Overtime openers are not forced here — see isPistolRoundNumber.
   if (isPistolRound) return 0;
+
+  // Read from the guns, not the value: two rifles and three pistols can cost
+  // as much as a half buy and as little as a force.
+  if (isHeroBuy(loadouts)) return 6;
 
   if (hasAwp(loadouts) && equipValue >= THRESHOLDS.force) return 5;
   if (equipValue >= THRESHOLDS.force) return 4;

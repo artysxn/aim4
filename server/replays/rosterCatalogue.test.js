@@ -5,6 +5,7 @@ import {
   demosForMap,
   demosForPlayer,
   demosForTeam,
+  rosterMapCounts,
   rosterMaps,
   rosterTeamPlayers
 } from '../../src/replays/shared/rosterQuery.js';
@@ -53,6 +54,17 @@ assert.deepEqual(demosForMap(cat, 'de_nuke'), ['d', 'a'], 'backfilled map is fou
 // riding along under every one.
 assert.deepEqual(demosForMap(cat, 'de_mirage'), ['b'], 'a backfilled demo is not a wildcard');
 assert.deepEqual(demosForMap(cat, ''), []);
+
+// The map menus' counts: matches per map, '' for all of them.
+{
+  const all = rosterMapCounts(cat);
+  assert.deepEqual(Object.fromEntries(all), { '': 4, de_nuke: 2, de_mirage: 1, de_inferno: 1 });
+  const zywoo = rosterMapCounts(cat, { players: ['p3'] });
+  assert.deepEqual(Object.fromEntries(zywoo), { '': 2, de_mirage: 1, de_inferno: 1 }, 'only the matches a picked player sat in');
+  assert.deepEqual(Object.fromEntries(rosterMapCounts(cat, { ids: ['a', 'b'] })), { '': 2, de_nuke: 1, de_mirage: 1 });
+  assert.deepEqual(Object.fromEntries(rosterMapCounts(cat, { dateFrom: '2000-01-01' })), { '': 0 }, 'outside the date window');
+  assert.equal(rosterMapCounts(null), null, 'no catalogue yet: no counts at all');
+}
 {
   // A demo the catalogue could not resolve a map for appears under every map,
   // so the round-level filter gets the chance to judge it.

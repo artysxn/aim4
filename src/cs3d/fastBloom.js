@@ -26,6 +26,13 @@ const FACTORS = [1.0, 0.8, 0.6, 0.4, 0.2];
 const MIPS = KERNELS.length;
 /** BloomNode's smoothWidth. */
 const SMOOTH = 0.01;
+/**
+ * The sky's mark in the scene target's alpha (look.js SKY_ALPHA = -2): full
+ * sky at or under the first, none from the second up. Between is the sky
+ * seen through something blended over it.
+ */
+export const SKY_ALPHA_FULL = -1.9;
+export const SKY_ALPHA_NONE = -1.2;
 /** Linear sRGB / Rec. 709 luminance, three's working-space default. */
 const LUMA = [0.2126, 0.7152, 0.0722];
 const FORMAT = 'rgba16float';
@@ -42,22 +49,41 @@ const VERTEX = /* wgsl */ `
 }
 `;
 
-/** BloomNode's luminosityHighPass, for two thresholds. */
+/**
+ * BloomNode's luminosityHighPass, for two thresholds, each chain with its own
+ * weight on the sky. The sky writes SKY_ALPHA into the scene target's alpha
+ * (look.js); nothing else goes below zero there.
+ */
 const HIGH_PASS = /* wgsl */ `
-struct P { thrA: f32, thrB: f32, smoothWidth: f32, pad: f32, invSize: vec2f, pad2: vec2f };
+struct P { thrA: f32, thrB: f32, smoothWidth: f32, skyA: f32, invSize: vec2f, skyB: f32, pad: f32 };
 @group(0) @binding(0) var src: texture_2d<f32>;
 @group(0) @binding(1) var smp: sampler;
 @group(0) @binding(2) var<uniform> p: P;
 struct Out { @location(0) a: vec4f, @location(1) b: vec4f };
 @fragment fn fs(@builtin(position) pos: vec4f) -> Out {
-  // The scene texture sampled at this half-resolution pixel's centre, as
-  // BloomNode's screenUV does: a bilinear average of the 2x2 under it.
-  let uv = pos.xy * p.invSize;
-  let texel = textureSampleLevel(src, smp, uv, 0.0);
-  let v = dot(texel.rgb, vec3f(${LUMA.map(f32).join(', ')}));
+  // The 2x2 of the scene under this half-resolution pixel, one texel at a
+  // time (each sampled at its own centre, so exactly). BloomNode takes the
+  // bilinear average and thresholds that, but averaging first mixes the sky's
+  // alpha mark with the world's: a pixel half sky, half wall reads as neither
+  // and passes with the sky's brightness. Along every edge against a bright
+  // sky that made a glow, and a chain-link fence is nothing but such edges:
+  // Cache's fence top drew a white haze over half the screen.
+  let dims = vec2f(textureDimensions(src));
+  let base = floor(pos.xy * p.invSize * dims - 0.5);
   var o: Out;
-  o.a = mix(vec4f(0.0), texel, smoothstep(p.thrA, p.thrA + p.smoothWidth, v));
-  o.b = mix(vec4f(0.0), texel, smoothstep(p.thrB, p.thrB + p.smoothWidth, v));
+  o.a = vec4f(0.0);
+  o.b = vec4f(0.0);
+  for (var k = 0; k < 4; k++) {
+    let uv = (base + vec2f(f32(k & 1), f32(k >> 1)) + 0.5) / dims;
+    let texel = textureSampleLevel(src, smp, uv, 0.0);
+    let v = dot(texel.rgb, vec3f(${LUMA.map(f32).join(', ')}));
+    let sky = 1.0 - smoothstep(${f32(SKY_ALPHA_FULL)}, ${f32(SKY_ALPHA_NONE)}, texel.a);
+    let c = vec4f(texel.rgb, 1.0);
+    o.a += mix(vec4f(0.0), c, smoothstep(p.thrA, p.thrA + p.smoothWidth, v)) * mix(1.0, p.skyA, sky);
+    o.b += mix(vec4f(0.0), c, smoothstep(p.thrB, p.thrB + p.smoothWidth, v)) * mix(1.0, p.skyB, sky);
+  }
+  o.a *= 0.25;
+  o.b *= 0.25;
   return o;
 }
 `;
@@ -149,6 +175,11 @@ export function createFastBloom(renderer, THREE, blooms) {
   const compParams = uniform(80);
 
   const strengths = { a: blooms.a.strength || 0, b: blooms.b.strength || 0 };
+  /** How much of the sky each chain takes: 1 all of it, 0 none. */
+  const sky = {
+    a: Number.isFinite(blooms.a.sky) ? blooms.a.sky : 1,
+    b: Number.isFinite(blooms.b.sky) ? blooms.b.sky : 1
+  };
   function writeWeights() {
     const w = new Float32Array(20);
     for (let i = 0; i < MIPS; i++) {
@@ -199,7 +230,7 @@ export function createFastBloom(renderer, THREE, blooms) {
     mips.brightB = brightB;
     for (const t of [brightA, brightB]) t.view = t.createView();
     for (const m of mips) for (const k of ['hA', 'hB', 'vA', 'vB']) m[k].view = m[k].createView();
-    device.queue.writeBuffer(highParams, 0, new Float32Array([blooms.a.threshold, blooms.b.threshold, SMOOTH, 0, 1 / mips[0].w, 1 / mips[0].h, 0, 0]));
+    device.queue.writeBuffer(highParams, 0, new Float32Array([blooms.a.threshold, blooms.b.threshold, SMOOTH, sky.a, 1 / mips[0].w, 1 / mips[0].h, sky.b, 0]));
     const w20 = writeWeights();
     w20[16] = 1 / mips[0].w;
     w20[17] = 1 / mips[0].h;

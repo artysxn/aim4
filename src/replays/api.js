@@ -972,6 +972,7 @@ export async function findRounds(query = {}, limit = 2000) {
   put('econB', Number.isFinite(query.econB) ? query.econB : undefined);
   put('hasAwpA', query.hasAwpA ? '1' : undefined);
   put('hasAwpB', query.hasAwpB ? '1' : undefined);
+  put('econOrdered', query.econOrdered ? '1' : undefined);
   put('equalBuy', query.equalBuy ? '1' : undefined);
   put('teamEconomies', query.teamEconomies);
   put('teamEconomyOf', query.teamEconomyOf);
@@ -1935,6 +1936,23 @@ export async function saveTeamStrategy(teamId, strategy) {
       headers: await headers({ 'Content-Type': 'application/json' }),
       body: JSON.stringify(strategy)
     })
+  );
+}
+
+/**
+ * Move a strategy up or down its map side: just before `before`, else just
+ * after `after` (strategy ids of the same map side).
+ */
+export async function moveTeamStrategy(teamId, strategyId, { before = '', after = '' } = {}) {
+  return asJson(
+    await safeFetch(
+      `${API_BASE}/api/teams/${encodeURIComponent(teamId)}/stratbook/${encodeURIComponent(strategyId)}/move`,
+      {
+        method: 'POST',
+        headers: await headers({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ before, after })
+      }
+    )
   );
 }
 

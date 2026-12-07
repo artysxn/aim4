@@ -6,6 +6,7 @@
 
 import { RESOLUTIONS, clampResolutionDim } from '../core/SettingsManager.js';
 import { SENSITIVITY_DEFAULT } from '../utils/MathUtils.js';
+import { icon } from '../ui/icons.js';
 
 export const PAUSE_MENUS_HREF = '/map-practice';
 
@@ -54,16 +55,16 @@ export function createPauseMenu({
     <div class="c3-pause-panel" data-view="root">
       <div class="c3-pause-title">Paused</div>
       <div class="c3-pause-actions">
-        <button type="button" class="c3-pause-btn is-primary" data-act="resume">Resume</button>
-        <button type="button" class="c3-pause-btn" data-act="settings">Settings</button>
-        <button type="button" class="c3-pause-btn" data-act="import">Import round</button>
-        <a class="c3-pause-btn" data-act="menus" href="${PAUSE_MENUS_HREF}">Return to menus</a>
+        <button type="button" class="c3-pause-btn is-primary" data-act="resume">${icon('play', { size: 18 })}<span>Resume</span></button>
+        <button type="button" class="c3-pause-btn" data-act="settings">${icon('settings', { size: 18 })}<span>Settings</span></button>
+        <button type="button" class="c3-pause-btn" data-act="import">${icon('uploads', { size: 18 })}<span>Import round</span></button>
+        <a class="c3-pause-btn" data-act="menus" href="${PAUSE_MENUS_HREF}">${icon('map-practice', { size: 18 })}<span>Return to menus</span></a>
       </div>
     </div>
     <div class="c3-pause-panel c3-pause-import" data-view="import" hidden>
       <div class="c3-pause-title">Import round</div>
       <div class="c3-import" data-import data-embed="1"></div>
-      <button type="button" class="c3-pause-btn" data-act="back">Back</button>
+      <button type="button" class="c3-pause-btn" data-act="back">${icon('arrow-back', { size: 18 })}<span>Back</span></button>
     </div>
     <div class="c3-pause-panel c3-pause-settings" data-view="settings" hidden>
       <div class="c3-pause-seg" role="tablist">
@@ -104,14 +105,14 @@ export function createPauseMenu({
           <input type="color" data-set="xh.outlineColor">
         </label>
       </div>
-      <button type="button" class="c3-pause-btn" data-act="back">Back</button>
+      <button type="button" class="c3-pause-btn" data-act="back">${icon('arrow-back', { size: 18 })}<span>Back</span></button>
     </div>
     <div class="c3-pause-tools" data-tools>
       <button type="button" class="c3-pause-icon" data-act="flat" aria-label="Flat view" title="Flat view">
         <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M4 8.5L12 4l8 4.5-8 4.5z"/><path fill="currentColor" opacity=".75" d="M4 13.2l8 4.5 8-4.5M4 17.8l8 4.5 8-4.5"/></svg>
       </button>
       <button type="button" class="c3-pause-icon" data-act="third" aria-label="Third person" title="Third person">
-        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><circle fill="currentColor" cx="12" cy="7" r="3.2"/><path fill="currentColor" d="M6.2 20.5c.4-3.8 2.6-6 5.8-6s5.4 2.2 5.8 6z"/></svg>
+        ${icon('person', { size: 20 })}
       </button>
     </div>
     </div>

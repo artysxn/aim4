@@ -25,16 +25,24 @@ import * as THREE from 'three/webgpu';
 import '../../cs3d/cs3d.css';
 import { MapPack, assetBase } from '../../cs3d/mapLoader.js';
 import { MapLighting } from '../../cs3d/sky.js';
-import { patchWebGPUPartialAttributeUpload, patchNodeMaterialTypeLookup, patchSharedBatchShaders, patchFrameSubmits, patchStaticRefresh, trackRenderObjects } from '../../cs3d/threePatches.js';
+import { FpsView } from '../../cs3d/fpsView.js';
+import { CS2_LOOK } from '../../cs3d/grade.js';
+import { createViewerKeys, ROAM_KEYS } from './viewerKeys.js';
+import { patchWebGPUPartialAttributeUpload, patchNodeMaterialTypeLookup, patchSharedBatchShaders, patchFrameSubmits, patchStaticRefresh, trackRenderObjects, patchGlslDepthLoad, patchShadowPassClear, patchKeepBackgroundNode, patchAsyncPipelines, patchSharedLightsNode, patchNodeTypeMemo, patchFastNodeChildren, patchNodeBuilderLookups } from '../../cs3d/threePatches.js';
+import { raiseGpuLimits } from '../../cs3d/gpuLimits.js';
 import { createLook, createMapRenderer, loadPostLut, installMapGrade, setupBloom } from '../../cs3d/look.js';
-import { createBootScreen } from '../../cs3d/bootScreen.js';
+import { createBootScreen, packProgress } from '../../cs3d/bootScreen.js';
+import { STALL_MS, buildFailureReport, copyText, createBootTrace } from './view3dErrors.js';
+import { capOf, createFrameCap } from './frameCap.js';
 import { sharedPlayerModels } from '../../cs3d/playerModels.js';
+import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import {
   ViewModelAssets,
   ViewModel,
   createViewModelPass,
   VIEWMODEL_ENV_INTENSITY,
-  VIEWMODEL_SUN
+  VIEWMODEL_SUN,
+  VIEWMODEL_MAP_LIGHT
 } from '../../cs3d/viewModel.js';
 import { DemoNades } from '../../cs3d/demoNades.js';
 import { NadeEffects, HE_RADIUS, HE_DAMAGE } from '../../cs3d/nadeEffects.js';
@@ -45,9 +53,9 @@ import { BulletAssets } from '../../cs3d/bulletPack.js';
 import { Decals } from '../../cs3d/decals.js';
 import { Tracers } from '../../cs3d/tracers.js';
 import { SunTracker, loadShadowMask } from '../../cs3d/sunlight.js';
-import { BodyShadows } from '../../cs3d/bodyShadows.js';
+import { BodyShadows, showBody } from '../../cs3d/bodyShadows.js';
 import { createShaderWarmup } from '../../cs3d/shaderWarmup.js';
-import { sharedSettings, volumeFor, VIEWMODEL_FOV_MIN, VIEWMODEL_FOV_MAX } from '../../core/SettingsManager.js';
+import { sharedSettings, volumeFor, getResolutionSpec, VIEWMODEL_FOV_MIN, VIEWMODEL_FOV_MAX } from '../../core/SettingsManager.js';
 import { bulletDirection } from '../../../shared/sim3d/inaccuracy.js';
 import { cs3dMap } from '../../../shared/cs3d/maps.js';
 import { cameraYawFromSource, sourceYawFromCamera } from '../../../shared/sim3d/units.js';
@@ -62,6 +70,13 @@ import {
 import { FLAG_DUCKING, FLAG_AIRBORNE, FLAG_HAS_HELMET, FLAG_SCOPED, PLAYER_SLOTS } from '../shared/tickFormat.js';
 import { LENS_AT, scopeBlur, scopeSpec, scopedHFov, stepScope } from './scopeView.js';
 import { DemoAudio } from '../../cs3d/demoAudio.js';
+import { StepClock, seedOf, JUMP_RISE, JUMP_TICKS, PLAYER_GRAVITY, landVolume } from '../../cs3d/footsteps.js';
+import { bouncesOf } from '../../cs3d/grenadeBounces.js';
+import { SmokeVolumePass } from '../../cs3d/smokeVolumes.js';
+import { SunShadowLookup } from '../../cs3d/sunShadowLookup.js';
+import { AmbientOcclusionPass } from '../../cs3d/ambientOcclusion.js';
+import { DynamicLights, muzzleFlash } from '../../cs3d/dynamicLights.js';
+import { createRayWorld } from '../../cs3d/rayWorld.js';
 import { Player } from '../../cs3d/player.js';
 import { Controls } from '../../cs3d/controls.js';
 import { placeThirdPersonCamera, THIRD_PERSON_BACK } from '../../cs3d/thirdPerson.js';
@@ -86,6 +101,8 @@ import {
 import { demoSprayPunch, shotsByPlayer } from '../../cs3d/demoRecoil.js';
 import { canSpectateSlot, DEATH_FOLLOW_SECONDS, deathFollowShouldSnap, nextCamMode, nextFollowSlot } from './view3dFollow.js';
 import { keysAt } from './keypresses.js';
+import { createDemoAimAnalytics, smokesAt, throughSmoke } from './demoAimAnalytics.js';
+import { createAimOverlay } from './aimOverlay.js';
 
 const DEG = Math.PI / 180;
 /**
@@ -115,10 +132,26 @@ const TEAM_COLOR = { T: 0xd9a24a, CT: 0x5b87e0 };
 /** Stands in for a missing event list, so "the same list as last frame" stays true. */
 const NO_EVENTS = Object.freeze([]);
 
-/** Slower than this is a walk or a crouch, which makes no footstep sound. */
-const STEP_MIN_SPEED = 140;
-/** Ground covered between two footfalls at a run, in units. */
-const STEP_UNITS = 95;
+/**
+ * Ticks either side of the moment a body's speed is measured over.
+ *
+ * Positions are stored to a quarter unit, so one tick of movement at a run
+ * (about 4 units) reads as 240 one tick and 256 the next. Taken frame to frame
+ * that flicker went straight into the gun's bob as a jitter on top of its
+ * cycle, and into the legs. Over 8 ticks the rounding is under 3 u/s. Centred,
+ * because the whole round is loaded: no lag, unlike a trailing average.
+ */
+const SPEED_HALF_TICKS = 4;
+/** Faster than this between two samples is a respawn or a teleport, not running. */
+const SPEED_MAX = 1000;
+/** Scratch for the footstep clock's output. */
+const _falls = [];
+/** Scratch samples for soundAir. */
+const _airA = {};
+const _airB = {};
+const _velA = {};
+const _velB = {};
+const _vel = { speed: 0, yaw: 0 };
 
 /** Scratch for the viewmodel's ambient sample; see updateViewModel. */
 const _vmCube = new Float32Array(18);
@@ -140,6 +173,8 @@ const _spray = { aim: [0, 0, 0], camera: [0, 0, 0], viewPunch: [0, 0], state: nu
 const FOV_DEFAULT = 90;
 const FOV_MIN = 25;
 const FOV_MAX = 90;
+/** How far scroll magnifies a POV: the view's middle eighth across. */
+const POV_ZOOM_MAX = 8;
 const ORBIT_MIN = 40;
 const ORBIT_MAX = 500;
 
@@ -150,7 +185,7 @@ const ORBIT_MAX = 500;
  * @param {(reason: string) => void} [opts.onFailed]  the scene died after start() returned to its
  *   caller's control, e.g. the GPU device was lost. The host drops the view and can build another.
  */
-export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, tickRange, pixelRatio = null }) {
+export function createView3d({ slug, onModeChange, onFailed = null, onSettingsChange = null, onFrame = null, sampleSlot, tickRange, pixelRatio = null, xray: xrayDefault = true }) {
   const canvas = document.createElement('canvas');
   canvas.className = 'rv-3d-canvas';
 
@@ -165,10 +200,37 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
   let pack = null;
   let lighting = null;
   let mapRenderer = null;
+  /**
+   * The map as flat greys by surface area (src/cs3d/fpsView.js, the explorer's
+   * flat view), when graphics3d.flat asks for it. Players, guns and effects
+   * keep their textures; only the map's own materials go grey.
+   */
+  let flatView = null;
+  /** Up once the map and its sky are both in: the greys are fitted to the whole map's areas. */
+  let flatGate = false;
+  /** The bloom pass, and whether it was on before the flat view turned it off. */
+  let bloomRef = null;
+  let flatBloomWas = null;
+  /**
+   * The picture settings the scene was built with (graphics3d.msaa and
+   * .textures): both are fixed at build, so the host builds the view again
+   * when either changes (needsRebuild). Null until bootScene has run.
+   */
+  let builtMsaa = null;
+  let builtTextureScale = null;
+  /** The grade's uniforms and their values as the map set them, for the brightness setting. */
+  let gradeKnobs = null;
+  let gradeBase = null;
   let boot = null;
   let raf = 0;
   let ready = false;
   let failed = null;
+  /** What failed and how, for the host's report (failureReport). */
+  let failureCause = null;
+  /** The boot's step-by-step record (view3dErrors.js), kept after a failure for the report. */
+  let trace = null;
+  let stallTimer = 0;
+  let stuckEl = null;
   let visible = false;
   let player = null;
   let controls = null;
@@ -198,6 +260,8 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
     crosshair.hidden = !on;
   }
   let lastNow = 0;
+  /** graphics3d.fpsCap: which of the display's frames are drawn. */
+  const frameCap = createFrameCap();
   /** A GIF is being captured: the live loop is stopped and frames are drawn on the capture's clock. */
   let capturing = false;
   /** Seconds on the clip's clock, starting from wall time so a trigger timed before the capture still lines up. */
@@ -207,6 +271,8 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
   /** The box the canvas was last fitted to; see resize(). */
   let sizedW = 0;
   let sizedH = 0;
+  /** ...and the resolution it was fitted at: 'native' or WxH. */
+  let sizedRes = '';
   const faultsSeen = new Set();
 
   /**
@@ -222,13 +288,68 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
   }
 
   /** The scene cannot go on. What happens next is the host's call. */
-  function fail(reason) {
+  function fail(reason, error = null, title = '3D stopped') {
     if (failed || disposed) return;
     failed = String(reason);
+    failureCause = { title, error: error || failed };
+    stopStallWatch();
     ready = false;
     syncLoop();
     console.error(`view3d: ${failed}`);
     onFailed?.(failed);
+  }
+
+  /**
+   * A boot that stops moving says so on its screen: the step it is stuck on,
+   * a copy of the details, and the way back to 2D. It keeps trying meanwhile,
+   * and the notice goes again if it starts moving.
+   */
+  function startStallWatch() {
+    clearInterval(stallTimer);
+    stallTimer = setInterval(() => {
+      if (disposed || ready || failed || !trace) {
+        stopStallWatch();
+        return;
+      }
+      const idle = trace.idleMs;
+      if (idle < STALL_MS) {
+        stuckEl?.remove();
+        stuckEl = null;
+        return;
+      }
+      if (!boot?.el) return;
+      const stuckFor = () => `No progress for ${Math.round(trace.idleMs / 1000)} s`;
+      if (!stuckEl) {
+        stuckEl = document.createElement('div');
+        stuckEl.className = 'c3-boot-stuck';
+        stuckEl.innerHTML =
+          '<span class="c3-boot-stuck-text"></span>' +
+          '<span class="c3-boot-stuck-actions">' +
+          '<button type="button" class="c3-boot-stuck-btn" data-stuck-copy>Copy details</button>' +
+          '<button type="button" class="c3-boot-stuck-btn" data-stuck-leave>Back to 2D</button>' +
+          '</span>';
+        stuckEl.addEventListener('click', (e) => {
+          if (e.target.closest('[data-stuck-copy]')) {
+            const report = buildFailureReport({ title: '3D is stuck', error: stuckFor(), trace, renderer });
+            void copyText(report.text).then((ok) => {
+              const b = stuckEl?.querySelector('[data-stuck-copy]');
+              if (b) b.textContent = ok ? 'Copied' : 'Copy failed';
+            });
+          } else if (e.target.closest('[data-stuck-leave]')) {
+            fail(stuckFor(), null, '3D got stuck');
+          }
+        });
+        boot.el.appendChild(stuckEl);
+      }
+      stuckEl.querySelector('.c3-boot-stuck-text').textContent = `${stuckFor()}: ${trace.current}`;
+    }, 1000);
+  }
+
+  function stopStallWatch() {
+    clearInterval(stallTimer);
+    stallTimer = 0;
+    stuckEl?.remove();
+    stuckEl = null;
   }
 
   let altHeld = false;
@@ -238,6 +359,14 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
   let mode = 'pov';
   let povSlot = -1; // index into the last frame's live slots
   let fov = FOV_DEFAULT;
+  /**
+   * Scroll zoom over a POV: the part of the player's view that is on screen,
+   * as a window into it. `z` 1 is the whole view at the player's own FOV;
+   * `u`/`v` are the window's top left corner, as fractions of the whole.
+   */
+  const povZoom = { z: 1, u: 0, v: 0 };
+  /** The right button is held over free roam: the mouse is looking, not pointing. */
+  let lookHeld = false;
   let eyeSmooth = EYE_STAND;
   const orbit = {
     dist: THIRD_PERSON_BACK,
@@ -277,13 +406,19 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
   const vmSettings = sharedSettings();
   const bulletAssets = new BulletAssets();
   const sunTracker = new SunTracker();
+  const _sunAsk = new THREE.Vector3();
   let vmPass = null;
   /** The players' own shadow on the map (src/cs3d/bodyShadows.js). */
   let bodyShadows = null;
+  /** The sun's shadow map, read where the gun is (src/cs3d/sunShadowLookup.js). */
+  let sunLookup = null;
+  /** The smoke pass when it draws volumes, for the clouds' own shadow; null with cards. */
+  let smokeVolumes = null;
   /** Body groups handed to it each frame; filled once the actors exist. */
   const casters = [];
   let xray = null;
-  let xrayWanted = false;
+  /** On from the start in the viewer (X turns it off); an off-screen GIF view asks for it off. */
+  let xrayWanted = xrayDefault !== false;
   let _xraySubjects = [];
   let matchHud = null;
   let hudOn = false;
@@ -302,13 +437,49 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
   /** Sound on (audio.replaySound) and how loud (master x replays), from settings. */
   const soundOnNow = () => vmSettings.data.audio?.replaySound !== false;
   const replayVolume = () => volumeFor(vmSettings.data, 'replays');
+  // The host's sound and aim buttons follow a change made by a key, the
+  // settings screen or another tab.
+  vmSettings.onChange(() => {
+    if (disposed) return;
+    // A new resolution refits the canvas; anything else leaves it be.
+    if (renderer) resize();
+    applyFlat();
+    applyBrightness();
+    onSettingsChange?.();
+  });
   /** Tick the grenade and bomb scan last ran to, so each one sounds once. */
   let lastBlastTick = null;
   let lastBlastRound = '';
+  /** The volumetric smoke pass (src/cs3d/smokeVolumes.js). */
+  let smokePass = null;
+  /** Contact darkening from the frame's depth (src/cs3d/ambientOcclusion.js). */
+  let aoPass = null;
+  /**
+   * The map as a sound sees it, for muffling through walls: the light band
+   * (solid world and entities, not the invisible clips), the same set a
+   * flashbang's line of sight uses. Built when the map's collision arrives.
+   */
+  let soundRays = null;
   /** The weapon dictionary whose samples were last asked for. */
   let soundWeapons = null;
   /** Demo seconds the frame being drawn moved by; positive only while playing forward. */
   let demoAnimDtForSound = 0;
+  /**
+   * The last step forward in time, for placing sounds inside it: the demo
+   * seconds it covered and the wall seconds it took. An event that fell part
+   * way through it plays that far into the next frame instead of on the frame
+   * clock, so sounds keep their own spacing (see soundDelay).
+   */
+  let soundDemoDt = 0;
+  let soundFrameReal = 0;
+  let lastAdvanceMs = 0;
+  /** True while the timeline is being dragged: sounds drop to 10% (demoAudio.js SCRUB_LEVEL). */
+  let scrubbing = false;
+  /** The weapon the viewmodel was last given, and whose: a change of weapon for the same player plays the draw. */
+  let vmHeld = '';
+  let vmHeldSlot = -1;
+  /** The pull-out being played: which weapon, and how many of its sound cues have gone. */
+  let drawCue = null;
   /** Whether the watched player was scoped on the last frame, for the zoom sound. */
   let wasScoped = false;
   /** Tick the shot scan last ran to, so each shot kicks the gun exactly once. */
@@ -327,6 +498,8 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
   // Map-practice systems. Built in bootScene once the camera exists; until
   // then every call site that uses them is a no-op.
   let nadeEffects = null;
+  /** Muzzle flashes, fire, blasts: what lights the map and the players for a moment (dynamicLights.js). */
+  let dynamicLights = null;
   let demoNades = null;
   let interactives = null;
   let dropped = null;
@@ -358,6 +531,90 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
   const KEY_NAMES = ['w', 'a', 's', 'd', 'ctrl', 'shift', 'space', 'm1', 'm2'];
   /** A key that drops out for under this long stays lit (seconds). */
   const KEY_STICKY = 0.09;
+
+  // ---- aim analysis -----------------------------------------------------------
+  //
+  // The aim trainer's replay analysis over the player being watched in POV:
+  // flicks called accurate, over or under, clicks early or late, the line to
+  // the nearest enemy in sight. Built per round and player on first use, and
+  // advanced a few milliseconds a frame (demoAimAnalytics.js).
+  let aimOverlay = null;
+  let aimAnalysis = null;
+  let aimKey = '';
+  const aimPrefs = () => vmSettings.data.replayAim3d || {};
+  /** Analyses built so far, oldest first: switching back to a player costs nothing. */
+  const aimBuilt = new Map();
+  const AIM_KEEP = 12;
+
+  /**
+   * Whether an eye sees a point at a demo tick: no smoke column between them
+   * and nothing solid, by the light band of the map's collision (what blocks
+   * a flash blocks sight). Scene points in, the ray world's demo frame inside.
+   */
+  function aimSightFor(grenades, rate) {
+    const smokes = (grenades || []).filter((g) => g?.type === 'smokegrenade');
+    return (from, to, demoTick) => {
+      const ax = from[0];
+      const ay = -from[2];
+      const bx = to[0];
+      const by = -to[2];
+      if (smokes.length) {
+        const up = smokesAt(smokes, demoTick, rate);
+        if (up.length && throughSmoke(ax, ay, bx, by, up)) return false;
+      }
+      if (!soundRays) return true;
+      const a = { x: ax, y: ay, z: from[1] };
+      const b = { x: bx, y: by, z: to[1] };
+      const far = Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z);
+      const hit = soundRays.trace(a, b);
+      return !(hit && hit.distance < far - 2);
+    };
+  }
+
+  function updateAim(nowMs) {
+    if (!aimOverlay) return;
+    // Third person keeps the numbers; the lines need the player's own eye.
+    const show = aimPrefs().on === true && visible && (mode === 'pov' || mode === 'third') && povSlot >= 0 && !!frame && !!sampleSlot;
+    if (!show) {
+      aimOverlay.hide();
+      return;
+    }
+    const range = tickRange?.() || null;
+    // The map's collision arriving changes what was in sight: start again with it.
+    const key = `${frame.roundKey || ''}|${povSlot}|${range?.first}|${range?.last}|${soundRays ? 1 : 0}`;
+    if (key !== aimKey) {
+      aimKey = key;
+      aimOverlay.reset();
+      aimAnalysis = aimBuilt.get(key) || null;
+      aimBuilt.delete(key);
+      if (!aimAnalysis && range) {
+        aimAnalysis = createDemoAimAnalytics({
+          frame,
+          slot: povSlot,
+          sample: sampleSlot,
+          range,
+          canSee: aimSightFor(frame.events?.grenades, frame.tickRate || 64)
+        });
+      }
+      if (aimAnalysis) aimBuilt.set(key, aimAnalysis);
+      while (aimBuilt.size > AIM_KEEP) aimBuilt.delete(aimBuilt.keys().next().value);
+    }
+    if (!aimAnalysis) {
+      aimOverlay.hide();
+      return;
+    }
+    let sample = null;
+    try {
+      sample = aimAnalysis.sampleAtDemoTick(frame.tick);
+    } catch (err) {
+      reportFault('aim analysis', err);
+      aimBuilt.delete(aimKey);
+      aimAnalysis = null;
+      aimOverlay.hide();
+      return;
+    }
+    aimOverlay.render(sample, camera, aimPrefs(), nowMs, mode === 'pov');
+  }
 
   function buildKeysOverlay(container) {
     keysEl = document.createElement('div');
@@ -491,7 +748,10 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
     } catch {
       /* private mode */
     }
-    renderer = new THREE.WebGPURenderer({ canvas, antialias: msaa, powerPreference: 'high-performance' });
+    builtMsaa = msaa;
+    // Filled from the adapter before init (gpuLimits.js).
+    const requiredLimits = {};
+    renderer = new THREE.WebGPURenderer({ canvas, antialias: msaa, powerPreference: 'high-performance', requiredLimits });
     renderer.setPixelRatio(pixelRatio || Math.min(window.devicePixelRatio || 1, 2));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.NeutralToneMapping;
@@ -507,8 +767,16 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
     player = new Player(camera);
     controls = new Controls(canvas, player, {
       pageKeys: false,
+      // Free roam's movement keys as the gear's Keys page has them.
+      moveKeys: roamMoveKeys,
       lockOnClick: false,
-      onLock: () => syncPointerCursor()
+      onLock: (locked) => {
+        // Free roam looks only while the right button is down. A lock that
+        // lands after it was already let go (a quick click) is handed back.
+        if (locked && !lookHeld) controls?.exitLock();
+        if (!locked) lookHeld = false;
+        syncPointerCursor();
+      }
     });
     controls.setEnabled(false);
     const _look = player.look.bind(player);
@@ -526,6 +794,11 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
     nadeEffects
       .loadFx(`${assetBase()}/fx`)
       .catch((e) => console.warn('cs3d: grenade fx pack unavailable, utility will not draw', e));
+    dynamicLights = new DynamicLights({
+      getCollider: () => pack?.collider || null,
+      getMovers: () => interactives?.movers || null
+    });
+    dynamicLights.addSource((push, lights) => nadeEffects?.pushLights(push, lights));
     interactives = new Interactives({
       getPack: () => pack,
       onWorldChanged: () => lighting?.markShadowDirty()
@@ -558,6 +831,9 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
     blood = new BloodSpray({ camera });
     bulletAssets.load();
 
+    trace?.step('Starting the GPU');
+    await raiseGpuLimits(requiredLimits);
+    if (disposed) return;
     await renderer.init();
     if (disposed) return;
     // A driver reset, a sleep and wake, a GPU out of memory. three r169 does not
@@ -565,7 +841,7 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
     // a frozen picture over a clock that keeps running. Our own dispose() destroys
     // the device on purpose, which is the one loss that is not news.
     renderer.backend?.device?.lost?.then((info) => {
-      if (!disposed) fail(info?.message || 'The GPU device was lost');
+      if (!disposed) fail(`GPU device lost${info?.reason ? ` (${info.reason})` : ''}: ${info?.message || 'no message'}`);
     });
     renderObjects = trackRenderObjects(renderer);
     patchWebGPUPartialAttributeUpload(renderer);
@@ -581,6 +857,24 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
     // ...and the map's batches skip the per-draw uniform refresh while nothing
     // they read has changed (threePatches.js).
     if (!patchStaticRefresh(renderer)) console.warn('cs3d: static refresh unavailable, every batch refreshes every draw');
+    // Depth reads on the WebGL2 fallback (the smoke and the occlusion pass).
+    patchGlslDepthLoad(renderer);
+    // The sun's shadow map is cleared before it is drawn. It was not, and was
+    // empty: nothing took the map's shadow (threePatches.js).
+    if (!patchShadowPassClear(THREE)) console.warn('cs3d: shadow pass clear unavailable, the sun map may stay empty');
+    if (!patchKeepBackgroundNode(renderer)) console.warn('cs3d: background node keep unavailable, the sky rebuilds every frame');
+    // Map shaders compile off the browser's GPU thread, in parallel; a tile is
+    // drawn once its pipeline lands, and the sun's cached shadow map is redrawn
+    // then so it does not keep the hole (threePatches.js).
+    patchAsyncPipelines(renderer)?.onReady(() => lighting?.markShadowDirty());
+    // A new camera (the water probe's cube faces, a capture) reuses the map's
+    // shader builds instead of rebuilding every material (threePatches.js).
+    if (!patchSharedLightsNode(renderer)) console.warn('cs3d: shared lights node unavailable, every new camera rebuilds the map shaders');
+    // Shader builds stop re-deriving node types over and over (threePatches.js).
+    if (!patchNodeTypeMemo(THREE)) console.warn('cs3d: node type memo unavailable, shader builds run slower');
+    // ...and list a node's children without going through its TSL proxy.
+    if (!patchFastNodeChildren(THREE)) console.warn('cs3d: fast node children unavailable, shader builds run slower');
+    if (!patchNodeBuilderLookups(THREE)) console.warn('cs3d: node builder lookups unpatched, shader builds run slower');
 
     try {
       bodyShadows = new BodyShadows(renderer);
@@ -588,6 +882,7 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
       bodyShadows = null;
       console.warn('cs3d: body shadows unavailable', e);
     }
+    sunLookup = new SunShadowLookup(renderer);
 
     const mapName = cs3dMap(slug)?.name || slug;
     // Held past the download: the shaders are built behind it (see below).
@@ -595,18 +890,25 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
     // The viewer may already be back on the radar; hide() could not reach this.
     boot.el.hidden = !visible;
 
+    builtTextureScale = wantedTextureScale();
     pack = new MapPack({
       slug,
       scene,
       renderer,
+      textureScale: builtTextureScale,
       onProgress: (p) => {
         if (DEBUG_3D) {
           const log = (window.__c3prog = window.__c3prog || []);
           log.push([Math.round(performance.now()), p.phase, p.groupsLoaded, p.texLoaded]);
         }
         boot.setProgress(p);
+        const pp = packProgress(p);
+        trace?.step('Downloading the map');
+        trace?.detail(`${pp.pct}%, ${pp.label}`);
       },
       onPhys: (collider) => {
+        soundRays = collider ? createRayWorld(collider, interactives?.movers, { flash: true, Ray: THREE.Ray }) : null;
+        demoAudio?.setOcclusionTest(soundRays ? occludedShare : null);
         interactives?.setCollider(collider);
         player.setCollider(collider, interactives?.movers);
         dropped?.setCollider(collider, interactives?.movers);
@@ -622,14 +924,34 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
     // From here on this is src/cs3d/main.js boot(), step for step: the same
     // look controller with the same knobs applied at the same points, so the
     // picture is the explorer's — same sun, same probe, same grade.
+    trace?.step('Reading the map list');
     const manifest = await pack.fetchManifest();
     if (disposed) return;
+    trace?.step('Loading the map look');
     const post = await loadPostLut(pack, manifest);
     if (disposed) return;
     const knobs = installMapGrade(renderer, new URLSearchParams(), post);
     const look = createLook({ scene, getPack: () => pack, getLighting: () => lighting, slug, knobs });
     look.applyAll(); // the explorer's panel sets its defaults here, before the lighting exists
+    gradeKnobs = knobs;
+    gradeBase = { gamma: knobs?.gamma?.value, brightness: knobs?.brightness?.value };
+    applyBrightness();
     const bloomPass = setupBloom(renderer, manifest, new URLSearchParams());
+    bloomRef = bloomPass;
+    // Volumetric smoke, drawn into the scene target between the world and the
+    // gun; disabled (cards instead) when that target has no readable depth.
+    smokePass = new SmokeVolumePass(renderer);
+    smokePass.attach(bloomPass);
+    nadeEffects?.setVolumePass(smokePass);
+    smokeVolumes = smokePass.enabled ? smokePass : null;
+    try {
+      aoPass = new AmbientOcclusionPass(renderer);
+      aoPass.attach(bloomPass);
+      aoPass.on = vmSettings.data.graphics3d?.ao !== false;
+    } catch (e) {
+      aoPass = null;
+      console.warn('cs3d: ambient occlusion unavailable', e);
+    }
     vmPass = createViewModelPass(renderer);
     vmPass.scene.add(viewModel.group);
     applyVmSettings();
@@ -643,6 +965,8 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
       getPack: () => pack,
       getLighting: () => lighting,
       bloom: bloomPass,
+      smoke: smokePass?.enabled ? smokePass : null,
+      ao: aoPass,
       stamp: DEBUG_3D ? frameStamp : undefined,
       overlayAfter: new URLSearchParams(location.search).get('vm') === 'after',
       // Inside the scene pass, never after it — see createMapRenderer.
@@ -654,9 +978,16 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
         }
         // updateViewModel has already decided: a player who is dead has no gun
         // to draw, even while the camera holds on where they stood.
-        if (mode === 'pov' && viewModel.ready && viewModel.visible) {
-          viewModel.group.visible = true;
+        const vmShown = mode === 'pov' && viewModel.ready && viewModel.visible;
+        // Also when the first-person warm-up copies are in the pass, with the
+        // real hands hidden for it if they are not meant to be on screen.
+        if (vmShown || viewDecoys) {
+          const handsWere = viewModel.group.visible;
+          viewModel.group.visible = vmShown;
+          // The sun's map was redrawn inside the world's render just now.
+          sunLookup?.update(lighting?.sun);
           vmPass.render();
+          if (!vmShown) viewModel.group.visible = handsWere;
           drew = true;
         }
         return drew;
@@ -664,8 +995,29 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
     });
     lighting = new MapLighting(scene, camera, manifest, { shadows: true, renderer });
     vmPass.setEnvironment(scene.environment);
+    flatView = new FpsView({
+      scene,
+      renderer,
+      getPack: () => pack,
+      getLighting: () => lighting,
+      onChange: (on) => {
+        // Simpler all the way: no glow and no contact darkening over the greys.
+        // The composite stays (the smokes read its depth), as a straight copy.
+        if (on) {
+          flatBloomWas = bloomRef?.active ?? null;
+          bloomRef?.setActive?.(false);
+          if (aoPass) aoPass.on = false;
+        } else {
+          if (flatBloomWas !== null) bloomRef?.setActive?.(flatBloomWas);
+          flatBloomWas = null;
+          if (aoPass) aoPass.on = vmSettings.data.graphics3d?.ao !== false;
+        }
+      }
+    });
     sunTracker.setWorld(pack.world);
     nadeEffects.setProbeGrid(() => pack?.probeGrid || null);
+    nadeEffects.setSunShade((x, y, z) => sunTracker.floorSun(_sunAsk.set(x, y, z)));
+    nadeEffects.setSunLight(() => lighting?.sun || null);
     pack.lightmapIntensity = lighting.lightmapIntensity;
     pack.sun = lighting.worldSun();
     if (bodyShadows) {
@@ -673,16 +1025,28 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
       // Compiled into the world's materials, so it has to be in before load().
       pack.sunShade = bodyShadows.node();
     }
+    // ...and the smokes' shadow, the same way (smokeVolumes.js renderShadows).
+    if (smokeVolumes) {
+      smokeVolumes.setLight({ toSun: pack.sun?.toSun || lighting.toSun });
+      pack.sunShade = pack.sunShade ? pack.sunShade.mul(smokeVolumes.shadowNode()) : smokeVolumes.shadowNode();
+    }
+    // The occlusion pass's switch, compiled in the same way.
+    pack.aoShare = aoPass?.available ? aoPass.share : null;
+    pack.dynamicLights = dynamicLights;
     pack.skyAmbient = lighting.skyAmbient;
     nadeEffects.setLight(pack.sun ? { ...pack.sun, ambient: lighting.skyAmbient } : null);
+    blood?.setLight({ ...(pack.sun || {}), ambient: lighting.skyAmbient });
+    // The flat view waits for this: it swaps the sky out, and a sky landing after it would come back.
+    let skyIn = Promise.resolve();
     if (manifest.sky?.equirect) {
-      lighting
+      skyIn = lighting
         .loadSkybox(pack.base, manifest.sky, pack.v)
         .then(() => {
           pack.materials?.setSkyAmbient(lighting.skyAmbient);
           look.apply('sky');
           vmPass.setEnvironment(scene.environment);
           nadeEffects.setLight(pack.sun ? { ...pack.sun, ambient: lighting.skyAmbient } : null);
+          blood?.setLight({ ...(pack.sun || {}), ambient: lighting.skyAmbient });
         })
         .catch(() => {});
     }
@@ -706,6 +1070,24 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
     // the map's own baked light (mapLoader.js ProbeGrid) like its props do.
     probeGridBefore = models.getProbeGrid;
     models.getProbeGrid = probeGridOf;
+    // Compiled into the bodies' materials, so it is in before any is built.
+    models.sunShade = bodyShadows ? bodyShadows.bodyNode() : null;
+    if (smokeVolumes) models.sunShade = models.sunShade ? models.sunShade.mul(smokeVolumes.shadowNode()) : smokeVolumes.shadowNode();
+    // The gun and arms: the map's sun shadow and the smokes', read where they
+    // are in the map (playerModels.viewMaterial).
+    models.viewShade = (at) => {
+      const sun = sunLookup ? sunLookup.node(at) : null;
+      const smoke = smokeVolumes ? smokeVolumes.shadowNode(at) : null;
+      return sun && smoke ? sun.mul(smoke) : sun || smoke;
+    };
+    models.aoShare = aoPass?.available ? aoPass.share : null;
+    models.dynamicLights = dynamicLights;
+    models.weapons = vmAssets;
+    // Loose weapons and grenades stand in the same light as the bodies.
+    if (demoNades) demoNades.props = models;
+    if (dropped) dropped.props = models;
+    // ...and so do the hands and gun of whoever is being watched.
+    viewModel.materialFor = (src) => models.viewMaterial(src);
     models.load();
     // `ViewModel.ready` is "has a pair of hands", and the hands are only built
     // by setSide — so without this call the viewmodel would never become ready
@@ -727,11 +1109,17 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
     resize(true);
     const warm = createShaderWarmup({
       batches: () => pack.batches.values(),
-      ready: (b) => pack.materials?.final?.get(b.userData?.matId) === b.material,
+      // Flat, the grey is the material to build; otherwise the textured one.
+      ready: (b) => {
+        const m = pack.materials;
+        const id = b.userData?.matId;
+        return m?.flat ? m.flat.get(id) === b.material : m?.final?.get(id) === b.material;
+      },
       render: () => mapRenderer.warm(camera)
     });
     let geometryIn = false;
     let loadError = null;
+    trace?.step('Downloading the map');
     const loading = pack.load(manifest).then(
       () => {
         geometryIn = true;
@@ -742,16 +1130,26 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
         loadError = e;
       }
     );
+    // Straight into greys when that is the setting: once the geometry is all
+    // in (the ramp is fitted to the whole map's areas) and the sky has landed.
+    Promise.all([loading, skyIn]).then(() => {
+      if (disposed) return;
+      flatGate = true;
+      applyFlat();
+    });
     let settledAt = 0;
     for (;;) {
       if (disposed || !renderer || pack.aborted) return;
       if (loadError) throw loadError;
-      const settled = geometryIn && pack.materials?.settled !== false;
+      // Flat, there is no texture to wait for.
+      const settled = geometryIn && (flatView?.enabled || pack.materials?.settled !== false);
       if (settled && !settledAt) settledAt = performance.now();
       const left = warm.step({ all: settled });
       if (settled) {
         const total = warm.built + left;
         boot.setStage(Math.round((100 * warm.built) / Math.max(1, total)), `Shaders ${warm.built} / ${total}`);
+        trace?.step('Building shaders');
+        trace?.detail(`${warm.built} / ${total}`);
         if (left === 0 || performance.now() - settledAt > WARM_MAX_MS) break;
       }
       // Straight on after a frame that built something; a short sleep when
@@ -762,12 +1160,17 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
     }
     await loading;
     if (disposed) return;
+    trace?.step('Loading players and guns');
     // The people as well. Nothing has drawn the agents or the gun yet, and they
     // were the freeze: with the screen lifted, the first frame with them in it
     // sent the GPU off to compile their pipelines and upload their textures, and
     // no animation frame fires until that is done. The main thread sat idle for
     // ~1.7 s of playback standing still (no shader cache) right after the switch.
     await Promise.race([Promise.all([models.load(), handsIn]), new Promise((r) => setTimeout(r, PEOPLE_MAX_MS))]);
+    if (disposed) return;
+    // And every gun the round's players hold, not only the ones in hand on
+    // this tick: drawn once off screen in the frame below (warmRoundWeapons).
+    await Promise.race([warmRoundWeapons(), new Promise((r) => setTimeout(r, PEOPLE_MAX_MS))]);
     if (disposed) return;
     ready = true;
     applyFrame();
@@ -800,8 +1203,43 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
         renderer,
         pack,
         bodyShadows,
+        smokePass,
+        aoPass,
+        dynamicLights,
+        nadeEffects,
+        blood,
+        /** The crosshair overlay (scope, zoom window) and the grade uniforms (brightness). */
+        get crosshair() {
+          return crosshairXh;
+        },
+        get grade() {
+          return gradeKnobs;
+        },
+        /** What the scene was built with (graphics3d.msaa, .textures). */
+        get built() {
+          return { msaa: builtMsaa, textureScale: builtTextureScale, samples: renderer?.samples };
+        },
+        /** The aim analysis for the player in POV, once it has been turned on. */
+        get aim() {
+          return aimAnalysis;
+        },
+        get demoNades() {
+          return demoNades;
+        },
+        get dropped() {
+          return dropped;
+        },
         stamp: frameStamp,
         bodies,
+        viewModel,
+        /** The sound object, once a click has started it. */
+        get audio() {
+          return demoAudio;
+        },
+        /** What the viewmodel is fed this frame (speed, weapon, ...). */
+        get pov() {
+          return povState;
+        },
         /** Draw `n` frames back to back; returns ms per frame. */
         time(n = 10) {
           const t = performance.now();
@@ -829,16 +1267,157 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
     const r = canvas.parentElement.getBoundingClientRect();
     const w = Math.max(1, Math.round(r.width));
     const h = Math.max(1, Math.round(r.height));
-    if (!force && w === sizedW && h === sizedH) return;
+    // The trainer's resolution, the way practice maps take it: a set
+    // backbuffer stretched over the box, so 4:3 looks the way stretched 4:3
+    // does in the game. Native is the box at the screen's pixel ratio. A view
+    // given its own pixel ratio (a GIF's offscreen box) keeps to its box.
+    const res = pixelRatio ? null : getResolutionSpec(vmSettings.data);
+    const resKey = res?.size ? res.size.join('x') : 'native';
+    if (!force && w === sizedW && h === sizedH && resKey === sizedRes) return;
     sizedW = w;
     sizedH = h;
-    renderer.setSize(w, h, false);
-    camera.aspect = w / h;
+    sizedRes = resKey;
+    const bw = res?.size ? res.size[0] : w;
+    const bh = res?.size ? res.size[1] : h;
+    renderer.setPixelRatio(res?.size ? 1 : pixelRatio || Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setSize(bw, bh, false);
+    camera.aspect = bw / bh;
     camera.updateProjectionMatrix();
     mapRenderer?.resize();
     xray?.resize();
-    vmPass?.resize(w, h);
+    vmPass?.resize(bw, bh);
     lighting?.resize?.();
+    applyPovZoom();
+  }
+
+  /**
+   * The POV zoom on the camera, through three's view offset: the window is a
+   * piece of the player's own frustum, so the aim lines, the X-ray tags and
+   * everything else that projects through the camera land in the right place.
+   * Anything but POV, or zoomed all the way out, is the whole view.
+   */
+  function applyPovZoom() {
+    if (!camera) return;
+    if (mode !== 'pov' || povZoom.z <= 1.0001) {
+      povZoom.z = 1;
+      povZoom.u = 0;
+      povZoom.v = 0;
+      if (camera.view?.enabled) camera.clearViewOffset();
+      crosshairXh?.setView(null);
+      return;
+    }
+    // setViewOffset takes the aspect from its full size, so the full size is
+    // the aspect by one.
+    const a = camera.aspect;
+    const s = 1 / povZoom.z;
+    camera.setViewOffset(a, 1, povZoom.u * a, povZoom.v, s * a, s);
+    // The crosshair is where the player aims, the middle of the whole view,
+    // and that is off the middle of the screen once the window is. A scope's
+    // lens is drawn through the same window, magnified with the world.
+    crosshairXh?.setView(povZoom);
+  }
+
+  /** Middle-drag over a zoomed POV: the window moves with the hand, inside the player's view. */
+  function panPov(dx, dy) {
+    if (!camera || mode !== 'pov' || povZoom.z <= 1.0001) return false;
+    const r = canvas.getBoundingClientRect();
+    if (!r.width || !r.height) return false;
+    const span = 1 / povZoom.z;
+    povZoom.u = Math.min(1 - span, Math.max(0, povZoom.u - (dx / r.width) * span));
+    povZoom.v = Math.min(1 - span, Math.max(0, povZoom.v - (dy / r.height) * span));
+    applyPovZoom();
+    return true;
+  }
+
+  // ---- ink anchored to the world ---------------------------------------------
+  //
+  // The pencil over the 3D view marks a place, not a spot on the glass: each
+  // point is where the ray under the pointer meets the map (or, past the map,
+  // a point far down the ray), and every frame projects it through the camera
+  // as it was drawn, so zooming, panning and the camera moving all carry the
+  // line with the world, as on the radar.
+
+  /** How far down the ray a point that hits nothing (the sky) is put. */
+  const INK_FAR = 16384;
+  const _inkO = new THREE.Vector3();
+  const _inkD = new THREE.Vector3();
+  const _inkM = new THREE.Matrix4();
+  const _inkV = new THREE.Vector4();
+
+  /** The world point under a pointer on the 3D view, in scene units, or null before there is a camera. */
+  function inkPoint(clientX, clientY) {
+    if (!camera || !ready) return null;
+    const r = canvas.getBoundingClientRect();
+    if (!r.width || !r.height) return null;
+    const nx = ((clientX - r.left) / r.width) * 2 - 1;
+    const ny = 1 - ((clientY - r.top) / r.height) * 2;
+    _inkO.setFromMatrixPosition(camera.matrixWorld);
+    // unproject goes through the projection as drawn, the zoom window included.
+    _inkD.set(nx, ny, 0.5).unproject(camera).sub(_inkO);
+    if (_inkD.lengthSq() < 1e-12) return null;
+    _inkD.normalize();
+    if (soundRays) {
+      const from = { x: _inkO.x, y: -_inkO.z, z: _inkO.y };
+      const to = { x: from.x + _inkD.x * INK_FAR, y: from.y - _inkD.z * INK_FAR, z: from.z + _inkD.y * INK_FAR };
+      const hit = soundRays.trace(from, to);
+      if (hit?.point) return { x: hit.point.x, y: hit.point.z, z: -hit.point.y };
+    }
+    return { x: _inkO.x + _inkD.x * INK_FAR, y: _inkO.y + _inkD.y * INK_FAR, z: _inkO.z + _inkD.z * INK_FAR };
+  }
+
+  /**
+   * A projector for the camera as last drawn: world point -> client pixels,
+   * or null for a point behind the eye. Null before there is a camera.
+   */
+  function inkProjector() {
+    if (!camera || !ready) return null;
+    const r = canvas.getBoundingClientRect();
+    if (!r.width || !r.height) return null;
+    _inkM.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    const near = camera.near;
+    return (w, out) => {
+      _inkV.set(w.x, w.y, w.z, 1).applyMatrix4(_inkM);
+      if (!(_inkV.w > near)) return null;
+      out.x = r.left + ((_inkV.x / _inkV.w + 1) / 2) * r.width;
+      out.y = r.top + ((1 - _inkV.y / _inkV.w) / 2) * r.height;
+      return out;
+    };
+  }
+
+  /** Changes whenever the drawn view does: the camera, its zoom, the canvas size. */
+  function inkKey() {
+    if (!camera) return '';
+    const a = camera.matrixWorldInverse.elements;
+    const b = camera.projectionMatrix.elements;
+    let k = `${canvas.clientWidth}x${canvas.clientHeight}`;
+    for (let i = 0; i < 16; i++) k += `|${a[i].toFixed(4)}|${b[i].toFixed(5)}`;
+    return k;
+  }
+
+  /** Scroll over a POV: towards the point under the cursor, and out as far as the player's own view. */
+  function zoomPovAt(clientX, clientY, factor) {
+    const r = canvas.getBoundingClientRect();
+    if (!r.width || !r.height) return;
+    const px = Math.min(1, Math.max(0, (clientX - r.left) / r.width));
+    const py = Math.min(1, Math.max(0, (clientY - r.top) / r.height));
+    const z0 = povZoom.z;
+    const z1 = Math.min(POV_ZOOM_MAX, Math.max(1, z0 * factor));
+    // The point under the cursor stays under it, unless that would show
+    // something outside the player's view.
+    const fx = povZoom.u + px / z0;
+    const fy = povZoom.v + py / z0;
+    const span = 1 / z1;
+    povZoom.z = z1;
+    povZoom.u = Math.min(1 - span, Math.max(0, fx - px * span));
+    povZoom.v = Math.min(1 - span, Math.max(0, fy - py * span));
+    applyPovZoom();
+  }
+
+  /** The right button let go anywhere: free roam's look ends with it. */
+  function onLookUp(e) {
+    if (e.button !== 2 || !lookHeld) return;
+    lookHeld = false;
+    controls?.exitLock();
   }
 
   // ---- actors ---------------------------------------------------------------
@@ -1018,7 +1597,9 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
     const pitch = sh.pitch || 0;
     const yaw = sh.yaw || 0;
     const result = shooting.fire(eye, bulletDirection(pitch, yaw));
-    if (result?.end) tracers?.fire({ from: muzzleOf(eye, pitch, yaw), to: result.end, weapon: stats });
+    const muzzle = muzzleOf(eye, pitch, yaw);
+    if (result?.end) tracers?.fire({ from: muzzle, to: result.end, weapon: stats });
+    muzzleFlash(dynamicLights, muzzle, weaponName, eye);
     shotShooterSlot = -1;
     demoFireWeapon = '';
     return result;
@@ -1032,9 +1613,52 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
   /** A click or a key: the moment a browser lets audio start. */
   function wakeSound() {
     if (!soundOnNow() || disposed || !visible) return;
-    if (!demoAudio) demoAudio = new DemoAudio();
+    if (!demoAudio) {
+      demoAudio = new DemoAudio();
+      demoAudio.setOcclusionTest(soundRays ? occludedShare : null);
+      demoAudio.setScrubbing(scrubbing);
+    }
     demoAudio.setVolume(replayVolume());
     demoAudio.resume();
+  }
+
+  /**
+   * Share of the paths from the listener to a sound that the map blocks, 0..1.
+   *
+   * Five rays: to the sound itself and to four points a little way off it
+   * (left, right, above, below, as seen from the listener). A source half
+   * round a corner is then half muffled instead of flipping between clear and
+   * walled as it moves, which is how Steam Audio's volumetric occlusion
+   * behaves. Positions arrive in scene coordinates; the ray world speaks the
+   * demo's (x, y, z) = scene (x, -z, y).
+   */
+  const OCCLUSION_RADIUS = 24;
+  function occludedShare(ear, src) {
+    if (!soundRays) return 0;
+    const from = { x: ear.x, y: -ear.z, z: ear.y };
+    const to = { x: src.x, y: -src.z, z: src.y };
+    const dx = to.x - from.x;
+    const dy = to.y - from.y;
+    const len = Math.hypot(dx, dy) || 1;
+    // Sideways, flat on the ground, square to the line of sight.
+    const sx = (-dy / len) * OCCLUSION_RADIUS;
+    const sy = (dx / len) * OCCLUSION_RADIUS;
+    const points = [
+      to,
+      { x: to.x + sx, y: to.y + sy, z: to.z },
+      { x: to.x - sx, y: to.y - sy, z: to.z },
+      { x: to.x, y: to.y, z: to.z + OCCLUSION_RADIUS },
+      { x: to.x, y: to.y, z: to.z - OCCLUSION_RADIUS }
+    ];
+    let blocked = 0;
+    for (const p of points) {
+      const far = Math.hypot(p.x - from.x, p.y - from.y, p.z - from.z);
+      const hit = soundRays.trace(from, p);
+      // A hit within a couple of units of the end is the floor the source
+      // stands on, not a wall in the way.
+      if (hit && hit.distance < far - 2) blocked++;
+    }
+    return blocked / points.length;
   }
 
   /** Settings changed, here or in another tab: follow the switch and the volume. */
@@ -1058,7 +1682,20 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
     const who = (frame.players || []).find((p) => p.id === sh.player);
     const own = mode === 'pov' && who != null && who.slot === povSlot;
     // The shooter's feet: the sound event carries the muzzle's height itself.
-    demoAudio.shot(weapon, own ? null : { x: sh.x, y: sh.z || 0, z: -sh.y });
+    const back = Number.isFinite(sh.tick) ? (frame.tick - sh.tick) / (frame.tickRate || 64) : 0;
+    demoAudio.shot(weapon, own ? null : { x: sh.x, y: sh.z || 0, z: -sh.y }, soundDelay(back));
+  }
+
+  /**
+   * Seconds from now to play a sound that happened `back` demo seconds before
+   * the moment on screen. The frame only learns of it now, so everything plays
+   * one frame late, but at its own place within that frame: two footsteps
+   * 5 ms apart stay 5 ms apart instead of landing together on the frame clock.
+   */
+  function soundDelay(back) {
+    if (!(soundDemoDt > 0) || !(soundFrameReal > 0)) return 0;
+    const f = Math.min(1, Math.max(0, back / soundDemoDt));
+    return (1 - f) * soundFrameReal;
   }
 
   /**
@@ -1079,32 +1716,149 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
       return;
     }
     if (!soundLive() || from === null || !(tick > from) || tick - from > rate) return;
+    const tickRate = frame.tickRate || 64;
+    const ownId = mode === 'pov' ? (frame.players || []).find((p) => p.slot === povSlot)?.id : null;
     for (const g of frame.events?.grenades || NO_EVENTS) {
       const det = g.detonateTick;
+      // Leaving the hand: at the thrower, or at the ear for the player being watched.
+      const thrown = g.throwTick;
+      if (thrown > from && thrown <= tick) {
+        const own = ownId != null && g.player === ownId;
+        const at = own || !g.from ? null : { x: g.from.x, y: g.from.z || 0, z: -g.from.y };
+        if (own || at) demoAudio.thrown(g.type, at, soundDelay((tick - thrown) / tickRate));
+      }
+      // Every wall and floor it touched on the way (grenadeBounces.js), up to going off.
+      if (g.throwTick <= tick && !(det != null && det <= from)) {
+        for (const hit of bouncesOf(g, tickRate)) {
+          if (hit.tick <= from || hit.tick > tick || (det != null && hit.tick >= det)) continue;
+          demoAudio.bounce(g.type, { x: hit.x, y: hit.z, z: -hit.y }, soundDelay((tick - hit.tick) / tickRate));
+        }
+      }
       if (det == null || det <= from || det > tick || !g.at) continue;
-      demoAudio.blast(g.type, { x: g.at.x, y: g.at.z || 0, z: -g.at.y });
+      demoAudio.blast(g.type, { x: g.at.x, y: g.at.z || 0, z: -g.at.y }, soundDelay((tick - det) / tickRate));
     }
     for (const b of frame.events?.bomb || NO_EVENTS) {
       if (b.tick <= from || b.tick > tick) continue;
       // planted, defused, exploded: the pack has nothing for a drop or a pickup.
-      demoAudio.bomb(b.type, { x: b.x || 0, y: b.z || 0, z: -(b.y || 0) });
+      demoAudio.bomb(b.type, { x: b.x || 0, y: b.z || 0, z: -(b.y || 0) }, soundDelay((tick - b.tick) / (frame.tickRate || 64)));
     }
   }
 
-  /** Footfalls for one live player, paced by the ground they cover. */
+  /**
+   * Footfalls for one live player, paced by the ground they cover, each on a
+   * clock of its own (src/cs3d/footsteps.js) so a group running together is a
+   * patter of separate feet rather than one stomp, and each placed at its own
+   * moment inside the frame.
+   */
   function soundSteps(b, s, slot, speed, duck, dt) {
-    if (!soundLive() || !(dt > 0)) return;
-    const quiet = speed < STEP_MIN_SPEED || duck > 0.5 || (s.flags & FLAG_AIRBORNE) !== 0;
-    if (quiet) {
-      // Half a stride banked, so the first step after stopping is not late.
-      b.stepDist = STEP_UNITS * 0.5;
-      return;
+    const key = `${frame.roundKey || ''}|${slot}`;
+    if (b.stepKey !== key) {
+      b.stepKey = key;
+      b.steps = new StepClock(seedOf(key));
     }
-    b.stepDist = (b.stepDist || 0) + speed * dt;
-    if (b.stepDist < STEP_UNITS) return;
-    b.stepDist -= STEP_UNITS;
+    // Paused, or going back: the clock holds where it is.
+    if (!(dt > 0)) return;
+    const quiet = duck > 0.5 || (s.flags & FLAG_AIRBORNE) !== 0;
+    const falls = b.steps.advance(speed, dt, quiet, _falls);
+    if (!falls.length || !soundLive()) return;
     const own = mode === 'pov' && slot === povSlot;
-    demoAudio.step(sideOf(slot), own ? null : { x: s.x, y: s.z, z: -s.y });
+    for (const back of falls) demoAudio.step(sideOf(slot), own ? null : { x: s.x, y: s.z, z: -s.y }, soundDelay(back));
+  }
+
+  /**
+   * A jump's take-off and a landing, from the player's airborne flag.
+   *
+   * The flag changing between two frames says it happened in between; the
+   * ticks in between say exactly when. Going up a few ticks after leaving the
+   * ground is a jump (a footstep, as the game plays it); going down is a walk
+   * off an edge, which is silent. A landing is as loud as the fall was fast
+   * (footsteps.js landVolume), and silent from a small drop.
+   */
+  function soundAir(b, s, slot, tick, rate, dt) {
+    const air = (s.flags & FLAG_AIRBORNE) !== 0;
+    const key = `${frame.roundKey || ''}|${slot}`;
+    const wasAir = b.airKey === key ? b.wasAir : null;
+    const since = b.airTick;
+    b.airKey = key;
+    b.wasAir = air;
+    b.airTick = tick;
+    if (wasAir === null || wasAir === air || !(dt > 0) || !sampleSlot) return;
+    if (!(tick > since) || tick - since > rate || !soundLive()) return;
+    // The first tick with the new state.
+    let at = tick;
+    for (let t = since + 1; t < tick; t++) {
+      const q = sampleSlot(slot, t, _airA);
+      if (q?.alive && ((q.flags & FLAG_AIRBORNE) !== 0) === air) {
+        at = t;
+        break;
+      }
+    }
+    const own = mode === 'pov' && slot === povSlot;
+    const delay = soundDelay((tick - at) / rate);
+    const base = sampleSlot(slot, at, _airA);
+    if (!base?.alive) return;
+    const z0 = base.z;
+    const where = own ? null : { x: base.x, y: z0, z: -base.y };
+    if (air) {
+      const later = sampleSlot(slot, at + JUMP_TICKS, _airB);
+      if (later?.alive && later.z - z0 > JUMP_RISE) demoAudio.jump(sideOf(slot), where, delay);
+    } else {
+      const before = sampleSlot(slot, at - JUMP_TICKS, _airB);
+      if (!before?.alive) return;
+      // The drop over the last few ticks is the speed half way through them;
+      // gravity adds the rest by the moment of touching down.
+      const fall = ((before.z - z0) / JUMP_TICKS) * rate + (PLAYER_GRAVITY * JUMP_TICKS) / 2 / rate;
+      demoAudio.land(where, delay, landVolume(fall));
+    }
+  }
+
+  /**
+   * One player's ground speed and heading at `tick`, from the demo's own
+   * positions SPEED_HALF_TICKS either side (see there for why not frame to
+   * frame). Null where that window leaves the round or the player's life; the
+   * caller falls back to the frame delta.
+   */
+  function groundVelocity(slot, tick, rate, range) {
+    if (!sampleSlot) return null;
+    let t0 = tick - SPEED_HALF_TICKS;
+    let t1 = tick + SPEED_HALF_TICKS;
+    if (range) {
+      t0 = Math.max(range.first, t0);
+      t1 = Math.min(range.last, t1);
+    }
+    const span = t1 - t0;
+    if (!(span >= 1)) return null;
+    const a = sampleSlot(slot, t0, _velA);
+    if (!a?.alive) return null;
+    const ax = a.x;
+    const ay = a.y;
+    const b = sampleSlot(slot, t1, _velB);
+    if (!b?.alive) return null;
+    const dx = (b.x - ax) / span;
+    const dy = (b.y - ay) / span;
+    const speed = Math.hypot(dx, dy) * rate;
+    if (!Number.isFinite(speed) || speed > SPEED_MAX) return null;
+    _vel.speed = speed;
+    _vel.yaw = Math.atan2(dy, dx) * RAD;
+    return _vel;
+  }
+
+  /**
+   * How fast a player was moving as they died, Source units/s, from the last
+   * few ticks alive: the ragdoll starts with it, as the game's does (a body
+   * shot mid-run pitches forward rather than sitting down where it stood).
+   */
+  function deathVelocity(slot, tick, rate) {
+    if (!sampleSlot) return null;
+    const span = SPEED_HALF_TICKS;
+    const b = sampleSlot(slot, tick - 1, {});
+    const a = sampleSlot(slot, tick - 1 - span, {});
+    if (!a?.alive || !b?.alive) return null;
+    const k = rate / span;
+    const v = { x: (b.x - a.x) * k, y: (b.y - a.y) * k, z: (b.z - a.z) * k };
+    const speed = Math.hypot(v.x, v.y, v.z);
+    if (!Number.isFinite(speed) || speed > SPEED_MAX) return null;
+    return v;
   }
 
   // ---- scope ----------------------------------------------------------------
@@ -1259,6 +2013,99 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
   }
 
   /**
+   * What a body is holding, as the weapons pack names it. The frame's own
+   * spelling varies by parser ("Smoke Grenade", "smoke_grenade", "AK-47"),
+   * and the body picks its clip set, its run speed and the model in its hands
+   * off this one name. Asked for ten bodies a frame, so remembered.
+   */
+  const bodyWeaponNames = new Map();
+  function bodyWeapon(raw) {
+    if (!raw) return '';
+    let name = bodyWeaponNames.get(raw);
+    if (name === undefined) {
+      name = viewModelWeaponName(raw) || '';
+      if (name === 'none') name = '';
+      bodyWeaponNames.set(raw, name);
+    }
+    return name;
+  }
+
+  // ---- weapon warm-up ---------------------------------------------------------
+  // A gun's material is built the first time anything draws it: 60-90 ms of
+  // shader generation on the main thread, then the GPU's own compile, and no
+  // frame until both are done. Left to playback that was a freeze the first
+  // time each weapon came out in someone's hands, fell from a dead player or
+  // came up in first person (measured: six of them in 25 s of one round, 950 ms
+  // of building). So every weapon in the round's dictionary is drawn once ahead
+  // of time, behind both cameras, through the same materials the real ones get
+  // (playerModels `propMaterial` and `viewMaterial`, one per source material
+  // and shared by every body), and the real gun finds its build waiting.
+  //
+  // At boot that frame is behind the boot screen; on a change of round it is
+  // the first frame of the new round, which is a jump anyway.
+
+  /** Weapons already drawn once, by the name the pack knows them by. */
+  const warmedWeapons = new Set();
+  /** The round whose weapons were last warmed (`frame.roundKey`). */
+  let warmedRound = null;
+  /** Copies waiting for the next frame, `{ world, view }`: drawPasses puts them in and takes them out. */
+  let pendingDecoys = null;
+  /** The first-person copies are in their pass this frame: the overlay draws it even out of first person. */
+  let viewDecoys = false;
+
+  /** The model a body puts in its hands for a frame's weapon (playerModels.js `heldName`), or ''. */
+  function bodyHeldName(raw) {
+    const bare = String(bodyWeapon(raw) || '')
+      .toLowerCase()
+      .replace(/^weapon_/, '');
+    if (!bare) return '';
+    if (vmAssets.stats(bare)?.file) return bare;
+    if (/knife|bayonet/.test(bare) && vmAssets.stats('knife')?.file) return 'knife';
+    return '';
+  }
+
+  async function warmRoundWeapons() {
+    if (!frame || !vmAssets.ready || !models.ready) return;
+    const key = frame.roundKey || '';
+    if (key === warmedRound) return;
+    warmedRound = key;
+    const names = new Set();
+    for (const raw of frame.weapons || []) {
+      const body = bodyHeldName(raw);
+      if (body) names.add(body);
+      names.add(heldWeapon(raw));
+    }
+    const fresh = [...names].filter((n) => !warmedWeapons.has(n));
+    if (!fresh.length) return;
+    for (const n of fresh) warmedWeapons.add(n);
+    await vmAssets.preload(fresh);
+    if (disposed) return;
+    const world = new THREE.Group();
+    const view = new THREE.Group();
+    world.name = view.name = 'weapon-warmup';
+    for (const name of fresh) {
+      const template = vmAssets.models.get(name);
+      if (!template) continue;
+      // As a body holds it, and as one on the ground or in the air is lit (dressProp): one material for all three.
+      const held = cloneSkinned(template);
+      models.dressProp(held);
+      markXrayObject(held);
+      world.add(held);
+      // As the first-person pass draws it (viewModel `materialFor`).
+      const fp = cloneSkinned(template);
+      fp.traverse((o) => {
+        if (o.isMesh && o.material && !Array.isArray(o.material)) o.material = models.viewMaterial(o.material) || o.material;
+      });
+      view.add(fp);
+    }
+    // Behind both cameras. Nothing in a weapon is frustum culled (the pack
+    // turns it off), so every mesh is drawn, and no pixel of one lands.
+    world.position.set(0, 0, 4096);
+    view.position.set(0, 0, 1000);
+    pendingDecoys = { world, view };
+  }
+
+  /**
    * The gun, once per drawn frame.
    *
    * `dt` is demo time, same as the bodies. A paused playhead must freeze the
@@ -1297,14 +2144,30 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
     }
     // Behind a sniper's lens there is no gun on screen. An AUG or SG keeps its
     // gun up (scopeNow.lens is false for those).
-    viewModel.visible = !!pov && !(scopeNow?.lens && scopeAmount >= LENS_AT);
-    if (!pov) return;
+    // Nor while scroll has the view magnified: the gun would stay life size
+    // in front of a world that is not.
+    viewModel.visible = !!pov && !(scopeNow?.lens && scopeAmount >= LENS_AT) && povZoom.z <= 1.0001;
+    if (!pov) {
+      vmHeld = '';
+      drawCue = null;
+      return;
+    }
     if (!vmDrew) {
       vmDrew = true;
       console.log(`cs3d: viewmodel drawing — ${pov.side || '?'} hands, ${pov.weapon || 'no weapon in the tick'}`);
     }
     if (pov.side === 'T' || pov.side === 'CT') viewModel.setSide(pov.side);
-    viewModel.setWeapon(heldWeapon(pov.weapon), { draw: false });
+    // The pull-out: the same player changing weapon while the demo plays
+    // forward is a switch the game animated, so the viewmodel draws it. A new
+    // player to watch, a seek, a paused step or a rewind shows the weapon
+    // already in hand. No firing lock: the demo's shots are what happened.
+    const held = heldWeapon(pov.weapon);
+    const switched = demoAnimDtForSound > 0 && vmHeldSlot === povSlot && vmHeld !== '' && held !== vmHeld;
+    vmHeld = held;
+    vmHeldSlot = povSlot;
+    viewModel.setWeapon(held, { draw: switched, lock: false });
+    if (switched) drawCue = { weapon: held, next: 0, seen: false, wait: 0 };
+    else if (drawCue && drawCue.weapon !== held) drawCue = null;
     if (dt > 0) {
       for (let i = 0; i < pov.shots; i++) viewModel.attack('primary', vmNow + i * 1e-4);
       pov.shots = 0;
@@ -1318,9 +2181,16 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
       punch: addSpray(scaledAimPunch(povFlinch, _aimPunch)),
       viewPunch: _spray.viewPunch
     });
+    runDrawCues(dt);
     const eye = pov.eye;
     const grid = pack?.probeGrid;
-    if (grid && eye) {
+    // With the bodies' materials on it (viewModel.materialFor) the gun reads
+    // the ambient cube itself, per pixel, and the pass's flat fill goes dark.
+    const mapLit = !!viewModel.materialFor;
+    if (mapLit) {
+      models.setViewLight(grid && eye ? grid.sample(eye.x, eye.y, eye.z, _vmCube) : null, camera.matrixWorld);
+      vmPass.setAmbient(null, 0);
+    } else if (grid && eye) {
       const cube = grid.sample(eye.x, eye.y, eye.z, _vmCube);
       _vmColor.setRGB(
         (cube[6] + cube[0] + cube[3]) / 3,
@@ -1332,11 +2202,45 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
     if (lighting?.sun) {
       _povFeet.copy(eye);
       _povFeet.y = eye.y - EYE_STAND;
-      const shade = sunTracker.update(dt, _povFeet);
+      // With the sun's map bound the gun reads it per pixel; this one number
+      // for the whole gun is only the fallback.
+      const shade = sunLookup?.active ? 1 : sunTracker.update(dt, _povFeet);
       _toSunView.copy(lighting.toSun).applyQuaternion(_invView.copy(camera.quaternion).invert());
-      vmPass.setSun(_toSunView, lighting.sunColor, VIEWMODEL_SUN * shade);
+      vmPass.setSun(_toSunView, lighting.sunColor, (mapLit ? lighting.sun.intensity * VIEWMODEL_MAP_LIGHT : VIEWMODEL_SUN) * shade);
       vmPass.setViewRotation(camera.quaternion);
-      vmPass.setEnvironment(vmPass.scene.environment, VIEWMODEL_ENV_INTENSITY * shade);
+      vmPass.setEnvironment(vmPass.scene.environment, mapLit ? scene.environmentIntensity : VIEWMODEL_ENV_INTENSITY * shade);
+    }
+  }
+
+  /**
+   * The pull-out's sounds, each as the draw clip on screen passes the moment
+   * the game's clip plays it (demoAudio.drawCues). Read off the animation
+   * rather than a timer, so they keep with it when the playhead is paused,
+   * slowed or sped up. A draw that a shot cuts short goes quiet with it.
+   */
+  function runDrawCues(dt) {
+    const cue = drawCue;
+    if (!cue) return;
+    if (viewModel.weaponName !== cue.weapon) {
+      drawCue = null;
+      return;
+    }
+    const p = viewModel.drawProgress();
+    if (!p) {
+      // Finished or cut off, once it has run; otherwise still loading the
+      // weapon, which is given a second before the draw is given up on.
+      if (cue.seen || (cue.wait += dt) > 1) drawCue = null;
+      return;
+    }
+    cue.seen = true;
+    const spec = demoAudio?.drawCues(cue.weapon);
+    if (!spec?.cues?.length || !(p.duration > 0)) return;
+    // The packed clip runs a few percent shorter than the game's (VRF times
+    // frames at duration/N), so the cue times are taken as a share of it.
+    const at = (p.time / p.duration) * spec.duration;
+    while (cue.next < spec.cues.length && spec.cues[cue.next][0] <= at + 1e-4) {
+      const event = spec.cues[cue.next++][1];
+      if (soundLive() && demoAnimDtForSound > 0) demoAudio.draw(event);
     }
   }
 
@@ -1559,7 +2463,6 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
     if (down === altHeld) return;
     altHeld = down;
     if (down) controls?.exitLock();
-    else if (isFree() && visible && document.hasFocus()) controls?.requestLock();
     syncPointerCursor();
   }
 
@@ -1591,6 +2494,7 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
     } catch (err) {
       reportFault('frame update', err);
     }
+    if ((frame.roundKey || '') !== warmedRound) warmRoundWeapons().catch((err) => reportFault('weapon warm-up', err));
   }
 
   function poseFrame() {
@@ -1623,7 +2527,20 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
     const dTicks = lastTick === null ? 0 : tick - lastTick;
     const animDt = dTicks !== 0 && Math.abs(dTicks) <= rate / 4 ? dTicks / rate : 0;
     lastTick = tick;
-    demoAnimDt = animDt;
+    // Added, not set: the timeline also redraws for its own reasons (a hover, a
+    // caption, a store filling in) with the tick unchanged, and setting this to
+    // that 0 threw away the frame's real step before the gun ever saw it.
+    demoAnimDt += animDt;
+    if (animDt > 0) {
+      const nowMs = performance.now();
+      soundDemoDt = animDt;
+      soundFrameReal = lastAdvanceMs ? Math.min(0.05, Math.max(0, nowMs - lastAdvanceMs) / 1000) : 0;
+      lastAdvanceMs = nowMs;
+    } else if (animDt < 0 || dTicks !== 0) {
+      // A rewind or a seek: the next step forward starts its timing afresh.
+      lastAdvanceMs = 0;
+    }
+    const range = tickRange?.() || null;
     const useModels = models.ready;
     povState = null;
     const crossed = consumeShots(tick, rate);
@@ -1649,6 +2566,7 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
         fx: victimSlot != null ? hitFx.get(victimSlot) || null : null
       });
       if (hit.slot < 0) continue;
+      const kill = killedOnTick(kills, ev.victim, ev.tick);
       const punch = applyTraceHit({
         body: bodies[hit.slot]?.model,
         blood,
@@ -1659,7 +2577,8 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
         blast: hit.blast,
         point: hit.point,
         dir: hit.dir,
-        kill: killedOnTick(kills, ev.victim, ev.tick)
+        kill,
+        carry: kill ? deathVelocity(hit.slot, ev.tick, rate) : null
       });
       if (hit.slot === povSlot) addPovFlinch(povFlinch, punch, { replacePitch: hit.blast });
     }
@@ -1726,12 +2645,12 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
             pitch: pose.pitch || 0,
             duck,
             airborne: false,
-            weapon: frame.weapons?.[pose.weapon] || '',
+            weapon: bodyWeapon(frame.weapons?.[pose.weapon]),
             alive: false
           });
           m.group.position.set(pose.x, pose.z, -pose.y);
           m.update(animDt);
-          m.group.visible = visibleBody;
+          showBody(m.group, visibleBody ? 'shown' : 'hidden');
         } else {
           if (b.model) b.model.group.visible = false;
           b.group.visible = visibleBody;
@@ -1761,7 +2680,11 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
       let speed = 0;
       let moveYaw = s.yaw || 0;
       const p = b.prev;
-      if (p && p.tick !== tick) {
+      const vel = groundVelocity(slot, tick, rate, range);
+      if (vel) {
+        speed = vel.speed;
+        if (speed > 1) moveYaw = vel.yaw;
+      } else if (p && p.tick !== tick) {
         const dt = Math.abs(tick - p.tick);
         if (dt <= 8) {
           const dxr = (s.x - p.x) / dt;
@@ -1772,6 +2695,7 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
       }
       b.prev = { tick, x: s.x, y: s.y };
       soundSteps(b, s, slot, speed, duck, animDt);
+      soundAir(b, s, slot, tick, rate, animDt);
 
       if (useModels && (side === 'T' || side === 'CT')) {
         let m = b.model;
@@ -1787,12 +2711,13 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
           pitch: s.pitch || 0,
           duck,
           airborne: (s.flags & FLAG_AIRBORNE) !== 0,
-          weapon: frame.weapons?.[s.weapon] || '',
+          weapon: bodyWeapon(frame.weapons?.[s.weapon]),
           alive: true
         });
         m.group.position.set(s.x, s.z, -s.y);
         m.update(animDt);
-        m.group.visible = visible;
+        // Through this player's eyes the body is not drawn, but its shadow is.
+        showBody(m.group, visible ? 'shown' : 'shadow');
       } else {
         if (b.model) b.model.group.visible = false;
         b.group.visible = visible;
@@ -1959,6 +2884,13 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
     if (next === 'fly' || next === 'walk') cancelDeathFollow();
     mode = next;
     if (next === 'third') orbit.seeded = false;
+    applyPovZoom();
+    // Free roam's scroll changes the FOV; following someone is their view again.
+    if (!isFree() && fov !== FOV_DEFAULT && camera) {
+      fov = FOV_DEFAULT;
+      camera.fov = sourceVFovFromHFov(fov);
+      camera.updateProjectionMatrix();
+    }
     if (!player || !controls) {
       onModeChange?.(mode);
       return;
@@ -1978,6 +2910,7 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
 
   function loop(now) {
     raf = requestAnimationFrame(loop);
+    if (!frameCap.due(now, capOf(vmSettings.data.graphics3d?.fpsCap))) return;
     try {
       drawFrame(now);
     } catch (err) {
@@ -1990,6 +2923,7 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
     const want = ready && visible && !capturing && !failed && !disposed;
     if (want && !raf) {
       lastNow = 0;
+      frameCap.reset();
       raf = requestAnimationFrame(loop);
     } else if (!want && raf) {
       cancelAnimationFrame(raf);
@@ -2012,6 +2946,7 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
     demoAudio?.syncListener(camera);
     updateViewModel(Math.abs(vmDt));
     nadeEffects?.update(dt, t / 1000, camera);
+    dynamicLights?.update(dt, camera);
     interactives?.update(dt);
     shooting?.update(dt);
     dropped?.update(dt, null, () => false);
@@ -2030,11 +2965,76 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
     updateMatchHud();
     if (frameSubmits) frameSubmits.run(drawPasses);
     else drawPasses();
+    // After the draw: the overlay projects through the camera as it was drawn.
+    updateAim(t);
+    // The host's own overlays (the pencil): its fault is not the view's.
+    if (onFrame) {
+      try {
+        onFrame();
+      } catch (err) {
+        console.warn('[view3d] onFrame', err);
+      }
+    }
     if (DEBUG_3D) frameStamp.total = performance.now() - t;
   }
 
-  /** Everything that reaches the GPU in a frame: the body shadows, then the map. */
+  /** Free roam's movement keys, bound on the gear's Keys page (viewerKeys.js), for Controls. */
+  const roamBindings = createViewerKeys(vmSettings);
+  function roamMoveKeys() {
+    const out = {};
+    for (const [name, id] of Object.entries(ROAM_KEYS)) out[name] = roamBindings.codeOf(id);
+    return out;
+  }
+
+  /** graphics3d.textures as the scale MapPack shrinks textures by at decode. */
+  function wantedTextureScale() {
+    const t = vmSettings.data.graphics3d?.textures;
+    return t === 'low' ? 0.25 : t === 'medium' ? 0.5 : 1;
+  }
+
+  /**
+   * graphics3d.brightness, a percent of the map's own picture. CS2's
+   * Brightness is the display gamma the grade finishes with (grade.js
+   * DISPLAY_GAMMA): brighter is a lower gamma. With the game's curve off
+   * (?cs2look=0) there is no gamma, so it scales the light instead.
+   */
+  function applyBrightness() {
+    // Not for a clip rendered off screen: that one is for other people to watch.
+    if (!gradeKnobs || !gradeBase || disposed || pixelRatio) return;
+    const raw = Number(vmSettings.data.graphics3d?.brightness);
+    const pct = Number.isFinite(raw) ? Math.min(150, Math.max(50, raw)) : 100;
+    const k = pct / 100;
+    if (CS2_LOOK && gradeKnobs.gamma && Number.isFinite(gradeBase.gamma)) {
+      gradeKnobs.gamma.value = gradeBase.gamma / k;
+      if (gradeKnobs.brightness && Number.isFinite(gradeBase.brightness)) gradeKnobs.brightness.value = gradeBase.brightness;
+    } else if (gradeKnobs.brightness && Number.isFinite(gradeBase.brightness)) {
+      gradeKnobs.brightness.value = gradeBase.brightness * k;
+    }
+  }
+
+  /**
+   * The flat view as the store has it. Not for a view made at a fixed pixel
+   * ratio (a clip rendered off screen): that one is for other people to watch.
+   */
+  function applyFlat() {
+    if (!flatView || !flatGate || disposed) return;
+    flatView.setEnabled(!pixelRatio && vmSettings.data.graphics3d?.flat === true);
+  }
+
+  /** Everything that reaches the GPU in a frame: the smokes' and bodies' shadows, then the map. */
   function drawPasses() {
+    // Before the world: its sun term reads the square.
+    smokeVolumes?.renderShadows(camera);
+    // The weapon warm-up's copies, for this one frame (warmRoundWeapons).
+    const decoys = pendingDecoys;
+    if (decoys) {
+      pendingDecoys = null;
+      camera.add(decoys.world);
+      if (vmPass) {
+        vmPass.camera.add(decoys.view);
+        viewDecoys = true;
+      }
+    }
     if (bodyShadows) {
       const tb = DEBUG_3D ? performance.now() : 0;
       casters.length = 0;
@@ -2042,6 +3042,9 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
         if (b.model?.group?.visible) casters.push(b.model.group);
         else if (b.group.visible) casters.push(b.group);
       }
+      // A gun on the ground with no shadow under it floats.
+      if (dropped) for (const d of dropped.live) if (!d.proxy) casters.push(d.group);
+      if (decoys) casters.push(decoys.world);
       bodyShadows.update(scene, camera, casters);
       if (DEBUG_3D) frameStamp.bodies = performance.now() - tb;
     }
@@ -2051,15 +3054,29 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
     if (mapRenderer) mapRenderer.render(camera);
     else renderer.render(scene, camera);
     if (DEBUG_3D) frameStamp.render = performance.now() - tr;
+    if (decoys) {
+      decoys.world.removeFromParent();
+      decoys.view.removeFromParent();
+      viewDecoys = false;
+    }
   }
 
-  return {
+  const api = {
     canvas,
     get ready() {
       return ready;
     },
     get failed() {
       return failed;
+    },
+    /**
+     * The last failure as a report (view3dErrors.js): the step it was on, the
+     * error, requests that came back with an error, the GPU. `where` adds the
+     * host's rows (demo, round). Null while nothing has failed.
+     */
+    failureReport(where = []) {
+      if (!failureCause) return null;
+      return buildFailureReport({ ...failureCause, trace, renderer, where });
     },
     get mode() {
       return mode;
@@ -2100,9 +3117,35 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
       applySoundSettings();
       return next;
     },
+    /** The 3D viewer's own volume, 0 to 100: audio.replays, under the master volume. */
+    get volume() {
+      const v = Number(vmSettings.data.audio?.replays);
+      return Number.isFinite(v) ? v : 100;
+    },
+    /** Set it. Turning it up while the sound is off turns the sound on. */
+    setVolume(pct) {
+      const v = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
+      const wake = v > 0 && !soundOnNow();
+      vmSettings.update((d) => {
+        d.audio = { ...(d.audio || {}), replays: v, ...(wake ? { replaySound: true } : {}) };
+      });
+      if (wake) wakeSound();
+      applySoundSettings();
+      return v;
+    },
     setImmerse(on) {
       hudOn = !!on;
       if (matchHud) matchHud.el.hidden = !hudOn || !visible;
+    },
+
+    /**
+     * The timeline is being dragged, or no longer is. Every sound plays at
+     * 10% for the length of the drag, so scrubbing through a firefight does
+     * not fire it all at full volume.
+     */
+    setScrubbing(on) {
+      scrubbing = !!on;
+      demoAudio?.setScrubbing(scrubbing);
     },
 
     /** Show or hide players through walls, for a camera too far off to see them otherwise. */
@@ -2162,6 +3205,30 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
     },
     get keypresses() {
       return keysOn;
+    },
+
+    /**
+     * The aim trainer's analysis over the POV player. Account settings
+     * (replayAim3d), so it stays on across demos and devices like the sound.
+     */
+    get aimAnalysis() {
+      return aimPrefs().on === true;
+    },
+    setAimAnalysis(on) {
+      vmSettings.update((d) => {
+        d.replayAim3d = { ...(d.replayAim3d || {}), on: !!on };
+      });
+      if (!on) aimOverlay?.hide();
+      return !!on;
+    },
+    /** Which parts of the analysis are drawn: the trainer's seven toggles. */
+    get aimOptions() {
+      return { ...aimPrefs() };
+    },
+    setAimOption(key, on) {
+      vmSettings.update((d) => {
+        d.replayAim3d = { ...(d.replayAim3d || {}), [key]: !!on };
+      });
     },
     get povName() {
       if (povSlot < 0 || !frame) return null;
@@ -2248,7 +3315,8 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
       });
       matchHud.el.hidden = !hudOn;
       buildKeysOverlay(container);
-      const mounted = mountCrosshair(container, { scaleToResolution: false });
+      aimOverlay = createAimOverlay(container);
+      const mounted = mountCrosshair(container, { scaleToResolution: !pixelRatio });
       crosshair = mounted.canvas;
       crosshairXh = mounted.crosshair;
       // Mounted while the viewer may still be in 2D: start from the real state
@@ -2257,17 +3325,26 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
       window.addEventListener('keydown', onAlt);
       window.addEventListener('keyup', onAlt);
       window.addEventListener('blur', onAltBlur);
+      window.addEventListener('mouseup', onLookUp, true);
       window.addEventListener('pointerdown', wakeSound, true);
       window.addEventListener('keydown', wakeSound, true);
+      trace = createBootTrace();
+      startStallWatch();
       try {
         await bootScene(container);
         if (disposed) return;
+        stopStallWatch();
+        trace.step('Running');
+        trace.stop();
         applyFrame();
         syncLoop();
       } catch (err) {
+        stopStallWatch();
+        trace?.stop();
         // Closed during the boot: whatever that broke is not worth reporting.
         if (disposed) return;
         failed = String(err?.message || err);
+        failureCause = { title: '3D could not load', error: err };
         ready = false;
         console.error('view3d: boot failed', err);
         boot?.finish();
@@ -2316,6 +3393,7 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
       demoAudio?.pause();
       setCrosshairVisible(false);
       if (matchHud) matchHud.el.hidden = true;
+      aimOverlay?.hide();
       xray?.updateLabels(camera, []);
       controls?.setEnabled(false);
       syncPointerCursor();
@@ -2376,12 +3454,16 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
     },
 
     /**
-     * Unlocked fly/walk: click grabs the mouse. Else: cycle the followed player.
+     * A press on the view. Following someone: left is the next player, right
+     * the previous. Free roam: the right button held is mouse look (and WASD),
+     * and the cursor comes back when it is let go.
      * @returns {boolean}
      */
     pointerDown(button) {
       if (!ready) return false;
-      if (isFree() && !altHeld && controls && !controls.locked) {
+      if (isFree()) {
+        if (button !== 2 || !controls) return false;
+        lookHeld = true;
         controls.requestLock();
         return true;
       }
@@ -2396,6 +3478,50 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
       else if (next === 'walk') setCamMode('walk');
       else if (next === 'third') setCamMode('third');
       else setCamMode('pov');
+    },
+
+    /**
+     * Scroll over the view. POV: zoom towards the cursor, and back out to the
+     * player's own view. Third person: the camera in and out. Free roam: FOV.
+     */
+    wheel(clientX, clientY, deltaY) {
+      if (!camera || !deltaY) return;
+      const factor = Math.exp(-Math.max(-300, Math.min(300, deltaY)) * 0.0015);
+      if (mode === 'pov') zoomPovAt(clientX, clientY, factor);
+      else this.zoomBy(factor);
+    },
+
+    /** How far scroll has the POV magnified; 1 is the player's own view. */
+    /**
+     * Antialiasing or texture quality has changed since this scene was built:
+     * both are set at build, so the host builds the view again to apply them.
+     */
+    get needsRebuild() {
+      if (builtMsaa === null || builtTextureScale === null || pixelRatio) return false;
+      return (vmSettings.data.graphics3d?.msaa === true) !== builtMsaa || wantedTextureScale() !== builtTextureScale;
+    },
+    /** The map in flat greys right now (graphics3d.flat, once the map is in). */
+    get flat() {
+      return flatView?.enabled === true;
+    },
+    /** The flat view as asked for (it waits for the map to be in before it shows). */
+    get flatWanted() {
+      return vmSettings.data.graphics3d?.flat === true;
+    },
+    /** Flat view on or off, as a setting: the store's onChange applies it (applyFlat). */
+    toggleFlat() {
+      const on = vmSettings.data.graphics3d?.flat !== true;
+      vmSettings.update((d) => {
+        d.graphics3d = { ...(d.graphics3d || {}), flat: on };
+      });
+      return on;
+    },
+    panPov,
+    inkPoint,
+    inkProjector,
+    inkKey,
+    get povZoom() {
+      return povZoom.z;
     },
 
     /** Wheel: FOV in follow/free. In third person it dollies the camera. */
@@ -2414,6 +3540,8 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
     dispose() {
       if (disposed) return;
       disposed = true;
+      stopStallWatch();
+      trace?.stop();
       visible = false;
       ready = false;
       cancelDeathFollow();
@@ -2421,6 +3549,7 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
       window.removeEventListener('keydown', onAlt);
       window.removeEventListener('keyup', onAlt);
       window.removeEventListener('blur', onAltBlur);
+      window.removeEventListener('mouseup', onLookUp, true);
       window.removeEventListener('pointerdown', wakeSound, true);
       window.removeEventListener('keydown', wakeSound, true);
       const device = renderer?.backend?.device;
@@ -2440,14 +3569,27 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
         () => {
           if (models.getProbeGrid === probeGridOf) models.getProbeGrid = probeGridBefore || (() => null);
         },
+        () => {
+          // The models outlive this viewer; the next scene has its own shadows.
+          models.sunShade = null;
+          models.viewShade = null;
+          models.aoShare = null;
+          models.dynamicLights = null;
+          models.weapons = null;
+        },
         () => bodyShadows?.dispose(),
+        () => sunLookup?.dispose(),
         () => xray?.dispose(),
         () => matchHud?.el?.remove(),
         () => keysEl?.remove(),
+        () => aimOverlay?.dispose(),
         () => canvas.parentElement?.classList.remove('is-match', 'is-pointer-lock'),
         () => viewModel.dispose(),
         () => demoNades?.dispose(),
         () => nadeEffects?.dispose(),
+        () => smokePass?.dispose(),
+        () => aoPass?.dispose(),
+        () => dynamicLights?.dispose(),
         () => dropped?.dispose(),
         () => interactives?.dispose(),
         () => shooting?.dispose(),
@@ -2476,4 +3618,7 @@ export function createView3d({ slug, onModeChange, onFailed = null, sampleSlot, 
       renderer = null;
     }
   };
+  // `?c3debug=1`: the viewer's own API for the console, beside window.__c3.
+  if (DEBUG_3D && typeof window !== 'undefined') window.__c3view = api;
+  return api;
 }

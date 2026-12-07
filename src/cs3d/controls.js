@@ -14,7 +14,35 @@
 import { sharedSettings } from '../core/SettingsManager.js';
 import { SENSITIVITY_DEFAULT } from '../utils/MathUtils.js';
 
+/** The movement keys unless the host says otherwise (Controls moveKeys). */
+const MOVE_KEYS = Object.freeze({
+  fwd: 'KeyW',
+  back: 'KeyS',
+  left: 'KeyA',
+  right: 'KeyD',
+  up: 'Space',
+  down: 'KeyC',
+  crouch: 'ControlLeft',
+  speed: 'ShiftLeft'
+});
+
+/** The left and right Shift / Ctrl / Alt are one key for movement. */
+function twinKey(code) {
+  const m = /^(Shift|Control|Alt)(Left|Right)$/.exec(code || '');
+  return m ? m[1] + (m[2] === 'Left' ? 'Right' : 'Left') : null;
+}
+
+function sameKey(code, bound) {
+  return Boolean(bound) && (code === bound || code === twinKey(bound));
+}
+
 export class Controls {
+  /**
+   * @param {object} [hooks]
+   * @param {() => object} [hooks.moveKeys]  the movement keys as KeyboardEvent codes
+   *   ({ fwd, back, left, right, up, down, crouch, speed }), asked on each key:
+   *   the demo viewer's bindings. Left out, WASD / Space / C / Ctrl / Shift.
+   */
   constructor(canvas, player, hooks = {}) {
     this.canvas = canvas;
     this.player = player;
@@ -26,6 +54,7 @@ export class Controls {
     // The page's one store: sensitivity and rawInput are the trainer's own.
     this.settings = sharedSettings();
     this.keys = new Set();
+    this._moveKeys = typeof hooks.moveKeys === 'function' ? hooks.moveKeys : null;
     this._onMouseMove = this._onMouseMove.bind(this);
     this._onKey = this._onKey.bind(this);
     this._onLockChange = this._onLockChange.bind(this);
@@ -154,8 +183,11 @@ export class Controls {
     else this.keys.delete(code);
     if (down) {
       if (!this.pageKeys) {
-        if (code === 'Space' && this.locked) this.player.input.jump = true;
-        if (this.locked && /^(Space|Tab|Key[WASDCQ]|ShiftLeft|ControlLeft)$/.test(code)) e.preventDefault();
+        const move = this._move();
+        if (this.locked && sameKey(code, move.up)) this.player.input.jump = true;
+        if (this.locked && (/^(Space|Tab|Key[WASDCQ]|ShiftLeft|ControlLeft)$/.test(code) || Object.values(move).some((c) => sameKey(code, c)))) {
+          e.preventDefault();
+        }
         this._applyKeys();
         return;
       }
@@ -246,7 +278,7 @@ export class Controls {
           break;
       }
       if (this.locked && /^(Space|Key[WASDCQBNEGJHKORXL]|Digit[1-4]|ShiftLeft|ControlLeft|CapsLock)$/.test(code)) e.preventDefault();
-    } else if (code === 'Space') {
+    } else if (this.pageKeys ? code === 'Space' : sameKey(code, this._move().up)) {
       this.player.input.jump = false;
     } else if (code === 'KeyQ' && this.pageKeys) {
       this.hooks.onWeaponHold?.(false);
@@ -254,17 +286,24 @@ export class Controls {
     this._applyKeys();
   }
 
+  /** The movement keys: the host's (moveKeys) over the defaults. */
+  _move() {
+    const own = this._moveKeys?.();
+    return own ? { ...MOVE_KEYS, ...own } : MOVE_KEYS;
+  }
+
   _applyKeys() {
-    const k = this.keys;
     const inp = this.player.input;
     const on = this.locked;
-    inp.fwd = on ? (k.has('KeyW') ? 1 : 0) - (k.has('KeyS') ? 1 : 0) : 0;
-    inp.side = on ? (k.has('KeyD') ? 1 : 0) - (k.has('KeyA') ? 1 : 0) : 0;
+    const m = this._move();
+    const held = (code) => this.keys.has(code) || this.keys.has(twinKey(code));
+    inp.fwd = on ? (held(m.fwd) ? 1 : 0) - (held(m.back) ? 1 : 0) : 0;
+    inp.side = on ? (held(m.right) ? 1 : 0) - (held(m.left) ? 1 : 0) : 0;
     // Fly: Space up, C down. Walk: Space is jump (edge-triggered above), Ctrl crouch.
-    inp.up = on ? (k.has('Space') ? 1 : 0) - (k.has('KeyC') ? 1 : 0) : 0;
-    inp.crouch = on && (k.has('ControlLeft') || k.has('ControlRight'));
-    inp.walk = on && (k.has('ShiftLeft') || k.has('ShiftRight')) && this.player.mode === 'walk';
-    inp.fast = on && (k.has('ShiftLeft') || k.has('ShiftRight')) && this.player.mode === 'fly';
+    inp.up = on ? (held(m.up) ? 1 : 0) - (held(m.down) ? 1 : 0) : 0;
+    inp.crouch = on && held(m.crouch);
+    inp.walk = on && held(m.speed) && this.player.mode === 'walk';
+    inp.fast = on && held(m.speed) && this.player.mode === 'fly';
     if (!on) inp.jump = false;
   }
 

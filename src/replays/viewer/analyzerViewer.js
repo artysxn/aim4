@@ -16,6 +16,8 @@ import { RadarRenderer, grenadeWorldPos } from './radarRenderer.js';
 import { Playback } from './playback.js';
 import { ROUND_SECONDS, clockAt, timingFor } from './roundClock.js';
 import { createRangeSlider } from '../../lib/rangeSlider.js';
+import { icon as dsIcon } from '../../ui/icons.js';
+import { viewerHref } from '../shared/viewerLink.js';
 
 const SPEEDS = [0.25, 0.5, 1, 2, 4];
 const MIN_ZOOM = 1;
@@ -77,17 +79,15 @@ export function createAnalyzerViewer({
         <ul class="rv-az-sel-list" id="rv-az-sel-list"></ul>
         <p class="rv-az-sel-summary" id="rv-az-sel-summary" hidden></p>
         <button type="button" class="rv-az-replay" id="rv-az-replay" disabled>
-          <svg viewBox="0 -960 960 960" width="16" height="16"><path d="M320-200v-560l440 280-440 280Z"/></svg>
-          Replay all
+          ${dsIcon('play', { size: 16 })}
+          <span>Replay all</span>
         </button>
       </aside>
     </div>
     <div class="rv-analyzer-bar">
       <span class="rv-analyzer-count" id="rv-az-count">${rounds.length} rounds</span>
       <button type="button" class="rv-speed" id="rv-az-speed">x1</button>
-      <button type="button" class="rv-play" id="rv-az-play" aria-label="Play">
-        <svg viewBox="0 -960 960 960" width="18" height="18"><path d="M320-200v-560l440 280-440 280Z"/></svg>
-      </button>
+      <button type="button" class="rv-play" id="rv-az-play" aria-label="Play">${dsIcon('play', { size: 20 })}</button>
       <div class="rv-scrub" id="rv-az-scrub">
         <div class="rv-scrub-track"><div class="rv-scrub-fill" id="rv-az-fill"></div></div>
         <div class="rv-scrub-handle" id="rv-az-handle"></div>
@@ -1439,7 +1439,7 @@ export function createAnalyzerViewer({
           )}</small></span>
           <span class="rv-az-pick-n">${n} <small>${pct}%</small></span>
           <button type="button" class="rv-az-pick-x" data-nade-drop="${i}" title="Remove"
-            aria-label="Remove this pick">×</button>
+            aria-label="Remove this pick">${dsIcon('close', { size: 14 })}</button>
         </li>`;
       })
       .join('');
@@ -1931,7 +1931,7 @@ export function createAnalyzerViewer({
 
   function openRoundTab(file) {
     if (!file) return;
-    window.open(`/demos?round=${encodeURIComponent(file)}`, '_blank', 'noopener');
+    window.open(viewerHref({ file }), '_blank', 'noopener');
   }
 
   /** Open one or more rounds in Timeline in a new browser tab. */
@@ -2532,9 +2532,7 @@ export function createAnalyzerViewer({
   playBtn.addEventListener('click', () => {
     playback.toggle();
     playBtn.classList.toggle('playing', playback.playing);
-    playBtn.innerHTML = playback.playing
-      ? '<svg viewBox="0 -960 960 960" width="18" height="18"><path d="M520-200v-560h240v560H520Zm-320 0v-560h240v560H200Z"/></svg>'
-      : '<svg viewBox="0 -960 960 960" width="18" height="18"><path d="M320-200v-560l440 280-440 280Z"/></svg>';
+    playBtn.innerHTML = dsIcon(playback.playing ? 'pause' : 'play', { size: 20 });
   });
 
   speedBtn.addEventListener('click', () => {

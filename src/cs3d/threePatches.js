@@ -402,6 +402,13 @@ export function patchFrameSubmits(renderer) {
   /** Staged writes recorded since the last held command buffer. */
   let copies = null;
   let staging = null;
+  /**
+   * The staged bytes on the CPU side. They go to `staging` in one writeBuffer
+   * just before the submit that carries the copies reading them: a queue write
+   * per staged write was two native calls per uniform update (the write, then
+   * its copy), ~230 a frame on Cache and ~9% of the frame between them.
+   */
+  let mirror = null;
   let stagingSize = 0;
   let stagingUsed = 0;
   let stagingWant = 64 * 1024;
@@ -415,6 +422,8 @@ export function patchFrameSubmits(renderer) {
   };
   const flush = () => {
     closeCopies();
+    // Before the submit: every copy in it reads its own range of these bytes.
+    if (stagingUsed > 0) writeBuffer(staging, 0, mirror, 0, stagingUsed);
     if (held.length) {
       const list = held;
       held = [];
@@ -451,8 +460,11 @@ export function patchFrameSubmits(renderer) {
       staging?.destroy();
       stagingSize = stagingWant;
       staging = device.createBuffer({ label: 'cs3d staged writes', size: stagingSize, usage: COPY_SRC | COPY_DST });
+      mirror = new Uint8Array(stagingSize);
     }
-    writeBuffer(staging, stagingUsed, data, dataOffset, size);
+    // dataOffset counts elements of a typed array and bytes of anything else.
+    const start = (dataOffset || 0) * (data.BYTES_PER_ELEMENT || 1);
+    mirror.set(ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset + start, bytes) : new Uint8Array(data, start, bytes), stagingUsed);
     if (!copies) copies = device.createCommandEncoder({ label: 'cs3d staged writes' });
     copies.copyBufferToBuffer(staging, stagingUsed, buffer, offset, bytes);
     stagingUsed += aligned;
@@ -466,10 +478,13 @@ export function patchFrameSubmits(renderer) {
     for (const b of buffers) held.push(b);
   };
   queue.writeBuffer = (buffer, offset, data, dataOffset, size) => {
-    if (waiting()) {
+    // Inside a frame every write is staged, the ones before its first pass
+    // too: their copies are recorded ahead of that pass, so the order is the
+    // same as writing directly, and the frame makes one queue write, not one
+    // per uniform update.
+    if (open > 0) {
       if (stage(buffer, offset, data, dataOffset, size)) return;
-      stats.flushes++;
-      flush();
+      flushIfWaiting();
     }
     return writeBuffer(buffer, offset, data, dataOffset, size);
   };
@@ -524,6 +539,7 @@ export function patchFrameSubmits(renderer) {
       _frameSubmitFlushers.delete(flushIfWaiting);
       staging?.destroy();
       staging = null;
+      mirror = null;
       stagingSize = 0;
     }
   };
@@ -779,6 +795,9 @@ export function patchStaticRefresh(renderer) {
    */
   function textureList(renderObject, p) {
     const list = [];
+    // Every entry has the same fields in the same order: the per-draw loop
+    // below reads them on every map batch, and mixed shapes made it slow.
+    const entry = (b, kind, rt) => ({ b, kind, rt, key: '', own: null, slots: null, fixed: null, ref: null, node: null });
     for (const g of renderObject.getBindings()) {
       for (const b of g.bindings) {
         if (!b.isSampledTexture || !b.textureNode) continue;
@@ -787,10 +806,27 @@ export function patchStaticRefresh(renderer) {
         // Render-target textures are rebuilt on a resize without a version
         // bump; only those need their GPU generation checked every draw.
         const rt = !!(t && (t.isRenderTargetTexture || t.isDepthTexture));
-        if (typeof node.prop === 'string' && node.prop) list.push({ b, kind: 0, key: node.prop, rt });
-        else if (typeof node.slot === 'string' && 'own' in node) list.push({ b, kind: 1, key: node.slot, own: node.own, rt });
-        else if (p.refTextures.has(node)) list.push({ b, kind: 2, ref: p.refTextures.get(node), rt });
-        else list.push({ b, kind: 3, node, rt });
+        let e;
+        if (typeof node.prop === 'string' && node.prop) {
+          e = entry(b, 0, rt);
+          e.key = node.prop;
+        } else if (typeof node.slot === 'string' && 'own' in node) {
+          // A material's slots are filled while it is built and never after
+          // (materials.js _slot; a clone gets its own table), so what this one
+          // reads is settled here: no keyed lookup per draw.
+          e = entry(b, 1, rt);
+          e.key = node.slot;
+          e.own = node.own || null;
+          e.slots = renderObject.material.cs3dTex || null;
+          e.fixed = e.slots?.[node.slot] || e.own;
+        } else if (p.refTextures.has(node)) {
+          e = entry(b, 2, rt);
+          e.ref = p.refTextures.get(node);
+        } else {
+          e = entry(b, 3, rt);
+          e.node = node;
+        }
+        list.push(e);
       }
     }
     return list;
@@ -813,10 +849,12 @@ export function patchStaticRefresh(renderer) {
         const t = object[e.key];
         want = t !== null && t !== undefined && t.isTexture === true ? t : b.texture;
       } else if (e.kind === 1) {
-        want = renderObject.material.cs3dTex?.[e.key] || e.own || b.texture;
+        const slots = renderObject.material.cs3dTex || null;
+        want = slots === e.slots ? e.fixed || b.texture : slots?.[e.key] || e.own || b.texture;
       } else if (e.kind === 2) {
         let v = e.ref.material ?? renderObject.material;
-        for (const k of e.ref.properties) v = v?.[k];
+        const props = e.ref.properties;
+        for (let k = 0; k < props.length; k++) v = v?.[props[k]];
         want = v ?? b.texture;
       } else {
         want = e.node.value;
@@ -906,7 +944,7 @@ export function patchStaticRefresh(renderer) {
     const ctx = renderObject.context;
     let s = marker._cs3dBundles.get(ctx);
     if (s === undefined) {
-      s = { bundle: null, members: [], visited: [], tick: -1, dirty: true };
+      s = { bundle: null, members: [], visited: [], tick: -1, dirty: true, incomplete: false, epoch: -1 };
       marker._cs3dBundles.set(ctx, s);
     }
     if (s.tick !== tick) {
@@ -937,15 +975,21 @@ export function patchStaticRefresh(renderer) {
     const s = marker._cs3dBundles.get(ctx);
     if (s === undefined || s.tick !== r._nodes.nodeFrame.renderId || s.visited.length === 0) return;
     const data = backend.get(ctx);
-    let same = !s.dirty && s.bundle !== null && s.visited.length === s.members.length;
+    // A bundle recorded while a member's pipeline was still compiling
+    // (patchAsyncPipelines) lacks that member: record again once one lands.
+    let same = !s.dirty && s.bundle !== null && s.visited.length === s.members.length && !(s.incomplete && s.epoch !== _pipelineEpoch);
     if (same) for (let i = 0; i < s.visited.length; i++) if (s.visited[i] !== s.members[i]) { same = false; break; }
     if (!same) {
       const pass = data.currentPass;
       const sets = data.currentSets;
       data.currentPass = backend.pipelineUtils.createBundleEncoder(ctx);
       data.currentSets = { attributes: {}, bindingGroups: [], pipeline: null, index: null };
+      let missing = false;
       try {
-        for (const ro of s.visited) backend.draw(ro, r.info);
+        for (const ro of s.visited) {
+          if (backend.get(ro.pipeline).pipeline === undefined) missing = true;
+          backend.draw(ro, r.info);
+        }
         s.bundle = data.currentPass.finish();
       } finally {
         data.currentPass = pass;
@@ -953,6 +997,8 @@ export function patchStaticRefresh(renderer) {
       }
       s.members = s.visited.slice();
       s.dirty = false;
+      s.incomplete = missing;
+      s.epoch = _pipelineEpoch;
       control.records++;
     }
     data.currentPass.executeBundles([s.bundle]);
@@ -1044,6 +1090,263 @@ export function patchStaticRefresh(renderer) {
 /** Full refreshes of a static object are never further apart than this many of its draws. */
 export const STATIC_REFRESH_FRAMES = 32;
 let _staticEpoch = 0;
+/** Bumped whenever an asynchronously compiled pipeline lands (patchAsyncPipelines). */
+let _pipelineEpoch = 0;
+
+/**
+ * Map pipelines compiled off the browser's GPU thread, in parallel, instead of
+ * one at a time on it.
+ *
+ * r169 creates every render pipeline with `device.createRenderPipeline()`, which
+ * returns at once but compiles in the GPU process on the thread that also
+ * draws the browser itself. A map material's shader is ~50 KB of WGSL and
+ * takes ~0.3-1 s to compile there, and Inferno has ~140 of them: the whole
+ * browser stopped responding for over a minute while they went through one
+ * by one. `createRenderPipelineAsync()` compiles on worker threads (eight of
+ * them took as long as one, measured), and nothing waits for it.
+ *
+ * Only objects that opt in compile this way: the map's batches
+ * (`cs3dStatic`), and anything with `cs3dAsyncPipeline`. Until its pipeline
+ * lands such an object is simply not drawn; tiles appear a moment after their
+ * material is ready instead of the browser freezing until all of them are.
+ * Everything else, the one-shot passes above all (PMREM, the sky's cube, a
+ * pass that renders once and keeps the result), compiles in place as before.
+ *
+ * Whatever keeps a drawing of the map has to know when a tile it missed can
+ * be drawn now: `onReady(fn)` runs fn after pipelines land (at most once per
+ * microtask), the static bundles (patchStaticRefresh) re-record a bundle that
+ * was recorded with a member missing, and `pending` says whether anything is
+ * still compiling. `sync(fn)` runs fn with in-place compiles, for a capture
+ * that must not miss anything.
+ *
+ * Pinned to r169's createRenderPipeline: the async branch it already has is
+ * used as is; the patch refuses to apply if that branch is gone.
+ *
+ * @param {THREE.WebGPURenderer} renderer  already `init()`ed
+ * @returns {{ enabled: boolean, pending: number, compiled: number, failed: number, skipped: number,
+ *   epoch: number, onReady(fn: () => void): () => void, sync<T>(fn: () => T): T } | null}  null when not applied
+ */
+export function patchAsyncPipelines(renderer) {
+  const backend = renderer?.backend;
+  const utils = backend?.pipelineUtils;
+  const device = backend?.device;
+  if (!backend?.isWebGPUBackend || !device || typeof utils?.createRenderPipeline !== 'function' || typeof backend.draw !== 'function') return null;
+  if (renderer._cs3dAsyncPipelines) return renderer._cs3dAsyncPipelines;
+  const create = utils.createRenderPipeline;
+  if (!/createRenderPipelineAsync/.test(String(create)) || typeof device.createRenderPipelineAsync !== 'function') return null;
+
+  const listeners = new Set();
+  let queued = false;
+  const control = {
+    enabled: true,
+    /**
+     * Every render object compiles off-thread while set, not only the ones
+     * that opt in: for a frame drawn only to get its pipelines compiled (the
+     * explorer's warm-up), whose skipped draws nobody sees.
+     */
+    everything: false,
+    pending: 0,
+    compiled: 0,
+    failed: 0,
+    skipped: 0,
+    get epoch() {
+      return _pipelineEpoch;
+    },
+    onReady(fn) {
+      listeners.add(fn);
+      return () => listeners.delete(fn);
+    },
+    sync(fn) {
+      const was = control.enabled;
+      control.enabled = false;
+      try {
+        return fn();
+      } finally {
+        control.enabled = was;
+      }
+    },
+    /** Run the onReady listeners as if a pipeline had landed (patchBuildBudget: a tile that waited for its shader). */
+    notify() {
+      landed();
+    }
+  };
+  const landed = () => {
+    _pipelineEpoch++;
+    if (queued) return;
+    queued = true;
+    queueMicrotask(() => {
+      queued = false;
+      for (const fn of listeners) {
+        try {
+          fn();
+        } catch (e) {
+          console.warn('cs3d: pipeline ready listener failed', e);
+        }
+      }
+    });
+  };
+
+  utils.createRenderPipeline = function (renderObject, promises) {
+    const o = renderObject.object;
+    if (promises !== null || !control.enabled || (!control.everything && o?.cs3dStatic !== true && o?.cs3dAsyncPipeline !== true)) {
+      return create.call(this, renderObject, promises);
+    }
+    // r169 keeps the compile's own promise to itself (its wrapper never
+    // settles on a failure), so the call it makes is caught on the way past.
+    const own = Object.prototype.hasOwnProperty.call(device, 'createRenderPipelineAsync') ? device.createRenderPipelineAsync : undefined;
+    const real = device.createRenderPipelineAsync;
+    let compile = null;
+    device.createRenderPipelineAsync = (d) => (compile = real.call(device, d));
+    try {
+      create.call(this, renderObject, []);
+    } finally {
+      if (own) device.createRenderPipelineAsync = own;
+      else delete device.createRenderPipelineAsync;
+    }
+    if (!compile) return;
+    control.pending++;
+    compile.then(
+      () => {
+        control.pending--;
+        control.compiled++;
+        landed();
+      },
+      (e) => {
+        control.pending--;
+        control.failed++;
+        console.warn('cs3d: pipeline failed to compile off-thread, compiling it in place', e?.message || e);
+        // What r169 would have done: an in-place pipeline, which reports its own error.
+        try {
+          create.call(utils, renderObject, null);
+        } catch {
+          // The render object went away meanwhile; nothing is waiting for it.
+        }
+        landed();
+      }
+    );
+  };
+
+  const draw = backend.draw;
+  backend.draw = function (renderObject, info) {
+    if (this.get(renderObject.pipeline).pipeline === undefined) {
+      control.skipped++;
+      return;
+    }
+    return draw.call(this, renderObject, info);
+  };
+
+  renderer._cs3dAsyncPipelines = control;
+  return control;
+}
+
+/**
+ * A cap on how long one frame spends building shaders.
+ *
+ * three builds a material's shader the first time it draws it, on the main
+ * thread, and a frame draws whatever is in view: one that brought many new map
+ * materials into view at once (the spawn, a turn into another part of the map,
+ * tiles streaming in) built them all before it could end. That was a 3.7 s
+ * freeze on Cache and 2 s on Ancient.
+ *
+ * Now a frame stops starting new builds once it has spent `ms` on them, and an
+ * object whose shader is not built yet skips the frame and is built in one of
+ * the next. The first build of a frame always runs, so every frame gets
+ * somewhere. Only the objects patchAsyncPipelines compiles off-thread opt in
+ * (`cs3dStatic`, `cs3dAsyncPipeline`): they already go undrawn until their
+ * pipeline lands. A capture under that patch's `sync()` builds everything.
+ *
+ * Whatever keeps a drawing of the map (the sun's cached shadow map) hears when
+ * an object that waited has its shader, through patchAsyncPipelines' onReady.
+ *
+ * A frame is one of three's animation frames (its node frame id); drawing from
+ * a timer, a frame over budget for 100 ms starts afresh.
+ *
+ * @param {THREE.WebGPURenderer} renderer  after patchStaticRefresh and patchAsyncPipelines
+ * @param {{ ms?: number }} [o]
+ * @returns {{ ms: number, built: number, deferred: number, waiting: number } | null}  null when not applied
+ */
+export function patchBuildBudget(renderer, { ms = 40 } = {}) {
+  const nodes = renderer?._nodes;
+  const objects = renderer?._objects;
+  const pipes = renderer?._cs3dAsyncPipelines;
+  if (!pipes || typeof pipes.notify !== 'function') return null;
+  if (!nodes || !objects || typeof objects.get !== 'function' || typeof renderer._renderObjectDirect !== 'function') return null;
+  if (typeof nodes.getForRender !== 'function' || typeof nodes.getForRenderCacheKey !== 'function' || !(nodes.nodeBuilderCache instanceof Map) || !nodes.nodeFrame) return null;
+  if (renderer._cs3dBuildBudget) return renderer._cs3dBuildBudget;
+
+  const control = {
+    /** Build time a frame may spend before it leaves the rest for later. */
+    ms,
+    /** Shader builds timed. */
+    built: 0,
+    /** Draws skipped for want of a shader. */
+    deferred: 0,
+    /** Draws skipped in the last frame that had any draws. */
+    waiting: 0
+  };
+  /** Render objects that skipped a frame and have not been built yet. */
+  const skipped = new WeakSet();
+  let frameId = -1;
+  let spent = 0;
+  let inFrame = 0;
+  /** When this frame first skipped a draw (0: it has not). */
+  let overAt = 0;
+  const reset = () => {
+    control.waiting = inFrame;
+    inFrame = 0;
+    spent = 0;
+    overAt = 0;
+  };
+  const cached = (renderObject) => nodes.get(renderObject).nodeBuilderState !== undefined || nodes.nodeBuilderCache.has(nodes.getForRenderCacheKey(renderObject));
+
+  const getForRender = nodes.getForRender;
+  nodes.getForRender = function (renderObject) {
+    if (cached(renderObject)) return getForRender.apply(this, arguments);
+    const t = performance.now();
+    try {
+      return getForRender.apply(this, arguments);
+    } finally {
+      spent += performance.now() - t;
+      control.built++;
+      if (skipped.has(renderObject)) {
+        skipped.delete(renderObject);
+        pipes.notify();
+      }
+    }
+  };
+
+  // Runs for every draw, so the common case is a field compare: the clock is
+  // read only once a frame is over budget.
+  const handler = renderer._renderObjectDirect;
+  renderer._renderObjectDirect = function (object, material, scene, camera, lightsNode, group, passId) {
+    const id = nodes.nodeFrame.frameId;
+    if (id !== frameId) {
+      frameId = id;
+      reset();
+    }
+    if (spent < control.ms || (object.cs3dStatic !== true && object.cs3dAsyncPipeline !== true) || !pipes.enabled) {
+      return handler.call(this, object, material, scene, camera, lightsNode, group, passId);
+    }
+    const renderObject = objects.get(object, material, scene, camera, lightsNode, this._currentRenderContext, passId);
+    if (cached(renderObject)) return handler.call(this, object, material, scene, camera, lightsNode, group, passId);
+    // Frames drawn from a timer rather than an animation frame never change
+    // the id: one that has been over budget for 100 ms starts afresh, so
+    // nothing waits forever.
+    const now = performance.now();
+    if (overAt === 0) overAt = now;
+    else if (now - overAt > 100) {
+      reset();
+      return handler.call(this, object, material, scene, camera, lightsNode, group, passId);
+    }
+    skipped.add(renderObject);
+    inFrame++;
+    control.deferred++;
+  };
+  // r169 binds the object handler in its constructor and after every compileAsync.
+  if (renderer._handleObjectFunction === handler) renderer._handleObjectFunction = renderer._renderObjectDirect;
+  renderer._cs3dBuildBudget = control;
+  return control;
+}
 
 /**
  * A material or scene property changed that static objects read through a
@@ -1116,5 +1419,466 @@ export function patchBloomClears(BloomNode) {
     }
   };
   proto._cs3dNoClears = true;
+  return true;
+}
+
+/**
+ * `textureLoad()` of a depth texture on the WebGL2 backend.
+ *
+ * three types that node as a float on both backends. WGSL's textureLoad on a
+ * depth texture returns one; GLSL's texelFetch returns a vec4, and r169's GLSL
+ * builder adds the `.x` for `texture()` (generateTexture) but not for
+ * `texelFetch()` (generateTextureLoad). The shader then assigns a vec4 to a
+ * float and does not compile: on the fallback that was the volumetric smoke,
+ * and it is the ambient occlusion too.
+ *
+ * The builder class is not exported, so its prototype is reached through the
+ * first builder the backend makes.
+ *
+ * @returns {boolean} whether the patch is in place (false on WebGPU, which does not need it)
+ */
+export function patchGlslDepthLoad(renderer) {
+  const backend = renderer?.backend;
+  if (!backend?.isWebGLBackend || typeof backend.createNodeBuilder !== 'function') return false;
+  if (backend._cs3dDepthLoad) return true;
+  const create = backend.createNodeBuilder;
+  backend.createNodeBuilder = function (...args) {
+    const builder = create.apply(this, args);
+    const proto = Object.getPrototypeOf(builder);
+    if (proto && !proto._cs3dDepthLoad && typeof proto.generateTextureLoad === 'function') {
+      const load = proto.generateTextureLoad;
+      proto.generateTextureLoad = function (texture, ...rest) {
+        const snippet = load.call(this, texture, ...rest);
+        return texture?.isDepthTexture ? `${snippet}.x` : snippet;
+      };
+      proto._cs3dDepthLoad = true;
+    }
+    return builder;
+  };
+  backend._cs3dDepthLoad = true;
+  return true;
+}
+
+/**
+ * Make a light's shadow pass clear its own map.
+ *
+ * three r169 draws a shadow map from inside the pass that first needs it
+ * (AnalyticLightNode.updateShadow, a nested `renderer.render`), and whether
+ * that draw clears is whatever `renderer.autoClear` happens to be at the time.
+ * The explorer draws the world with it OFF (the sky went down first, look.js
+ * drawSkyWorld), so on every map with a 3D skybox the sun's map was never
+ * cleared: its depth stayed at the zero a new texture starts with, nothing can
+ * be nearer than zero, and every wall failed the depth test. The map was
+ * empty for good. Nothing lit by the scene's sun took a shadow from the
+ * world: a player standing in the shade of a building was in full sun.
+ *
+ * Cleared to opaque black as well, which is what three's shadow maths expects
+ * of a texel no caster covers (it scales a shadow by that alpha).
+ *
+ * @param {object} THREE  the caller's three (`three/webgpu`), for the class
+ * @returns {boolean} whether the patch is in place
+ */
+export function patchShadowPassClear(THREE) {
+  const proto = THREE?.AnalyticLightNode?.prototype;
+  if (!proto || typeof proto.updateShadow !== 'function') return false;
+  if (proto._cs3dShadowClear) return true;
+  const updateShadow = proto.updateShadow;
+  const color = new THREE.Color();
+  proto.updateShadow = function (frame) {
+    const r = frame?.renderer;
+    if (!r) return updateShadow.call(this, frame);
+    const auto = r.autoClear;
+    const autoColor = r.autoClearColor;
+    const autoDepth = r.autoClearDepth;
+    r.getClearColor(color);
+    const alpha = r.getClearAlpha();
+    r.autoClear = true;
+    r.autoClearColor = true;
+    r.autoClearDepth = true;
+    r.setClearColor(0x000000, 1);
+    try {
+      return updateShadow.call(this, frame);
+    } finally {
+      r.setClearColor(color, alpha);
+      r.autoClear = auto;
+      r.autoClearColor = autoColor;
+      r.autoClearDepth = autoDepth;
+    }
+  };
+  proto._cs3dShadowClear = true;
+  return true;
+}
+
+/**
+ * One lights node per scene instead of one per camera.
+ *
+ * r169 gives every (scene, camera) render list its own `LightsNode`, and a
+ * node's cache key starts with its object id. That key is part of every render
+ * object's build key (`getDynamicCacheKey`), so the first frame through any
+ * new camera rebuilds every material in view from scratch, even though the
+ * lights and the code that comes out are the same. Inferno's water probe looks
+ * through six cube cameras: 6 × ~140 map shaders at ~100 ms each, 65 s of
+ * NodeBuilder on the main thread for code that already existed.
+ *
+ * Sharing the node is safe because it holds nothing per camera: the light
+ * nodes under it (and their shadow maps) are already shared per light through
+ * r169's own light→node map, and anything that depends on the camera is a
+ * uniform updated at render. Each render list still hands it its own light
+ * list before it draws (`RenderList.finish`).
+ *
+ * @param {THREE.WebGPURenderer} renderer
+ * @returns {boolean} whether the patch is in place
+ */
+export function patchSharedLightsNode(renderer) {
+  const lists = renderer?._renderLists;
+  if (!lists || typeof lists.get !== 'function') return false;
+  if (lists._cs3dSharedLights) return true;
+  const get = lists.get;
+  const perScene = new WeakMap();
+  lists.get = function (scene, camera) {
+    const list = get.call(this, scene, camera);
+    if (list && list._cs3dLightsShared !== true && list.lightsNode?.isNode === true && typeof list.lightsNode.setLights === 'function') {
+      const shared = perScene.get(scene);
+      if (shared) list.lightsNode = shared;
+      else perScene.set(scene, list.lightsNode);
+      list._cs3dLightsShared = true;
+    }
+    return list;
+  };
+  lists._cs3dSharedLights = true;
+  return true;
+}
+
+/**
+ * three r169 forgets the scene's background node the moment `scene.background`
+ * is null for one render (`Nodes.updateBackground` deletes it), and makes a new
+ * one when the same texture comes back. A new node is a new cache key, so the
+ * background material is rebuilt, its render object replaced, its pipeline
+ * released and created again; and for an equirect sky the new node is a
+ * `cubeMapNode`, which converts the texture into a fresh cube target as well.
+ *
+ * Passes that draw the scene without its sky (the body shadow atlas, the x-ray)
+ * set the background to null and back every frame, so all of that ran every
+ * frame: one pipeline creation per frame, ~46k of them in a few minutes of
+ * Mirage.
+ *
+ * A null background now leaves the node where it is and only hides it, so the
+ * same background coming back finds the node it had. A different background
+ * still builds a new one, through three's own code.
+ *
+ * @param {THREE.WebGPURenderer} renderer  already `init()`ed
+ * @returns {boolean} whether the patch is in place
+ */
+export function patchKeepBackgroundNode(renderer) {
+  const nodes = renderer?._nodes;
+  if (!nodes || typeof nodes.updateBackground !== 'function' || typeof nodes.getBackgroundNode !== 'function') return false;
+  if (nodes._cs3dKeepBackground) return true;
+  // Only the implementation that drops the node; a three that keeps it is left alone.
+  if (!/delete\s+[\w$]+\.backgroundNode/.test(String(nodes.updateBackground))) return false;
+  const update = nodes.updateBackground;
+  const get = nodes.getBackgroundNode;
+  nodes.updateBackground = function (scene) {
+    if (!scene.background) return;
+    return update.call(this, scene);
+  };
+  nodes.getBackgroundNode = function (scene) {
+    if (!scene.background && !scene.backgroundNode) return null;
+    return get.call(this, scene);
+  };
+  nodes._cs3dKeepBackground = true;
+  return true;
+}
+
+/**
+ * Remember each node's type for the rest of a shader build's code generation.
+ *
+ * r169 works a node's type out from scratch every time anything asks: an
+ * operator asks both operands, a math node asks all three of its inputs, and
+ * each of those asks its own, all the way down. Generating the code asks at
+ * every level, so a deep expression is walked again and again, and a node
+ * shared by several expressions once per path to it. Measured on Inferno, 7 of
+ * the 11.6 s spent building the map's shaders on the main thread was this.
+ *
+ * Once setup has run, a node's type depends only on the build (its object,
+ * geometry and material, fixed per builder) and on the node data in the
+ * builder's current cache: `getNodeProperties` reads the output that setup
+ * stored there, and a CacheNode or a nested flow swaps the cache. So types are
+ * kept per (builder, cache, shader stage), only while generating, and all of
+ * them are dropped whenever the build stage changes, which includes the
+ * setup/analyze/generate run of a nested flow. A call that passes an output
+ * type is never kept (an operator's comparison and an assignment answer by
+ * it), nor is a subclass calling up to its parent's getNodeType.
+ *
+ * @param {object} THREE  the `three/webgpu` namespace
+ * @returns {number} how many node classes now remember their types (0: not applied)
+ */
+export function patchNodeTypeMemo(THREE) {
+  const Node = THREE?.Node;
+  const NodeBuilder = THREE?.NodeBuilder;
+  const setStage = NodeBuilder?.prototype?.setBuildStage;
+  if (!Node?.prototype || typeof setStage !== 'function') return 0;
+  if (NodeBuilder.prototype._cs3dTypeMemo) return NodeBuilder.prototype._cs3dTypeMemo;
+  // The three this was measured on: the stage is a plain field, and node data
+  // lives in `cache` / `globalCache`.
+  if (!/\.buildStage\s*=/.test(String(setStage)) || !/globalCache/.test(String(NodeBuilder.prototype.getDataFromNode))) return 0;
+  NodeBuilder.prototype.setBuildStage = function (buildStage) {
+    this._cs3dTypes = null;
+    this._cs3dCur = null;
+    return setStage.call(this, buildStage);
+  };
+  // The map for the builder's current cache and shader stage. A Map lookup per
+  // call is the whole cost of a hit, and a build asks ~18k times.
+  const current = (builder) => {
+    const byCache = builder._cs3dTypes || (builder._cs3dTypes = new Map());
+    let byStage = byCache.get(builder.cache);
+    if (!byStage) byCache.set(builder.cache, (byStage = new Map()));
+    let types = byStage.get(builder.shaderStage);
+    if (!types) byStage.set(builder.shaderStage, (types = new Map()));
+    builder._cs3dCur = types;
+    builder._cs3dCurCache = builder.cache;
+    builder._cs3dCurStage = builder.shaderStage;
+    return types;
+  };
+  const active = new Set();
+  const wrap = (proto) => {
+    const own = proto.getNodeType;
+    const remembered = function getNodeType(builder, output) {
+      if (output != null || builder?.buildStage !== 'generate') return own.apply(this, arguments);
+      let types = builder._cs3dCur;
+      if (!types || builder._cs3dCurCache !== builder.cache || builder._cs3dCurStage !== builder.shaderStage) types = current(builder);
+      let type = types.get(this);
+      if (type !== undefined) return type;
+      // A subclass calling up to this one is mid-way through its own answer.
+      if (active.has(this)) return own.call(this, builder);
+      active.add(this);
+      try {
+        type = own.call(this, builder);
+      } finally {
+        active.delete(this);
+      }
+      types.set(this, type);
+      return type;
+    };
+    remembered._cs3dOwn = own;
+    proto.getNodeType = remembered;
+  };
+  // Every node class three exports, and the classes they extend.
+  const classes = new Set();
+  const isNodeClass = (C) => typeof C === 'function' && !!C.prototype && (C === Node || C.prototype instanceof Node);
+  const collect = (C) => {
+    for (let c = C; isNodeClass(c); c = Object.getPrototypeOf(c)) classes.add(c);
+  };
+  for (const C of Object.values(THREE)) collect(C);
+  // r169 exports only the TSL constructors of some of the busiest nodes, not
+  // their classes: an operator, a math call, a select and a Fn call were 4.5 of
+  // Ancient's 8.7 s of shader building with the exported classes remembered and
+  // these not. Their classes come off one throwaway node each.
+  const samples = [
+    () => THREE.add(1, 2),
+    () => THREE.abs(1),
+    () => THREE.select(true, 1, 2),
+    () => THREE.Fn(() => THREE.float(1))(),
+    () => THREE.Fn(() => THREE.float(1)).shaderNode,
+    () => THREE.uniformArray([1, 2]).element(0),
+    () => THREE.vec2(1).flipX()
+  ];
+  for (const make of samples) {
+    try {
+      collect(make()?.constructor);
+    } catch {
+      // Not in this three; its class keeps working its type out each time.
+    }
+  }
+  let n = 0;
+  for (const C of classes) {
+    if (!Object.prototype.hasOwnProperty.call(C.prototype, 'getNodeType') || C.prototype.getNodeType._cs3dOwn) continue;
+    wrap(C.prototype);
+    n++;
+  }
+  NodeBuilder.prototype._cs3dTypeMemo = n;
+  return n;
+}
+
+/**
+ * A node's children listed straight off the node, not through its TSL proxy.
+ *
+ * r169's `getChildren()` is a generator over a generator that runs `for...in`
+ * over `this`, which in a shader build is nearly always the node's TSL proxy:
+ * every key and every value goes through the proxy's traps. The default
+ * `Node.setup()` calls it on every node of every material, and on Cache that
+ * was 1.5 of the 8.9 s spent building the map's shaders.
+ *
+ * Same children, same order: the walk is r169's getNodeChildren over the
+ * proxy's target. A field holding `undefined` is still read through the
+ * proxy, which is the one place the two differ (the proxy answers some
+ * names, a swizzle like `x`, with a new node). Returns an array, which every
+ * caller in r169 (setup, traverse) only iterates.
+ *
+ * @param {object} THREE  the `three/webgpu` namespace
+ * @returns {boolean} whether the patch is in place
+ */
+export function patchFastNodeChildren(THREE) {
+  const proto = THREE?.Node?.prototype;
+  if (!proto || typeof proto.getChildren !== 'function' || typeof proto.getSelf !== 'function') return false;
+  if (proto._cs3dFastChildren) return true;
+  // The r169 shape: a generator over getNodeChildren(this).
+  if (!/getNodeChildren\s*\(\s*this\s*\)/.test(String(proto.getChildren))) return false;
+  proto.getChildren = function getChildren() {
+    const out = [];
+    const node = this.getSelf();
+    for (const property in node) {
+      if (property.startsWith('_') === true) continue;
+      let object = node[property];
+      if (object === undefined && node !== this) object = this[property];
+      if (Array.isArray(object) === true) {
+        for (let i = 0; i < object.length; i++) {
+          const child = object[i];
+          if (child && child.isNode === true) out.push(child);
+        }
+      } else if (object && object.isNode === true) {
+        out.push(object);
+      } else if (typeof object === 'object') {
+        for (const subProperty in object) {
+          const child = object[subProperty];
+          if (child && child.isNode === true) out.push(child);
+        }
+      }
+    }
+    return out;
+  };
+  proto._cs3dFastChildren = true;
+  return true;
+}
+
+/**
+ * Two lookups three r169's NodeBuilder makes on every `Node.build()` call, in
+ * every build stage, made constant-time:
+ *
+ * - `addNode` asks `this.nodes.includes(node)`, a scan of every node the
+ *   shader has met so far, so a build was quadratic in its node count.
+ * - `getNodeFromHash` reads `this.hashNodes[uuid]`: a dictionary object keyed
+ *   by fresh uuid strings, which V8 has to internalize on each read.
+ *
+ * A Set beside `nodes` and a Map beside `hashNodes`. Both originals are still
+ * written, in the same order, so anything else reading them sees what it did.
+ * The generated code is the same; only the bookkeeping is faster.
+ *
+ * @param {object} THREE  the `three/webgpu` namespace
+ * @returns {boolean} whether the patch is in place
+ */
+export function patchNodeBuilderLookups(THREE) {
+  const proto = THREE?.NodeBuilder?.prototype;
+  if (!proto || typeof proto.addNode !== 'function' || typeof proto.getNodeFromHash !== 'function' || typeof proto.setHashNode !== 'function') return false;
+  if (proto._cs3dLookups) return true;
+  // The r169 shapes this replaces. The site bundle renames locals (node3, hash4).
+  if (!/this\.nodes\.includes\(\s*[\w$]+\s*\)/.test(String(proto.addNode))) return false;
+  if (!/this\.hashNodes\[\s*\w+\s*\]/.test(String(proto.getNodeFromHash))) return false;
+  const setOf = (b) => b._cs3dNodeSet || (b._cs3dNodeSet = new Set(b.nodes));
+  const mapOf = (b) => b._cs3dHashMap || (b._cs3dHashMap = new Map(Object.entries(b.hashNodes)));
+  proto.addNode = function addNode(node) {
+    const set = setOf(this);
+    if (set.has(node)) return;
+    set.add(node);
+    this.nodes.push(node);
+    this.setHashNode(node, node.getHash(this));
+  };
+  if (typeof proto.includes === 'function' && /this\.nodes\.includes\(/.test(String(proto.includes))) {
+    proto.includes = function includes(node) {
+      return setOf(this).has(node);
+    };
+  }
+  proto.setHashNode = function setHashNode(node, hash) {
+    mapOf(this).set(hash, node);
+    this.hashNodes[hash] = node;
+  };
+  proto.getNodeFromHash = function getNodeFromHash(hash) {
+    return mapOf(this).get(hash);
+  };
+  proto._cs3dLookups = true;
+  return true;
+}
+
+const _msDepthPipes = new WeakMap();
+
+/**
+ * Copy the depth of the render pass in progress into `dst` when that depth is
+ * multisampled, which r169's copyFramebufferToTexture cannot do (a copy needs
+ * equal sample counts). A one-triangle pass reads sample 0 of each pixel and
+ * writes it as the depth of `dst`; the render pass then resumes where it was,
+ * as r169's own copy resumes it.
+ *
+ * For the water's look at what lies under it (water.js) with MSAA on.
+ *
+ * @param {THREE.WebGPURenderer} renderer  inside a render call, on a render target
+ * @param {THREE.DepthTexture} dst  single-sampled, sized like the target
+ * @returns {boolean} whether it copied (false: not multisampled, not WebGPU, or not sampleable)
+ */
+export function copyMultisampledDepth(renderer, dst) {
+  const backend = renderer?.backend;
+  const rc = renderer?._currentRenderContext;
+  if (!backend?.isWebGPUBackend || !rc?.renderTarget || !rc.depthTexture || !renderer._textures) return false;
+  const data = backend.get(rc);
+  const src = backend.get(rc.depthTexture)?.texture;
+  const TEXTURE_BINDING = globalThis.GPUTextureUsage?.TEXTURE_BINDING ?? 0x04;
+  if (!data?.currentPass || !data.encoder || !data.descriptor || !src || !(src.sampleCount > 1) || !(src.usage & TEXTURE_BINDING)) return false;
+  renderer._textures.updateTexture(dst);
+  const out = backend.get(dst)?.texture;
+  if (!out || out.sampleCount !== 1 || out.width !== src.width || out.height !== src.height) return false;
+  const device = backend.device;
+
+  let byDevice = _msDepthPipes.get(device);
+  if (!byDevice) _msDepthPipes.set(device, (byDevice = new Map()));
+  let pipe = byDevice.get(out.format);
+  if (!pipe) {
+    const module = device.createShaderModule({
+      label: 'cs3d-ms-depth-copy',
+      code: `@group(0) @binding(0) var src: texture_depth_multisampled_2d;
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+  var p = array<vec2f, 3>(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));
+  return vec4f(p[i], 0.0, 1.0);
+}
+@fragment fn fs(@builtin(position) at: vec4f) -> @builtin(frag_depth) f32 {
+  return textureLoad(src, vec2i(at.xy), 0);
+}`
+    });
+    pipe = {
+      pipeline: device.createRenderPipeline({
+        label: 'cs3d-ms-depth-copy',
+        layout: 'auto',
+        vertex: { module, entryPoint: 'vs' },
+        fragment: { module, entryPoint: 'fs', targets: [] },
+        primitive: { topology: 'triangle-list' },
+        depthStencil: { format: out.format, depthWriteEnabled: true, depthCompare: 'always' }
+      }),
+      groups: new WeakMap()
+    };
+    byDevice.set(out.format, pipe);
+  }
+  let group = pipe.groups.get(src);
+  if (!group) {
+    group = device.createBindGroup({
+      layout: pipe.pipeline.getBindGroupLayout(0),
+      entries: [{ binding: 0, resource: src.createView({ aspect: 'depth-only' }) }]
+    });
+    pipe.groups.set(src, group);
+  }
+
+  const { encoder, descriptor } = data;
+  data.currentPass.end();
+  const pass = encoder.beginRenderPass({
+    label: 'cs3d-ms-depth-copy',
+    colorAttachments: [],
+    depthStencilAttachment: { view: out.createView(), depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' }
+  });
+  pass.setPipeline(pipe.pipeline);
+  pass.setBindGroup(0, group);
+  pass.draw(3);
+  pass.end();
+  // Resumed as r169's copyFramebufferToTexture resumes it.
+  for (const c of descriptor.colorAttachments) c.loadOp = 'load';
+  if (rc.depth) descriptor.depthStencilAttachment.depthLoadOp = 'load';
+  if (rc.stencil) descriptor.depthStencilAttachment.stencilLoadOp = 'load';
+  data.currentPass = encoder.beginRenderPass(descriptor);
+  data.currentSets = { attributes: {}, bindingGroups: [], pipeline: null, index: null };
   return true;
 }

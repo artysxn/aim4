@@ -12,6 +12,7 @@
 
 import { enhanceDocEmbeds } from './docEmbeds.js';
 import { collectOutline } from './docOutline.js';
+import { icon } from '../ui/icons.js';
 
 const SIZES = [
   { key: '13', label: 'Small' },
@@ -734,7 +735,7 @@ export function createDocsEditor({ escapeHtml, onSave, onDirty }) {
         return `<button type="button" class="tm-doc-outline-item is-l${item.level}" data-doc-jump="${i}" title="${label}">${label}</button>`;
       })
       .join('');
-    host.innerHTML = `<div class="tm-doc-outline-title">Outline</div><div class="tm-doc-outline-tree">${tree}</div>`;
+    host.innerHTML = `<div class="rp-filters-head tm-side-head"><h2 class="rp-filters-title">${icon('category', { size: 18 })}<span>Outline</span></h2></div><div class="tm-doc-outline-tree rp-fbox">${tree}</div>`;
     host.onclick = (e) => {
       const btn = e.target.closest?.('[data-doc-jump]');
       if (!btn) return;

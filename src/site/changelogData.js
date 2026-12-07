@@ -9,10 +9,110 @@
 // To publish an update: add an entry to the TOP of the list, rebuild, deploy.
 // Keep entries in user language ("you can now…"), one entry per release-worth
 // of changes, newest first. `tag` is a short chip next to the date: 'new',
-// 'improved', or 'fixed' reads best.
+// 'improved', or 'fixed' reads best, and 'major' marks a big release.
+//
+// A big release can group its points under headings: give it `sections`
+// ([{ title, points }]) instead of, or after, `points`.
 // ---------------------------------------------------------------------------
 
 export const CHANGELOG = Object.freeze([
+  {
+    date: '2026-12-07',
+    title: 'Major update: 3D that looks and sounds like CS2, one player\'s kills, and a new look',
+    tag: 'major',
+    sections: [
+      {
+        title: 'Watch one player\'s kills or deaths',
+        points: [
+          'Every match in Demo Manager has a skull button. Pick a player, then Kills or Deaths, and the match opens playing only those moments: from 4 seconds before the first kill of a run to 3 seconds after the last, then straight on to the next one.',
+          'Rounds where it never happened are hidden from the round list, and J and K skip over them. The parts that play are marked on the timeline.',
+          'In 3D, every moment starts on that player\'s view.',
+          'The same skull is in the viewer\'s tools, so you can change the player or swap kills for deaths without leaving the match. Pick the same player again, or All rounds, to get the whole match back.',
+          'The buttons on each match sit closer together to make room for it.'
+        ]
+      },
+      {
+        title: '3D that looks like the game',
+        points: [
+          'Every map was rebuilt from CS2\'s own materials: the colours, ground that blends from one surface into the next, metal that shines, plants that glow when the sun is behind them, and reflections that match the light around them.',
+          'The sun casts shadows again. They had stopped being drawn.',
+          'Smokes are real 3D clouds: they unfold when they pop, are lit by the sun on one side and shaded on the other, and thin out before they fade. With anti-aliasing on, they are still the flat kind.',
+          'Players fall as ragdolls and keep the speed they died with, and hits show CS2\'s own blood.',
+          'In first person, a scoped player shows the scope and the zoom of their weapon.',
+          'Water is see-through with anti-aliasing on as well. It used to turn a flat green.',
+          'A bright sky no longer leaves a glowing outline around everything in front of it, and fire no longer turns into a white wall.',
+          'The gun in first person no longer shakes while the player runs.',
+          'Map Practice gets the same look.'
+        ]
+      },
+      {
+        title: 'Sound in 3D',
+        points: [
+          'The 3D view plays the game\'s own sounds, taken from CS2: every gun, footsteps, grenades bouncing, jumps, landings, throws and drawing a weapon.',
+          'Sounds come from where they happen: louder up close, duller far away and muffled through walls. Each player\'s footsteps keep their own rhythm.',
+          'The speaker button sets the volume, and N turns sound on or off. Dragging the timeline plays it quietly.',
+          'The settings have an Audio tab with a master volume and separate volumes for the aim trainer and 3D replays.'
+        ]
+      },
+      {
+        title: 'Faster 3D',
+        points: [
+          'The biggest maps load about twice as fast. Cache went from about 19 seconds to 9.',
+          'Inferno no longer freezes after it loads, and nothing stutters when the loading screen lifts: the map is ready before it shows.',
+          'Walking is as smooth as flying on screens faster than 60 Hz.',
+          'If 3D cannot load, it now says which step failed and the likely cause, with Try again and Copy details. A load that stops moving for 45 seconds says so too.'
+        ]
+      },
+      {
+        title: '3D controls and settings',
+        points: [
+          'The controls under the map are two groups of round buttons, each with its key printed faintly on it: rewind, play, forward and speed, then the pencil, camera, keypresses, aim analysis, flat view, x-ray, sidebars and volume.',
+          'Hold [ to watch at 0.25x and ] for 8x, or hold the buttons beside rewind and forward. Let go and it goes back to normal speed.',
+          'The gear in the bottom right holds the 3D settings: View (camera and resolution), Video (anti-aliasing, texture quality, brightness and an FPS cap), Crosshair, Viewmodel, Aim analysis and Keys.',
+          'Every key in the viewer can be changed on the Keys page. Click an action and press the new key; if another action had that key, the two swap.',
+          'The mouse wheel zooms towards the pointer in first person, and dragging with the middle button moves around while zoomed in. In third person it moves the camera closer, and in the free camera it changes the field of view. It no longer switches cameras: use the camera button or Y.',
+          'In the free camera, hold the right mouse button to look around and move with W, A, S and D.',
+          'The pencil draws in 3D, and what you draw stays on its spot in the map when the camera moves. Drag with the right button to erase.',
+          'Flat view (U) shows the map in plain colours without textures, so the players stand out.',
+          'Aim analysis (I) runs the aim trainer\'s own analysis on the player you watch: the optimal path, flick adjustments, trajectory, tension, click timing, flick speed and flick accuracy. It is part of the plans with advanced analytics.',
+          'X-ray is on when the 3D view opens.'
+        ]
+      },
+      {
+        title: 'Demos, Database and links',
+        points: [
+          'A new buy, Hero: one or two players with an AWP, AK or M4 and everyone else on pistols. It is in the buy filters, and demos you upload from now on are sorted into it.',
+          'Dominance is spread out: a typical win reads about 50, and 90 or more is the top 1% of wins. Before, four wins in ten read 90 or more, so a high number said little.',
+          'The Database has Advanced Filters: with one map picked, count only what players did in the map positions you choose, in a rectangle or shape you draw, or in a window of the round clock.',
+          'The Database can show several maps at once.',
+          'Links to a round are short, and can open a whole match: aim4.io/demos?r= opens one round and d= the whole match from that round. Old links still open.',
+          'Settings follow you everywhere: a change on any page, or in another open tab, applies to every page, and the newest change wins when you sign in on another device.'
+        ]
+      },
+      {
+        title: 'A new look',
+        points: [
+          'The whole site has a new design: the Inter font, a new set of rounder icons, and filters without boxes around them. A filter that is set turns its icon red.',
+          'Map menus show each map\'s logo and how many rounds it has, with empty maps dimmed. Picked rows are tinted instead of ticked.',
+          'Map Practice shows the seven maps as tall columns; the one under the pointer opens up with Play.',
+          'The Stratbook shows one map at a time, picked from the map logos at the top.',
+          'On the Drawing Board, grenades move like players, a selected player turns with the handle on its ring, and typing gives whatever is selected a label. Right click erases, Ctrl+Z undoes and Ctrl+Shift+Z redoes.',
+          'The 2D Strategy Creator has been retired; its old links go to Team.',
+          'An address that does not exist shows a Page not found page instead of opening the aim trainer.'
+        ]
+      },
+      {
+        title: 'Fixes',
+        points: [
+          'Demos from the newest CS2 updates failed with "No completed rounds". They parse again, with a new demo parser that falls back to the old one when it has to.',
+          'Real pistol rounds were often flagged as missing (a smoke in someone\'s hand was enough), which moved the pistol to round 2. Fixed for demos uploaded from now on.',
+          'Tournament demos that start recording as round 1 goes live lost round 1. It is kept now, for demos uploaded from now on.',
+          'A demo could stay on Parsing for half a minute after it was done. It shows as ready straight away.',
+          'The 3D view failed to load on maps with water (Ancient, Anubis, Inferno and Nuke) with anti-aliasing on.'
+        ]
+      }
+    ]
+  },
   {
     date: '2026-11-02',
     title: 'Visual notes: one moment from as many perspectives as you want',

@@ -197,7 +197,7 @@ input[type='reset'] {
 .rp-parser-warn,
 .rp-status,
 .rp-demo-empty {
-  font-weight: 200;
+  font-weight: 400;
 }
 
 a {
@@ -472,7 +472,7 @@ a {
 }
 .side-account-text small {
   font-size: 11px;
-  font-weight: 200;
+  font-weight: 400;
 }
 .side-account-arrow {
   fill: currentColor;
@@ -512,7 +512,7 @@ a {
   padding: 0 10px;
   border: 0;
   border-radius: var(--radius-sm);
-  background: #050505;
+  background: var(--ds-fill);
   color: #5c5c62;
   font: 400 14px var(--font-body);
   outline: none;
@@ -849,7 +849,7 @@ a {
 }
 .chip {
   font-size: 12px;
-  font-weight: 200;
+  font-weight: 400;
   color: var(--muted);
   background: var(--chip-bg);
   border: 1px solid var(--border);
@@ -1324,7 +1324,7 @@ a {
 
 .training-search {
   --aim-ctrl-h: 32px;
-  --aim-ctrl-bg: #050505;
+  --aim-ctrl-bg: var(--ds-fill);
   --aim-ctrl-text: #5c5c62;
   margin-bottom: 14px;
 }
@@ -1458,7 +1458,7 @@ a {
 
 .lb-head {
   --aim-ctrl-h: 32px;
-  --aim-ctrl-bg: #050505;
+  --aim-ctrl-bg: var(--ds-fill);
   --aim-ctrl-text: #5c5c62;
   display: flex;
   align-items: center;
@@ -2306,6 +2306,18 @@ body.is-impersonating .site-toast-stack {
   color: #f0b26b;
   background: rgba(240, 178, 107, 0.12);
 }
+.changelog-tag.is-major {
+  color: #ff6b73;
+  background: rgba(255, 43, 54, 0.14);
+}
+
+/* A major update is grouped under headings, one list per area. */
+.changelog-body h3 {
+  margin: 18px 0 8px;
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--text);
+}
 
 .changelog-body {
   border-left: 2px solid var(--border);
@@ -2326,6 +2338,9 @@ body.is-impersonating .site-toast-stack {
   color: var(--text);
   font-size: 14px;
   line-height: 1.55;
+}
+.changelog-body h2 + h3 {
+  margin-top: 12px;
 }
 
 @media (max-width: 640px) {
@@ -2365,7 +2380,7 @@ body.is-impersonating .site-toast-stack {
   padding: 0 10px;
   border: 0;
   border-radius: var(--radius-sm);
-  background: #050505;
+  background: var(--ds-fill);
   color: #5c5c62;
   font-size: 13px;
   font-weight: 400;
@@ -4174,7 +4189,7 @@ table.plan-matrix .plan-matrix-group td {
   min-width: 0;
   padding: 10px 12px;
   border-radius: var(--radius-sm);
-  background: #050505;
+  background: var(--ds-fill);
 }
 
 .ingest-metric-value {
@@ -4295,7 +4310,7 @@ table.plan-matrix .plan-matrix-group td {
   flex-direction: column;
   min-height: 280px;
   border-radius: var(--radius-sm);
-  background: #050505;
+  background: var(--ds-fill);
   overflow: hidden;
 }
 
@@ -4446,7 +4461,7 @@ table.plan-matrix .plan-matrix-group td {
   height: 32px;
   border: 0;
   border-radius: var(--radius-sm);
-  background: #050505;
+  background: var(--ds-fill);
   color: #5c5c62;
   font-weight: 400;
   padding: 0 10px;
@@ -4782,7 +4797,7 @@ body.deck-mode .site-main {
      the English they replace, and a table that grows must not slide under the
      navigation buttons. */
   padding: 6vh 8vw max(9vh, 78px);
-  background: #050505;
+  background: var(--ds-fill);
   color: var(--text);
   outline: none;
   overflow: hidden;
@@ -5682,7 +5697,7 @@ body.deck-mode .site-main {
   align-items: center;
   height: 32px;
   padding: 0 10px 0 0;
-  background: #050505;
+  background: var(--ds-fill);
   border-radius: var(--radius-sm);
 }
 
@@ -5719,7 +5734,7 @@ body.deck-mode .site-main {
   min-width: 160px;
   height: 32px;
   padding: 0 10px;
-  background: #050505;
+  background: var(--ds-fill);
   border: none;
   border-radius: var(--radius-sm);
   color: var(--text);
@@ -5729,7 +5744,7 @@ body.deck-mode .site-main {
 .rt-mode-select {
   height: 32px;
   padding: 0 28px 0 10px;
-  background: #050505;
+  background: var(--ds-fill);
   border: none;
   border-radius: var(--radius-sm);
   color: #5c5c62;

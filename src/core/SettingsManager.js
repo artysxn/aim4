@@ -128,7 +128,12 @@ export const DEFAULTS = {
   // browser they were set in ever saw.
   graphics3d: {
     msaa: false, // a fifth of the frame on Dust 2 at 1080p; off unless asked for
-    shadows: true
+    shadows: true,
+    ao: true, // ambient occlusion (src/cs3d/ambientOcclusion.js)
+    flat: false, // the replay viewer's map as flat greys by surface area (src/cs3d/fpsView.js)
+    textures: 'high', // the replay viewer's texture quality: 'high' as packed, 'medium' half, 'low' a quarter
+    brightness: 100, // the replay viewer's brightness, percent of the map's own (CS2's display gamma)
+    fpsCap: 0 // the replay viewer's frame rate cap, 0 for none (src/replays/viewer/frameCap.js)
   },
   copyConfigOnReplay: false, // when ON, use the recorded player's resolution/colors/crosshair on their replays
   // Replay analysis overlays (viewer-side; gate on-screen visuals only — stats
@@ -141,6 +146,23 @@ export const DEFAULTS = {
     clickTiming: false, // early / accurate / late click tallies
     flickSpeed: false, // avg ms/° from flick start to first click
     flickAccuracy: false // avg first-click placement along start→target
+  },
+  // The same analysis in the 3D demo viewer, over the watched player
+  // (src/replays/viewer/demoAimAnalytics.js). `on` is the viewer's switch;
+  // the rest are the trainer's toggles, on by default here since turning
+  // the analysis on is already the ask.
+  // The demo viewer's own keys (src/replays/viewer/viewerKeys.js): { [action]: KeyboardEvent.code },
+  // only the ones changed from the default.
+  replayKeys: {},
+  replayAim3d: {
+    on: false,
+    optimalPath: true,
+    flicks: true,
+    trajectory: true,
+    tension: true,
+    clickTiming: true,
+    flickSpeed: true,
+    flickAccuracy: true
   },
   runDuration: 60, // seconds
   // Routine (playlist) gamemodes run as Adaptive: competitive rules with the

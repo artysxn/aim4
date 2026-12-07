@@ -173,7 +173,7 @@ export class Interactives {
         const tint = src.material?.color || null;
         const wantAmb = !!m && !m.lightmapped && !m.sky && !!manifest?.probeAmbient;
         // Same attribute layout the world tiles get, for the same materials.
-        const geom = m ? normalizeTile(src, !!m.blend || masked, masked ? tint : null, wantAmb) : src.geometry.clone();
+        const geom = m ? normalizeTile(src, !!m.blend || masked, masked ? tint : null, wantAmb, m) : src.geometry.clone();
         const mesh = new THREE.Mesh(geom, null);
         mesh.name = `${id}:m${mid}`;
         mesh.castShadow = !!m && !m.decal && m.alphaMode !== 'BLEND';
