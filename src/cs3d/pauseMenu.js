@@ -33,6 +33,8 @@ function row(id, label, min, max, step) {
  * @param {(open: boolean) => void} [o.onToggle]
  * @param {() => void} [o.onResume]
  * @param {() => void} [o.onLookSync]
+ * @param {() => object|null} [o.getDuel]  the DuelMode, for its state and status
+ * @param {(act: 'start'|'next'|'stop', size: number) => void} [o.onDuels]
  */
 export function createPauseMenu({
   root,
@@ -45,7 +47,9 @@ export function createPauseMenu({
   onThirdPerson,
   getFlatView,
   getThirdPerson,
-  onImportMount
+  onImportMount,
+  getDuel,
+  onDuels
 }) {
   const el = document.createElement('div');
   el.className = 'c3-pause';
@@ -56,6 +60,7 @@ export function createPauseMenu({
       <div class="c3-pause-title">Paused</div>
       <div class="c3-pause-actions">
         <button type="button" class="c3-pause-btn is-primary" data-act="resume">${icon('play', { size: 18 })}<span>Resume</span></button>
+        <button type="button" class="c3-pause-btn" data-act="duels">${icon('crosshair', { size: 18 })}<span>Duels</span></button>
         <button type="button" class="c3-pause-btn" data-act="settings">${icon('settings', { size: 18 })}<span>Settings</span></button>
         <button type="button" class="c3-pause-btn" data-act="import">${icon('uploads', { size: 18 })}<span>Import round</span></button>
         <a class="c3-pause-btn" data-act="menus" href="${PAUSE_MENUS_HREF}">${icon('map-practice', { size: 18 })}<span>Return to menus</span></a>
@@ -64,6 +69,21 @@ export function createPauseMenu({
     <div class="c3-pause-panel c3-pause-import" data-view="import" hidden>
       <div class="c3-pause-title">Import round</div>
       <div class="c3-import" data-import data-embed="1"></div>
+      <button type="button" class="c3-pause-btn" data-act="back">${icon('arrow-back', { size: 18 })}<span>Back</span></button>
+    </div>
+    <div class="c3-pause-panel c3-pause-duels" data-view="duels" hidden>
+      <div class="c3-pause-title">Duels</div>
+      <div class="c3-pause-seg" role="tablist" data-duel-size>
+        <button type="button" class="is-on" data-size="1">1 bot</button>
+        <button type="button" data-size="2">2 bots</button>
+        <button type="button" data-size="3">3 bots</button>
+      </div>
+      <div class="c3-pause-duel-status" data-duel-status hidden></div>
+      <div class="c3-pause-actions">
+        <button type="button" class="c3-pause-btn is-primary" data-act="duel-start">${icon('play', { size: 18 })}<span>Start</span></button>
+        <button type="button" class="c3-pause-btn" data-act="duel-next" hidden>${icon('arrow-forward', { size: 18 })}<span>Next duel</span></button>
+        <button type="button" class="c3-pause-btn" data-act="duel-stop" hidden>${icon('close', { size: 18 })}<span>Stop</span></button>
+      </div>
       <button type="button" class="c3-pause-btn" data-act="back">${icon('arrow-back', { size: 18 })}<span>Back</span></button>
     </div>
     <div class="c3-pause-panel c3-pause-settings" data-view="settings" hidden>
@@ -136,6 +156,7 @@ export function createPauseMenu({
     if (next === 'import') {
       $('[data-import]')?._aim4Import?.show?.();
     }
+    if (next === 'duels') syncDuels();
     const tools = $('[data-tools]');
     if (tools) tools.hidden = next !== 'root';
     syncTools();
@@ -144,6 +165,31 @@ export function createPauseMenu({
   function syncTools() {
     $('[data-act="flat"]')?.classList.toggle('is-on', !!getFlatView?.());
     $('[data-act="third"]')?.classList.toggle('is-on', !!getThirdPerson?.());
+  }
+
+  let duelSize = 1;
+
+  /** The Duels window, from the duel's own state. */
+  function syncDuels() {
+    const d = getDuel?.() || null;
+    if (d?.active) duelSize = d.size;
+    el.querySelectorAll('[data-size]').forEach((n) => n.classList.toggle('is-on', Number(n.dataset.size) === duelSize));
+    const status = $('[data-duel-status]');
+    if (status) {
+      const text = d ? [d.active ? `Won ${d.score.won}, lost ${d.score.lost}` : '', d.status].filter(Boolean).join('. ') : '';
+      status.textContent = text;
+      status.hidden = !text;
+    }
+    const running = !!d?.active;
+    // Running: Next duel and Stop; the start button only to change the size.
+    const startBtn = $('[data-act="duel-start"]');
+    if (startBtn) startBtn.hidden = running && d.size === duelSize;
+    const start = $('[data-act="duel-start"] span');
+    if (start) start.textContent = running ? `Play 1v${duelSize}` : 'Start';
+    const next = $('[data-act="duel-next"]');
+    if (next) next.hidden = !running;
+    const stop = $('[data-act="duel-stop"]');
+    if (stop) stop.hidden = !running;
   }
 
   const setTab = (tab) => {
@@ -256,6 +302,12 @@ export function createPauseMenu({
       setTab(tab.dataset.tab);
       return;
     }
+    const size = e.target.closest?.('[data-size]');
+    if (size) {
+      duelSize = Number(size.dataset.size) || 1;
+      syncDuels();
+      return;
+    }
     const act = e.target.closest?.('[data-act]')?.dataset.act;
     if (act === 'resume') {
       onResume?.();
@@ -267,6 +319,15 @@ export function createPauseMenu({
     }
     if (act === 'import') {
       setView('import');
+      return;
+    }
+    if (act === 'duels') {
+      setView('duels');
+      return;
+    }
+    if (act === 'duel-start' || act === 'duel-next' || act === 'duel-stop') {
+      onDuels?.(act.slice(5), duelSize);
+      syncDuels();
       return;
     }
     if (act === 'back') {
@@ -320,13 +381,17 @@ export function createPauseMenu({
       api.setOpen(false);
     },
     syncTools,
-    /** Esc: open if shut, settings/import back to pause, pause root stays up. */
+    /** The duel's state or status changed: refresh the Duels window if it is up. */
+    syncDuels() {
+      if (open && view === 'duels') syncDuels();
+    },
+    /** Esc: open if shut, settings/import/duels back to pause, pause root stays up. */
     handleEsc() {
       if (!open) {
         api.setOpen(true);
         return;
       }
-      if (view === 'settings' || view === 'import') setView('root');
+      if (view === 'settings' || view === 'import' || view === 'duels') setView('root');
     }
   };
   return api;

@@ -9,6 +9,8 @@ import {
   TEAM_COLUMN_INFO,
   STATS_ALWAYS_GROUPS,
   STATS_UNUSED_GROUPS,
+  columnEntry,
+  columnOn,
   columnPrefId,
   databaseColumnGroups,
   dropHiddenColumns,
@@ -89,6 +91,19 @@ import {
   assert.ok(resolved.ratingReady, 'default contract computes honest ratings');
 }
 
+// --- opt-in columns (kill/death type shares) start off and turn on when listed -
+{
+  const id = columnPrefId('players', 'deathType_noweapon');
+  assert.equal(columnEntry(id)?.optIn, true, 'death type columns are opt-in');
+  assert.equal(columnOn(id, new Set()), false, 'opt-in starts off');
+  assert.equal(columnOn(id, new Set([id])), true, 'listing an opt-in turns it on');
+  assert.ok(hiddenColumnKeys([]).players.has('deathType_noweapon'), 'hidden by default');
+  assert.ok(!hiddenColumnKeys([id]).players.has('deathType_noweapon'), 'shown once picked');
+  assert.ok(databaseColumnGroups([id]).includes('killReasons'), 'picking one asks for kill reasons');
+  const kd = columnPrefId('players', PLAYER_COLUMN_INFO.find((i) => !i.optIn).key);
+  assert.equal(columnOn(kd, new Set()), true, 'ordinary columns start on');
+}
+
 // --- no reachable contract is refused by the server --------------------------
 {
   const allIds = [
@@ -105,7 +120,8 @@ import {
     }
   }
   // Everything off still keeps the filter groups and nothing rating-bearing.
-  const bare = databaseColumnGroups(allIds);
+  // Opt-in columns are off when unlisted, so "all off" lists only the rest.
+  const bare = databaseColumnGroups(allIds.filter((id) => !columnEntry(id)?.optIn));
   assert.deepEqual(
     bare,
     COLUMN_GROUP_IDS.filter((g) => STATS_ALWAYS_GROUPS.includes(g)),

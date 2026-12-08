@@ -80,6 +80,7 @@ import { getStatsPayload } from '../statsCache.js';
 import { buyBucket, econHasAwp, MAPS } from '../shared/roundId.js';
 import { splitStoredName } from '../shared/roundFilter.js';
 import { teamNameKey } from '../shared/statsMath.js';
+import { DEATH_REASONS } from '../shared/killReasons.js';
 import { sidesPassRank } from '../shared/vrsRanks.js';
 import { PLAYER_COLUMN_INFO, TEAM_COLUMN_INFO } from '../stats/columnCatalog.js';
 import { listTeams } from '../analytics/analyticsMath.js';
@@ -585,13 +586,35 @@ const TEAM_COLUMNS = ['name', 'rounds', 'matches', 'avgRating', 'winrate', 'ctWi
 const columnInfo = (table) => {
   const out = new Map();
   for (const c of table === 'teams' ? TEAM_COLUMN_INFO : PLAYER_COLUMN_INFO) {
-    for (const key of c.keys || [c.key]) out.set(key, { label: c.label, about: c.about });
+    for (const key of c.keys || [c.key]) out.set(key, { label: c.label, about: c.about, family: c.family });
   }
   return out;
 };
-const columnList = (table) => [...columnInfo(table)].map(([key, c]) => (c.label && c.label !== key ? `${key} (${c.label})` : key)).join(', ');
+/** The 20 kill and 20 death type shares are one line, not 40 names, to keep the prompt short. */
+const columnList = (table) => {
+  const plain = [...columnInfo(table)]
+    .filter(([, c]) => !c.family)
+    .map(([key, c]) => (c.label && c.label !== key ? `${key} (${c.label})` : key))
+    .join(', ');
+  if (table === 'teams') return plain;
+  const reasons = DEATH_REASONS.map((r) => r.id).join(', ');
+  return `${plain}; deathType_<reason> (% of deaths that were that type) and killType_<reason> (% of kills where the victim died that way), reason one of: ${reasons}`;
+};
 /** Columns that only make sense next to the counts behind them. */
-const COLUMN_SAMPLES = { akpr: ['akprKills', 'akprRounds'] };
+const COLUMN_SAMPLES = {
+  akpr: ['akprKills', 'akprRounds'],
+  killRating: ['kqN'],
+  deathRating: ['dqN'],
+  apm: ['apmT'],
+  apmKill: ['apmKillT'],
+  apmDeath: ['apmDeathT'],
+  apmDuel: ['apmDuelT'],
+  apmKey: ['apmT'],
+  apmMouse: ['apmT']
+};
+const columnSamples = (key) =>
+  COLUMN_SAMPLES[key] ||
+  (key.startsWith('deathType_') ? ['deathTypedN'] : key.startsWith('killType_') ? ['killTypedN'] : []);
 
 TOOLS.push(
   {
@@ -2625,18 +2648,26 @@ async function runToolInner(name, args = {}, ctx = {}) {
         if (args.rank_opp) filter.rankOpp = String(args.rank_opp);
         if (Number.isFinite(args.min_rounds) && args.min_rounds > 0) filter.minRounds = args.min_rounds;
         ctx.onProgress?.('Reading the Database…');
-        const res = await fetchAggregate(filter, { tables: table, limit: 400 });
+        // Sorted on the server before the 400 are cut, so "best by ADR" is the
+        // best of the whole table, not of the 400 best rated. A server that
+        // predates `sort` ignores it and the sort below still runs.
+        const res = await fetchAggregate(filter, {
+          tables: table,
+          limit: 400,
+          sort: args.sort_by || (table === 'players' ? 'rating' : 'avgRating')
+        });
         let rows = res[table] || [];
         if (!rows.length) {
           return { content: `No ${table} match these filters.`, display: `Database: no ${table} match` };
         }
         const sortKey = args.sort_by && args.sort_by in rows[0] ? args.sort_by : table === 'players' ? 'rating' : 'avgRating';
         rows = [...rows].sort((a, b) => (Number(b[sortKey]) || 0) - (Number(a[sortKey]) || 0));
-        const total = rows.length;
+        const served = res[table === 'players' ? 'playersTotal' : 'teamsTotal'];
+        const total = Number.isFinite(served) ? served : rows.length;
         rows = rows.slice(0, Math.max(1, Math.min(40, Math.round(args.limit) || 15)));
         const base = table === 'players' ? PLAYER_COLUMNS : TEAM_COLUMNS;
         const asked = [...new Set([...(Array.isArray(args.columns) ? args.columns : []), ...(args.sort_by ? [args.sort_by] : [])])];
-        const extra = asked.flatMap((c) => [c, ...(COLUMN_SAMPLES[c] || [])]);
+        const extra = asked.flatMap((c) => [c, ...columnSamples(c)]);
         const wanted = [...new Set([...base, ...extra])].filter((c) => c in rows[0]);
         const unknown = asked.filter((c) => !(c in rows[0]));
         const info = columnInfo(table);

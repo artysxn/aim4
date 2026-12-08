@@ -8,7 +8,7 @@
 // ---------------------------------------------------------------------------
 
 import assert from 'node:assert/strict';
-import { demoSprayPunch, shotsByPlayer, SPRAY_GAP_SECONDS } from './demoRecoil.js';
+import { demoShotPunch, demoSprayPunch, shotsByPlayer, SPRAY_GAP_SECONDS } from './demoRecoil.js';
 import { createRecoilState, fireRecoil, updateRecoil, updateRecoilIndex, aimPunch, cameraPunch } from '../../shared/sim3d/recoil.js';
 
 const AK47 = {
@@ -133,6 +133,27 @@ for (const at of [1006, 1032, 1070, 1072.5, 1100]) {
   const knife = demoSprayPunch([{ tick: 10, player: 'a', weapon: 'knife' }], 20, RATE, statsOf);
   assert.deepEqual(knife.aim, [0, 0, 0]);
   assert.deepEqual(demoSprayPunch(null, 10, RATE, statsOf).aim, [0, 0, 0]);
+}
+
+// ---- a bullet leaves with the punch of the shots before it ---------------
+{
+  assert.deepEqual(demoShotPunch(listA, 0, RATE, statsOf).aim, [0, 0, 0], 'the first bullet goes where the crosshair is');
+  // The kick is a velocity, so at a shot's own tick its own kick has not moved
+  // the punch yet: the bullet's punch is the spray's punch at that tick.
+  for (const k of [1, 3, 6, 11]) {
+    const bullet = demoShotPunch(listA, k, RATE, statsOf);
+    const at = demoSprayPunch(listA, listA[k].tick, RATE, statsOf);
+    close(bullet.aim, at.aim, 1e-6, 'shot ' + k);
+  }
+  assert.ok(demoShotPunch(listA, 6, RATE, statsOf).aim[0] < -1, 'the seventh bullet is well up the pattern');
+  // The tap after the pause starts clean, and a weapon switch does too.
+  assert.deepEqual(demoShotPunch(listA, 12, RATE, statsOf).aim, [0, 0, 0]);
+  const switched = [
+    { tick: 0, player: 'a', weapon: 'ak47' },
+    { tick: 6, player: 'a', weapon: 'm4a1' }
+  ];
+  assert.deepEqual(demoShotPunch(switched, 1, RATE, statsOf).aim, [0, 0, 0]);
+  assert.deepEqual(demoShotPunch(null, 0, RATE, statsOf).aim, [0, 0, 0]);
 }
 
 console.log('demoRecoil: ok');

@@ -1,7 +1,8 @@
 // ---------------------------------------------------------------------------
 // src/cs3d/demoAudio.js
-// Sound for a replay in the 3D viewer: gunshots, scopes, grenades, the bomb
-// and footsteps, placed in the world and heard from wherever the camera is.
+// Sound for a replay in the 3D viewer: gunshots, bullet impacts, scopes,
+// grenades, the bomb and footsteps, placed in the world and heard from
+// wherever the camera is.
 //
 // Every sound is the game's own. `npm run cs3d:sounds` pulls the samples and
 // the sound-event tables out of the CS2 install into the `sounds` pack, and
@@ -30,7 +31,7 @@
 
 import { assetBase } from './mapLoader.js';
 import { packFetch } from './packFetch.js';
-import { airAbsorption, curveGain, eventFiles, occlusionBands, resolveVoices, shotEvent } from './soundEvents.js';
+import { airAbsorption, curveGain, eventFiles, impactEvent, occlusionBands, resolveVoices, shotEvent } from './soundEvents.js';
 
 /**
  * Overall level before the user's volume. The game's own mix groups already
@@ -86,6 +87,10 @@ export class DemoAudio {
     this._live = null;
     /** Where voices started during a drag go: SCRUB_LEVEL for their whole life. */
     this._scrubBus = null;
+    /** Surface names the map is made of, for preloading their impact sounds. */
+    this._surfaces = null;
+    /** Recent starts of events that block repeats: { event, x, y, z, until }. */
+    this._blocks = [];
   }
 
   /** Loudness 0..1 (settings' master x replays). Takes effect at once, on what is already ringing too. */
@@ -150,11 +155,13 @@ export class DemoAudio {
         ...Object.values(m.bomb || {}),
         ...Object.values(m.bounces || {}),
         ...Object.values(m.throws || {}),
-        m.land
+        m.land,
+        m.impacts?.default
       ]) {
         this._preloadEvent(name);
       }
       if (this._wanted) this.preload(this._wanted);
+      if (this._surfaces) this.preloadSurfaces(this._surfaces);
     } catch (err) {
       this.state = 'missing';
       console.warn(`cs3d: no sounds pack at ${this.base} (${err?.message || err}). Run \`npm run cs3d:sounds\`.`);
@@ -219,6 +226,19 @@ export class DemoAudio {
       if (w) for (const event of Object.values(w)) this._preloadEvent(event);
       for (const [, event] of this.manifest.draws?.[name]?.cues || []) this._preloadEvent(event);
     }
+  }
+
+  /**
+   * Have the impact sounds of these surfaces decoded: the map's own, passed
+   * once its collision has loaded. A pack has some 50 impact events in all;
+   * a map uses a dozen or two.
+   */
+  preloadSurfaces(names) {
+    this._surfaces = names || null;
+    if (this.state !== 'ready' || !names) return;
+    const events = new Set();
+    for (const s of names) events.add(impactEvent(this.manifest, s));
+    for (const e of events) if (e) this._preloadEvent(e);
   }
 
   _preloadEvent(name) {
@@ -343,6 +363,37 @@ export class DemoAudio {
   thrown(type, at = null, delay = 0) {
     if (!this.running) return;
     this.play(this.manifest.throws?.[type], at, delay);
+  }
+
+  /**
+   * A bullet stopping on (or going into) a surface: that surface's impact
+   * event, at the point it hit. Heard within about 600 units, by the event's
+   * own curve, and muffled by walls like any placed sound.
+   *
+   * The event's block window is kept: a second impact of the same event
+   * within its `block` seconds and units of the last is not played, which is
+   * how the game keeps a spray into one wall from stacking ten cracks.
+   *
+   * @param {string} surface  the collision surface name the bullet trace reported
+   * @param {{x:number,y:number,z:number}} at  the hit point, scene space
+   * @param {number} [delay]  seconds from now (see the header)
+   */
+  impact(surface, at, delay = 0) {
+    if (!this.running || !at) return;
+    const event = impactEvent(this.manifest, surface);
+    if (!event) return;
+    const block = this.manifest.events?.[event]?.block;
+    if (block) {
+      const now = this.ctx.currentTime + (Number.isFinite(delay) && delay > 0 ? delay : 0);
+      this._blocks = this._blocks.filter((b) => b.until > now);
+      const [seconds, units] = block;
+      const near = this._blocks.some(
+        (b) => b.event === event && Math.hypot(b.x - at.x, b.y - at.y, b.z - at.z) <= units
+      );
+      if (near) return;
+      this._blocks.push({ event, x: at.x, y: at.y, z: at.z, until: now + seconds });
+    }
+    this.play(event, at, delay);
   }
 
   /**

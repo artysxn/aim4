@@ -488,12 +488,14 @@ export const DOC_GROUPS = [
           <p><a href="/patterns">Pattern Finder</a> searches your whole library for rounds that match a situation you describe, and shows how they went. It has four chapters: <strong>Search</strong>, <strong>Teams</strong>, <strong>Players</strong> and <strong>Charts</strong>.</p>
           <h3>Search</h3>
           <ol>
-            <li>Pick a map first, then filter by teams or players, buys and AWPs.</li>
-            <li>Draw a selection on the radar and choose what it means: <strong>Player in</strong>, <strong>Kill from</strong>, <strong>Died in</strong>, <strong>First duel in</strong>, <strong>Grenade in</strong> (with which grenades count) or <strong>Map control in</strong>.</li>
-            <li>Give each selection its own clock window (for example 1:40 to 1:20), or keep the whole round.</li>
-            <li>Add more selections; a round must match all of them.</li>
+            <li>Pick a map. The rank filter narrows every query to teams in that VRS range.</li>
+            <li>Press <strong>New query</strong> and pick what to look for: <strong>Player in</strong>, <strong>Duel in</strong>, <strong>First duel in</strong>, <strong>Utility in</strong> or <strong>Map control in</strong>.</li>
+            <li>Its filters open, and the map is already drawing. <strong>Who</strong>: anyone, a team, or named players, a side, and for Player in how many at once (2+, 3+). <strong>When</strong>: early, mid or late, a stretch of the round clock, or how many were alive on each side. <strong>Rounds</strong>: won or lost, 5v4 or 4v5 after the opening duel, the team's buy and the enemy's. Duel in can be a kill or a death; Utility in, which types.</li>
+            <li>Draw the area on the radar and the query is ready. A smoke counts when it was thrown inside the clock window, not while it hangs there.</li>
+            <li>Every query is a card under <strong>Queries</strong>: tick it on or off, click it to edit its filters or redraw its area, or remove it. With two or more on, choose <strong>Match all</strong> (a round must match every query) or <strong>Match any</strong>.</li>
+            <li>Press <strong>Search</strong>. Changes wait for it, and it turns red while the results on screen are older than the filters. Changing the map searches at once.</li>
           </ol>
-          <p>The matching rounds appear on the left, with stats on the right (by players or by teams). <strong>Play in Timeline</strong> opens them in the viewer.</p>
+          <p>The matching rounds appear on the right, with stats under the map (by players or by teams). <strong>Play in Timeline</strong> opens them in the viewer.</p>
           ${best([
             'Ask one question at a time: "when they have someone in B apartments before 1:20, do they go B?" is one selection and one window.',
             'Map control in is the odd one out: it keeps every round and tells you how they split by who held that ground. Use it to measure whether controlling a spot matters.',

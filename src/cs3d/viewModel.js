@@ -44,6 +44,12 @@ import { reloadClipAliases } from './viewModelClips.js';
 export const WEAPONS_PACK_VERSION = 4;
 
 const DEG = Math.PI / 180;
+/**
+ * Longest a held trigger's shot may be late and still be timed from when it
+ * was due (attack `held`). Past this the trigger was let go and pressed
+ * again, or the frame stalled, and the cycle starts from now.
+ */
+const HELD_CARRY = 0.05;
 
 /** CS2's `viewmodel_fov` default (4:3 horizontal cvar, same as world `fov`). */
 export const VIEWMODEL_FOV = 68;
@@ -285,6 +291,12 @@ export class ViewModelAssets {
     /** weapon name → Map<clip name, AnimationClip>, or null for "use the class set" */
     this.weaponSets = new Map();
     this._pendingSets = new Map();
+    /**
+     * weapon name → { parent, offset } — the `muzzle` attachment in the weapon's
+     * own clip file: a point `offset` in the frame of its `parent` bone
+     * (`weapon_offset` on every gun). Null for a weapon whose file has none.
+     */
+    this.muzzles = new Map();
     this._rigBones = new Set();
     this._loading = null;
     this._loader = null;
@@ -486,6 +498,13 @@ export class ViewModelAssets {
         const map = new Map();
         for (const c of gltf.animations) map.set(c.name, c);
         this._trimToRig(map, own);
+        // The model file does not carry the muzzle; the clip file's skeleton
+        // does, as an attachment under `weapon_offset`.
+        let muzzle = null;
+        gltf.scene.traverse((o) => {
+          if (!muzzle && o.name === 'muzzle' && o.parent?.name) muzzle = { parent: o.parent.name, offset: o.position.clone() };
+        });
+        this.muzzles.set(key, muzzle);
         this.weaponSets.set(key, map);
         this._pendingSets.delete(key);
         return map;
@@ -590,6 +609,27 @@ export class ViewModel {
 
   get ready() {
     return !!this.arms;
+  }
+
+  /**
+   * The held gun's muzzle in this pass's view space (the camera at the origin
+   * looking down −z, see createViewModelPass), as last posed. Null when no gun
+   * is mounted or its clip file has no muzzle attachment. CS2 starts the
+   * watched player's own tracers here, carried into the world's field of view
+   * (see muzzleToWorldView).
+   *
+   * @param {THREE.Vector3} out
+   * @returns {THREE.Vector3|null}
+   */
+  muzzleView(out) {
+    const m = this.assets.muzzles?.get(this.weaponName);
+    const model = this.weaponModel;
+    if (!m || !model) return null;
+    if (this._muzzleBone?.model !== model) this._muzzleBone = { model, bone: model.getObjectByName(m.parent) || null };
+    const bone = this._muzzleBone.bone;
+    if (!bone) return null;
+    bone.updateWorldMatrix(true, false);
+    return out.copy(m.offset).applyMatrix4(bone.matrixWorld);
   }
 
   /** Team hands. Cheap: the arms template is cloned once per side change. */
@@ -916,11 +956,18 @@ export class ViewModel {
    * whether to spawn a tracer.
    *
    * @param {'primary'|'secondary'} [button]
+   * @param {number} [now]
+   * @param {{ held?: boolean }} [opts]  held: the trigger has stayed down since
+   *   the last shot. The next one is then timed from when this one was due,
+   *   not from the frame that noticed it, the way the game adds the cycle time
+   *   to the last attack time: otherwise every shot is late by up to a frame
+   *   and a held AK fires 9 rounds a second at 60 Hz instead of 10.
    */
-  attack(button = 'primary', now = performance.now() / 1000) {
+  attack(button = 'primary', now = performance.now() / 1000, { held = false } = {}) {
     if (!this.weapon || now < this.nextAttack) return false;
     const cycle = this.cycleTime(button);
-    this.nextAttack = now + cycle;
+    const due = this.nextAttack;
+    this.nextAttack = (held && now - due < HELD_CARRY ? due : now) + cycle;
     this.lastAttackAt = now;
     if (this.weapon.melee) {
       // Alternate the swing so a spammed knife does not replay one animation.
@@ -1168,6 +1215,27 @@ export class ViewModel {
  * clipped by a wall the player is against — the same reason the game draws it
  * separately — and at CS2's narrower viewmodel FOV rather than the world's.
  */
+/**
+ * CS2's FormatViewModelAttachment: a point the viewmodel pass draws, moved to
+ * where the WORLD camera shows the same screen position at the same depth. The
+ * two passes differ only in field of view (68 against 90 by default), so x and
+ * y scale by the ratio of their tan(fov/2) and the depth stays. This is how a
+ * tracer can leave the muzzle you see on screen.
+ *
+ * @param {THREE.Vector3} p   view space of the viewmodel camera; changed in place
+ * @param {number} vmFovY     the viewmodel camera's vertical fov, degrees
+ * @param {number} worldFovY  the world camera's vertical fov, degrees
+ * @returns {THREE.Vector3} p, now in the world camera's view space
+ */
+export function muzzleToWorldView(p, vmFovY, worldFovY) {
+  const k = Math.tan((worldFovY * Math.PI) / 360) / Math.tan((vmFovY * Math.PI) / 360);
+  if (Number.isFinite(k) && k > 0) {
+    p.x *= k;
+    p.y *= k;
+  }
+  return p;
+}
+
 export function createViewModelPass(renderer, { fov = VIEWMODEL_FOV } = {}) {
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(sourceVFovFromHFov(fov), 1, 0.5, 400);

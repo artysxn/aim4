@@ -38,6 +38,12 @@
 // its throw tick, a player's airborne flag) and plays the game's events for
 // them, which are packed here through ROLES.
 //
+// Bullet impacts come from the surface table, not from a list: every surface
+// names its own `bulletimpact` event (concrete -> Concrete.BulletImpact,
+// metalvent -> MetalVehicle.BulletImpact), with the `base` chain followed for
+// one that does not. The pack maps surface name -> event, and the viewer
+// plays it where a bullet stops on that surface. See readImpacts().
+//
 // What is NOT taken, deliberately: reloads, voice lines, music and map
 // ambience. A replay has no moment for them, and each is a decision about
 // what the viewer should sound like rather than a gap in this script. Add an
@@ -68,7 +74,10 @@ const fail = (msg) => failWith(TAG, msg);
 // 3: `draws`: each weapon's pull-out sounds, timed from its draw clip.
 // 4: `bounces`, `throws` (per grenade type) and `land`: a grenade hitting
 //    something, leaving a hand, and a player coming down from a jump or a drop.
-export const PACK_VERSION = 4;
+// 5: `impacts`: surface name -> the event a bullet hitting it plays, from the
+//    surface table; events carry `block` (block_duration, block_distance);
+//    `silenced` only on the guns with a detachable silencer.
+export const PACK_VERSION = 5;
 const RAW_DIR = path.join(ROOT, 'server', 'data', 'cs3d', 'raw', 'sounds');
 const PACK_DIR = path.join(ROOT, 'server', 'data', 'cs3d', 'pack', 'sounds');
 const WEAPON_TABLE = path.join(ROOT, 'server', 'data', 'cs3d', 'raw', 'weapons', 'weapons.vdata.txt');
@@ -78,6 +87,12 @@ const WEAPONS_RAW = path.join(ROOT, 'server', 'data', 'cs3d', 'raw', 'weapons');
 const WEAPONS_MANIFEST = path.join(ROOT, 'server', 'data', 'cs3d', 'pack', 'weapons', 'manifest.json');
 /** The draw clips' sound events, read once from the install and kept. */
 const DRAW_CUES = path.join(RAW_DIR, 'draw-cues.json');
+/**
+ * The surface table (`npm run cs3d:surfaces` dumps it): each surface's
+ * `audiosounds.bulletimpact`, the event a bullet hitting it plays.
+ */
+const SURFACE_TABLE = path.join(ROOT, 'server', 'data', 'cs3d', 'raw', 'surfaces', 'surfaceproperties', 'surfaceproperties.vsurf');
+const SURFACE_RES = 'surfaceproperties/surfaceproperties.vsurf_c';
 
 const args = process.argv.slice(2);
 const flag = (n) => args.includes(n);
@@ -88,8 +103,8 @@ const opt = (n) => {
 const force = flag('--force');
 const skipImport = flag('--skip-import');
 
-/** The event tables that hold everything below. */
-const EVENT_FILES = ['weapons', 'footsteps', 'player'];
+/** The event tables that hold everything below. `physics` has the bullet impacts. */
+const EVENT_FILES = ['weapons', 'footsteps', 'player', 'physics'];
 
 /**
  * The game's mixer: how loud each mix group plays relative to the others
@@ -215,8 +230,51 @@ function readEvent(table, name) {
     delay: num(e.delay, 0),
     // Height of the source above the entity's origin (a muzzle is at 60).
     offsetZ: num(e.position_offset?.[2], 0),
+    // [seconds, units]: a second start of this event within that time and that
+    // distance of the last one is not played. A spray into one wall is one
+    // impact sound per 0.1 s, not ten stacked. Absent when the event has none.
+    ...(num(e.block_duration, 0) > 0 && num(e.block_distance, 0) > 0
+      ? { block: [num(e.block_duration, 0), num(e.block_distance, 0)] }
+      : {}),
     curve
   };
+}
+
+/**
+ * Surface name (lower case) -> its `bulletimpact` event name, as the table
+ * spells it. A surface with no event of its own takes its `base` surface's;
+ * one the game leaves empty all the way down maps to '' (silent on purpose).
+ * `default` is always present when the table is.
+ */
+async function readImpacts(vrf, pak) {
+  if (!fs.existsSync(SURFACE_TABLE) && vrf && pak) {
+    const out = path.join(ROOT, 'server', 'data', 'cs3d', 'raw', 'surfaces');
+    await runVrf(vrf, ['-i', pak, '-f', SURFACE_RES, '-o', out, '-d'], 'surface table', { quiet: true });
+  }
+  if (!fs.existsSync(SURFACE_TABLE)) {
+    console.log('  no surface table, so no impact sounds. Run `npm run cs3d:surfaces` first.');
+    return {};
+  }
+  const rows = new Map();
+  for (const row of readKv3Dump(SURFACE_TABLE).SurfacePropertiesList || []) {
+    const name = String(row?.surfacePropertyName || '').toLowerCase();
+    if (name) rows.set(name, row);
+  }
+  const resolve = (name, seen = new Set()) => {
+    const row = rows.get(name);
+    if (!row || seen.has(name)) return undefined;
+    seen.add(name);
+    const own = row.audiosounds?.bulletimpact;
+    if (typeof own === 'string' && own) return own;
+    const base = String(row.base || '').toLowerCase();
+    return base ? resolve(base, seen) : own === '' ? '' : undefined;
+  };
+  const out = {};
+  for (const name of rows.keys()) {
+    const e = resolve(name);
+    if (e !== undefined) out[name] = e;
+  }
+  return out;
 }
 
 /** Every weapon's sound events, keyed by the bare name the repo uses. */
@@ -238,7 +296,10 @@ function readWeaponSounds() {
     out[name] = {
       single,
       // A detachable silencer: SINGLE is the gun without it, SPECIAL1 with.
-      silenced: eventName(sounds.WEAPON_SOUND_SPECIAL1),
+      // Only the guns that have one. The M4A4 (`weapon_m4a1`) carries the
+      // M4A1-S's silenced event in SPECIAL1 too, and taking it made the M4A4
+      // play the M4A1-S's shot.
+      silenced: /_silencer$/.test(name) ? eventName(sounds.WEAPON_SOUND_SPECIAL1) : '',
       zoomIn: eventName(sounds.WEAPON_SOUND_ZOOM_IN),
       zoomOut: eventName(sounds.WEAPON_SOUND_ZOOM_OUT)
     };
@@ -433,6 +494,19 @@ async function main() {
   const throws = {};
   for (const [type, names] of Object.entries(ROLES.throws)) throws[type] = firstOf(names);
   const land = firstOf(ROLES.land);
+  // Bullet impacts, by the surface the bullet stopped on.
+  const impacts = {};
+  const impactMissing = [];
+  for (const [surface, asked] of Object.entries(await readImpacts(vrf, pak))) {
+    if (!asked) {
+      impacts[surface] = '';
+      continue;
+    }
+    const got = want(asked);
+    if (got) impacts[surface] = got;
+    else impactMissing.push(`${surface} (${asked})`);
+  }
+  if (Object.keys(impacts).length && !impacts.default) impacts.default = want('Default.BulletImpact');
 
   // Pull-outs: every weapon the viewer can hold, by the draw clip it plays.
   const draws = {};
@@ -523,6 +597,7 @@ async function main() {
     throws,
     land,
     draws,
+    impacts,
     events
   };
   await fsp.writeFile(path.join(PACK_DIR, 'manifest.json'), JSON.stringify(manifest));
@@ -532,6 +607,8 @@ async function main() {
       `${Object.keys(packed).length} samples (${encoded} encoded now), ${(bytes / 1048576).toFixed(1)} MB -> ${path.relative(ROOT, PACK_DIR)}`
   );
   console.log(`  draws: ${Object.keys(draws).length} weapons`);
+  console.log(`  impacts: ${Object.keys(impacts).length} surfaces, ${new Set(Object.values(impacts).filter(Boolean)).size} events`);
+  if (impactMissing.length) console.log(`  impact events named by surfaces but not packed: ${impactMissing.join(', ')}`);
   if (drawMissing.length) console.log(`  draw clips not read: ${drawMissing.join(', ')}`);
   if (missing.length) console.log(`  events named but not in the game's tables: ${[...new Set(missing)].join(', ')}`);
   if (lost.length) console.log(`  samples that did not export: ${lost.join(', ')}`);

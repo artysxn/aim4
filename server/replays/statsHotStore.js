@@ -36,6 +36,25 @@ import {
   rating3RoundFacts
 } from '../../src/replays/shared/rating3.js';
 import { P, PLAYER_SLOTS } from '../../src/replays/shared/statsMath.js';
+import {
+  addPlayerRowQuality,
+  rowTypeIndexes,
+  TYPE_KILL_SLOTS
+} from '../../src/replays/shared/killMatrix.js';
+import { APM_FIELDS } from '../../src/replays/shared/apm.js';
+
+/** Per seat: kill quality sum, kills rated, death quality sum, deaths rated (killMatrix.js, sums in QUALITY_UNITS). */
+export const KQ_WIDTH = 4;
+
+/** Per seat: one round's APM sums (apm.js APM_FIELDS: actions and tenths of a second). */
+export const AP_WIDTH = APM_FIELDS.length;
+
+/**
+ * Per seat: the round's typed kills, then its typed death, each a reason index
+ * plus one (0: empty). killMatrix.js rowTypeIndexes caps the kills at
+ * TYPE_KILL_SLOTS, so every slot a round can fill is here.
+ */
+export const TY_WIDTH = TYPE_KILL_SLOTS + 1;
 
 /** Field order for the packed Rating 3.0 vector. Fixed by emptyRating3. */
 export const R3_FIELDS = Object.freeze(Object.keys(emptyRating3()));
@@ -189,6 +208,9 @@ export function createPacker(capacityRounds = 1024, seed = null) {
   const sDt = new Float64Array(nSeats);
   const sHasDt = new Uint8Array(nSeats);
   const sAwHold = new Float64Array(nSeats);
+  const sKq = new Uint16Array(nSeats * KQ_WIDTH);
+  const sAp = new Uint16Array(nSeats * AP_WIDTH);
+  const sTy = new Uint8Array(nSeats * TY_WIDTH);
   const sCoreKill = new Uint8Array(nSeats);
   const sCoreDeath = new Uint8Array(nSeats);
   const sName = new Int32Array(nSeats);     // display-name vote, interned
@@ -220,7 +242,7 @@ export function createPacker(capacityRounds = 1024, seed = null) {
   const tagCols = { gTagKey, gTagSide, gTagAt };
   const seatCols = {
     sPlayer, sTeam, sStats, sSwing, sHasSwing, sR3, sAim, sHasAim, sMot, sHasMot,
-    sUtil, sHasUtil, sDuel, sHasDuelSeat, sPsdt, sHasPsdt, sDt, sHasDt, sAwHold, sCoreKill, sCoreDeath, sName
+    sUtil, sHasUtil, sDuel, sHasDuelSeat, sPsdt, sHasPsdt, sDt, sHasDt, sAwHold, sKq, sAp, sTy, sCoreKill, sCoreDeath, sName
   };
   /** Elements per round / per seat, for reallocation. */
   const seatWidth = {
@@ -228,7 +250,7 @@ export function createPacker(capacityRounds = 1024, seed = null) {
     sAim: AIM_FIELDS.length, sHasAim: 1, sMot: AIM_MOTION_WIDTH, sHasMot: 1,
     sUtil: UTILITY_FIELDS.length, sHasUtil: 1,
     sDuel: DUEL_STRIDE, sHasDuelSeat: 1, sPsdt: 1, sHasPsdt: 1, sDt: 1, sHasDt: 1,
-    sAwHold: 1, sCoreKill: 1, sCoreDeath: 1, sName: 1
+    sAwHold: 1, sKq: KQ_WIDTH, sAp: AP_WIDTH, sTy: TY_WIDTH, sCoreKill: 1, sCoreDeath: 1, sName: 1
   };
 
   function grow(needRounds) {
@@ -296,7 +318,7 @@ export function createPacker(capacityRounds = 1024, seed = null) {
     } = roundCols;
     const {
       sPlayer, sTeam, sStats, sSwing, sHasSwing, sR3, sAim, sHasAim, sUtil, sHasUtil,
-      sDuel, sHasDuelSeat, sPsdt, sHasPsdt, sDt, sHasDt, sAwHold, sCoreKill, sCoreDeath, sName
+      sDuel, sHasDuelSeat, sPsdt, sHasPsdt, sDt, sHasDt, sAwHold, sKq, sAp, sTy, sCoreKill, sCoreDeath, sName
     } = seatCols;
     const d = demos.length;
     demos.push({
@@ -481,6 +503,28 @@ export function createPacker(capacityRounds = 1024, seed = null) {
         const aw = row.aw?.[id];
         if (Number.isFinite(aw)) sAwHold[seat] = aw;
 
+        if (row.kr) {
+          const q = addPlayerRowQuality(row, id, { kqSum: 0, kqN: 0, dqSum: 0, dqN: 0 });
+          const qb = seat * KQ_WIDTH;
+          sKq[qb] = q.kqSum;
+          sKq[qb + 1] = q.kqN;
+          sKq[qb + 2] = q.dqSum;
+          sKq[qb + 3] = q.dqN;
+          const ty = rowTypeIndexes(row, id);
+          const tb = seat * TY_WIDTH;
+          ty.kills.forEach((ri, i) => {
+            sTy[tb + i] = ri + 1;
+          });
+          if (ty.death >= 0) sTy[tb + TY_WIDTH - 1] = ty.death + 1;
+        }
+
+        const ap = row.ap?.[id];
+        // An older apm.js wrote fewer fields; addRowApm leaves those out, so does this.
+        if (Array.isArray(ap) && ap.length >= AP_WIDTH) {
+          const pb = seat * AP_WIDTH;
+          for (let i = 0; i < AP_WIDTH; i++) sAp[pb + i] = Math.min(65535, Math.max(0, ap[i] | 0));
+        }
+
         if (cok?.has(id)) sCoreKill[seat] = 1;
         if (cod?.has(id)) sCoreDeath[seat] = 1;
       }
@@ -497,7 +541,7 @@ export function createPacker(capacityRounds = 1024, seed = null) {
     } = roundCols;
     const {
       sPlayer, sTeam, sStats, sSwing, sHasSwing, sR3, sAim, sHasAim, sUtil, sHasUtil,
-      sDuel, sHasDuelSeat, sPsdt, sHasPsdt, sDt, sHasDt, sAwHold, sCoreKill, sCoreDeath, sName
+      sDuel, sHasDuelSeat, sPsdt, sHasPsdt, sDt, sHasDt, sAwHold, sKq, sAp, sTy, sCoreKill, sCoreDeath, sName
     } = seatCols;
     const { gTagKey, gTagSide, gTagAt } = tagCols;
     const usedRounds = r;
@@ -547,6 +591,9 @@ export function createPacker(capacityRounds = 1024, seed = null) {
       sPsdt: cutS(sPsdt, 1), sHasPsdt: cutS(sHasPsdt, 1),
       sDt: cutS(sDt, 1), sHasDt: cutS(sHasDt, 1),
       sAwHold: cutS(sAwHold, 1),
+      sKq: cutS(sKq, KQ_WIDTH),
+      sAp: cutS(sAp, AP_WIDTH),
+      sTy: cutS(sTy, TY_WIDTH),
       sCoreKill: cutS(sCoreKill, 1), sCoreDeath: cutS(sCoreDeath, 1),
       sName: cutS(sName, 1)
     };

@@ -146,6 +146,44 @@ export function threatScore(me, foe, off, dist, v) {
 }
 
 /**
+ * {@link threatScore}, split into the groups a person would name as the reason
+ * a fight went one way: crosshair, weapon (class, value, one-tap and the
+ * opponent's missing helmet), range, movement, health (health and armor),
+ * flash, reload (reload, low magazine, firing cycle) and stance.
+ *
+ * The groups sum to threatScore. `duelModel.test.js` holds the two together, so
+ * a term added to one without the other fails a test instead of quietly
+ * misattributing kills.
+ *
+ * @param {import('./duelFeatures.js').PlayerFeatures} me
+ * @param {import('./duelFeatures.js').PlayerFeatures} foe
+ * @param {number} off
+ * @param {number} dist
+ * @param {Float64Array} v
+ */
+export function threatTerms(me, foe, off, dist, v) {
+  const crosshair = v[P.crossW] * Math.exp(-Math.pow(Math.max(0, off) / v[P.crossSigma], v[P.crossPow]));
+  let weapon = v[CAT_PARAM[me.category] ?? P.catOther];
+  weapon += v[P.valW] * Math.log(Math.max(50, me.price) / 500);
+  if (me.oneTap) weapon += v[P.oneTapW];
+  if (!foe.helmet) weapon += v[P.noHelmetW];
+  const range = distanceTerm(v, me.category, dist);
+  const moveP = MOVE_PARAM[CURVE_FALLBACK[me.category] || me.category];
+  const movement = moveP !== undefined ? v[moveP] * (me.speed / RUN_SPEED) : 0;
+  const health = v[P.hpW] * (me.hp / 100 - 1) + v[P.armorW] * (me.armor > 0 ? 1 : 0);
+  const flash = me.flash > 0 ? -v[P.flashW] * Math.pow(me.flash, v[P.flashPow]) : 0;
+  let reload = 0;
+  if (me.reloading) reload -= v[P.reloadW];
+  reload -= v[P.lowMagW] * (1 - me.magFraction);
+  if (me.sinceShot < me.cycleSeconds) reload -= v[P.cycleW] * (1 - me.sinceShot / me.cycleSeconds);
+  let stance = 0;
+  if (me.scoped) stance += v[P.scopedW];
+  if (me.ducking) stance += v[P.duckW];
+  if (me.airborne) stance += v[P.airW];
+  return { crosshair, weapon, range, movement, health, flash, reload, stance };
+}
+
+/**
  * The pair on its own, in log-odds, positive when A is favoured.
  *
  * Antisymmetric by construction: every term is either a difference of the two

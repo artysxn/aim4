@@ -29,7 +29,25 @@
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { AIM_MOTION_VERSION } from '../../src/replays/shared/aimMotion.js';
-import { refreshAimMotion } from './statsIndex.js';
+import { KILL_FACTS_VERSION } from '../../src/replays/shared/killFacts.js';
+import { KILL_RULES_VERSION } from '../../src/replays/shared/killReasons.js';
+import { APM_VERSION } from '../../src/replays/shared/apm.js';
+import {
+  DOMINANCE_VERSION,
+  refreshAimMotion,
+  refreshApm,
+  refreshDominance,
+  refreshKillReasons
+} from './statsIndex.js';
+
+/**
+ * What a ledger entry promises: the aim motion pass, the kill reasons, APM and
+ * dominance are current for that demo. All of them ride the same visit (one
+ * demo, its ticks), so one ledger answers for all of them, and bumping any of
+ * the versions re-queues the library. Passes already current return at once,
+ * so a bump to one costs only that one's work.
+ */
+export const SCAN_VERSION = `${AIM_MOTION_VERSION}+k${KILL_FACTS_VERSION}.${KILL_RULES_VERSION}+p${APM_VERSION}+d${DOMINANCE_VERSION}`;
 import { refreshHotStore } from './statsHotService.js';
 
 /** Written next to the stats indexes it summarises. */
@@ -47,6 +65,13 @@ const BREATHE_MS = Number(process.env.AIM4_AIM_SCAN_BREATHE_MS || 120);
 const PAUSE_POLL_MS = 2000;
 /** Ledger writes are debounced this long so a fast run is not a write storm. */
 const LEDGER_FLUSH_MS = 4000;
+/**
+ * During a long run, hand what is measured so far to the Database this often.
+ * A library pass takes hours at thousands of demos; waiting for its end left
+ * every column at "-" all that time. Each refresh is a detached rebuild of the
+ * hot store (the resident one keeps answering), so it is spaced well apart.
+ */
+const HOT_REFRESH_MS = Number(process.env.AIM4_AIM_SCAN_HOT_REFRESH_MS || 10 * 60 * 1000);
 
 /** @type {{ userDir: Function, readRoundMeta: Function, readRoundTicks: Function, getZones?: Function }|null} */
 let io = null;
@@ -126,7 +151,7 @@ async function loadLedger() {
     // A ledger written by an older motion pass describes a statistic that no
     // longer exists. Dropping it is the whole mechanism by which bumping
     // AIM_MOTION_VERSION re-queues the library.
-    if (raw?.v === AIM_MOTION_VERSION) {
+    if (raw?.v === SCAN_VERSION) {
       done = new Set(Array.isArray(raw.ids) ? raw.ids : []);
       unscannable = new Set(Array.isArray(raw.skipped) ? raw.skipped : []);
     }
@@ -150,7 +175,7 @@ async function flushLedger() {
   if (!ledgerDirty || !io) return;
   ledgerDirty = false;
   const body = JSON.stringify({
-    v: AIM_MOTION_VERSION,
+    v: SCAN_VERSION,
     ids: [...done],
     skipped: [...unscannable]
   });
@@ -260,11 +285,21 @@ async function scanOne(id, recordsById) {
   current = record.filename || record.id;
   try {
     const res = await refreshAimMotion(io, ledgerUser, record, { force });
-    if (res.state === 'updated') {
+    // Kill reasons ride the same visit. A demo the aim pass cannot read is
+    // unreadable for these too; one it can read but these fail on is left
+    // out of the ledger (the catch below) so the next run retries it.
+    const kr = res.state === 'skipped' ? res : await refreshKillReasons(io, ledgerUser, record, { force });
+    // APM too: the same demo, its ticks and its duels.
+    const ap = res.state === 'skipped' ? res : await refreshApm(io, ledgerUser, record, { force });
+    // And dominance, which older indexes never got outside the admin patch.
+    const dm = res.state === 'skipped' ? res : await refreshDominance(io, ledgerUser, record, { force });
+    if (res.state === 'updated' || kr.state === 'updated' || ap.state === 'updated' || dm.state === 'updated') {
       report.measured += 1;
-      report.rounds += res.rounds;
+      report.rounds += Math.max(res.rounds || 0, kr.rounds || 0, ap.rounds || 0, dm.rounds || 0);
       done.add(id);
     } else if (res.state === 'current') {
+      // Kill reasons skipped on a demo the aim pass could read (no ticks for
+      // that one): nothing to retry, so it is as done as it will get.
       report.current += 1;
       done.add(id);
     } else {
@@ -280,7 +315,13 @@ async function scanOne(id, recordsById) {
   markLedgerDirty();
 }
 
+/** report.measured at the last mid-run hot store refresh, and when it was. */
+let measuredAtRefresh = 0;
+let lastHotRefresh = 0;
+
 async function runLoop() {
+  measuredAtRefresh = 0;
+  lastHotRefresh = Date.now();
   let records = await listRecords();
   let recordsById = new Map(records.map((r) => [r.id, r]));
   if (runScope === 'queued') {
@@ -330,6 +371,11 @@ async function runLoop() {
     const id = queue.shift();
     queued.delete(id);
     await scanOne(id, recordsById);
+    if (report.measured > measuredAtRefresh && Date.now() - lastHotRefresh >= HOT_REFRESH_MS) {
+      measuredAtRefresh = report.measured;
+      lastHotRefresh = Date.now();
+      refreshHotStore();
+    }
     await sleep(BREATHE_MS);
   }
 
@@ -340,7 +386,26 @@ async function runLoop() {
   // resident store keeps answering while a detached rebuild reads the indexes
   // this scan just rewrote. Dropping it here was the 503 that sent every open
   // client to page the raw library, on every Performance visit, all day.
-  if (report.measured > 0) refreshHotStore();
+  if (report.measured > measuredAtRefresh) refreshHotStore();
+}
+
+/**
+ * Start the library pass if any demo still needs it. Called once after boot.
+ *
+ * The scan used to wait for an admin click or a Performance visit, and the
+ * Database showed "-" for every demo nobody had opened: on 2026-12-07, 159 of
+ * 252 local demos had no kill reasons or APM and 3,800 rounds no dominance. It
+ * is built to run beside traffic (one demo at a time, the loop released every
+ * round, paused for library jobs), so it now simply starts. AIM4_AIM_SCAN_AUTO=0
+ * turns that off.
+ */
+export async function autoStartAimScan() {
+  if (process.env.AIM4_AIM_SCAN_AUTO === '0' || !io || !listRecords) return null;
+  await loadLedger();
+  const records = await listRecords();
+  const ids = (records || []).filter((r) => (r.status || 'ready') === 'ready').map((r) => r.id);
+  if (!aimScanPending(ids)) return null;
+  return startAimScan({ reason: 'boot', startedBy: 'boot' });
 }
 
 /**

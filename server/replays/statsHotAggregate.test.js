@@ -31,6 +31,45 @@ const CT_CALLS = ['ct-lobby-crunch', 'ct-water', 'default'];
  * every seventh round with no bag at all — an index written before the library
  * covered its map, which a call filter has to exclude rather than wave through.
  */
+/**
+ * Kills with their reason codes (killMatrix.js), worked out rather than drawn
+ * so the rest of the fixture keeps its numbers. Every fourth round has no
+ * codes, as a demo the background scan has not reached; one kill in nine is a
+ * suicide and one in eleven a teamkill, which neither path may rate as a kill.
+ */
+function killsFor(i, k, pids) {
+  const kt = [];
+  const kr = [];
+  for (let j = 0; j < 1 + ((i + k) % 4); j++) {
+    const x = i * 31 + k * 17 + j * 7;
+    const a = pids[(i + k + j) % 10];
+    const v = x % 9 === 0 ? a : pids[(i + k + j + 5) % 10];
+    kt.push({ t: 10 + j * 5, a, v, h: 0, g: 1, w: 'ak47' });
+    const reason = x % 9 === 0 ? 1 : x % 11 === 0 ? 0 : 2 + (x % 18);
+    kr.push(reason | (((x >> 3) & 3) << 5) | ((x % 6) << 7));
+  }
+  return k % 4 === 3 ? { kt } : { kt, kr };
+}
+
+/**
+ * APM sums (apm.js), worked out rather than drawn. Every sixth round has none,
+ * as a demo the background scan has not reached; some players have no duel time.
+ * Every eleventh carries the shorter APM v1 array, which both paths must skip.
+ */
+function apmFor(i, k, pids) {
+  if (k % 6 === 5) return {};
+  const ap = {};
+  pids.forEach((id, j) => {
+    const x = i * 13 + k * 7 + j * 3;
+    const alive = 300 + (x % 700);
+    const duel = j % 4 === 0 ? 0 : 10 + (x % 40);
+    const actions = Math.round(alive * (0.8 + (x % 5) / 10));
+    ap[id] = [actions, alive, x % 60, 30, x % 45, 30, duel ? x % 50 : 0, duel, Math.round(actions * 0.6)];
+    if (k % 11 === 10) ap[id] = ap[id].slice(0, 8);
+  });
+  return { ap };
+}
+
 function tagsFor(i, k) {
   if ((i + k) % 7 === 0) return null;
   const t = [{ k: T_CALLS[(i + k) % T_CALLS.length], m: { entry: 8 + ((i * 3 + k) % 40) } }];
@@ -68,7 +107,14 @@ function makeEntry(i) {
       mv[id] = { psdt: rnd(1400), dt: rnd(2600) };
       aw[id] = rnd(40);
     }
-    return { f: `d${i}-r${k}`, d: `d${i}`, m: map, n: k + 1, w: (k % 2) + 1,
+    // Shaped like a real stored round name, so the round number filters read
+    // the number from it exactly as they do on a real library. One round in
+    // seven keeps a name that is not a round id, which neither path may count
+    // under such a filter.
+    const f = k % 7 === 6
+      ? `d${i}-r${k}`
+      : `aaa-bbb-100-NUK-${String(k + 1).padStart(2, '0')}_aa1-aa2-aa3-aa4-aa5_bb1-bb2-bb3-bb4-bb5~d${i}r${k}`;
+    return { f, d: `d${i}`, m: map, n: k + 1, w: (k % 2) + 1,
       s1: k < 3 ? 'T' : 'CT', s2: k < 3 ? 'CT' : 'T',
       // Digit 5 is a full buy that had an AWP. The generator below draws it
       // roughly one time in a thousand, so it was never in the fixture: place
@@ -78,7 +124,7 @@ function makeEntry(i) {
       ok: pids[rnd(10)], od: pids[rnd(10)], p, sw, am, a2, ut, du, mv, aw,
       cok: rnd(2) ? [pids[rnd(10)]] : [], cod: rnd(2) ? [pids[rnd(10)]] : [],
       dur: 40 + rnd(50), pt: rnd(2) ? rnd(60) : null,
-      kt: [], ev: [], ph: {}, utt: {}, rl: tagsFor(i, k),
+      ...killsFor(i, k, pids), ...apmFor(i, k, pids), ev: [], ph: {}, utt: {}, rl: tagsFor(i, k),
       pos1: 0.5, pos2: 0.5, prw1: 0.5, prw2: 0.5, aca1: 0, ack1: 0, aca2: 0, ack2: 0,
       // Worked out rather than drawn: one more draw would move every number after it.
       // Every fifth round has no reading, as a demo the patch has not reached.
@@ -150,6 +196,13 @@ const FILTERS = [
   ['call in window', { side: 'T', roundOwn: ['t-a-fake'], fromSec: 0, toSec: 30 }],
   ['default only', { roundOwn: ['default'] }],
   ['teamName', { teamName: 'Team 1' }],
+  ['vsTeam', { vsTeam: 'Team 2' }],
+  ['teamName + vsTeam', { teamName: 'Team 1', vsTeam: 'team 2' }],
+  ['vsTeam unknown', { vsTeam: 'Nobody' }],
+  ['pistol rounds', { roundNumbers: [1, 13] }],
+  ['round range', { roundMin: 2, roundMax: 4 }],
+  ['round range + side', { roundMin: 3, side: 'CT' }],
+  ['round numbers + range', { roundNumbers: [1, 2, 3], roundMax: 2 }],
   ['date window', { dateFrom: '2026-01-05', dateTo: '2026-01-20' }],
   ['combined', { maps: ['de_mirage'], side: 'CT', econ: 4, result: 'won' }],
   [
@@ -158,11 +211,44 @@ const FILTERS = [
   ]
 ];
 
+{
+  // The kill and death ratings are compared like every other field below; make
+  // sure the fixture gives them something to compare.
+  const all = aggregatePlayers(rows, players, {}, demos);
+  assert.ok(all.some((p) => Number.isFinite(p.killRating) && p.kqN > 0), 'fixture rates some kills');
+  assert.ok(all.some((p) => Number.isFinite(p.deathRating) && p.dqN > 0), 'fixture rates some deaths');
+  const typed = all.filter((p) => p.deathTypedN > 0);
+  assert.ok(typed.length, 'fixture types some deaths');
+  for (const p of typed) {
+    const sum = Object.keys(p)
+      .filter((k) => k.startsWith('deathType_'))
+      .reduce((s, k) => s + (p[k] || 0), 0);
+    assert.ok(Math.abs(sum - 100) < 1e-6, 'death type shares add to 100%');
+  }
+  assert.equal(typed[0].deathTypedN, typed[0].dqN, 'every rated death has a type');
+  assert.ok(all.some((p) => Number.isFinite(p.apm) && Number.isFinite(p.apmDuel)), 'fixture measures APM');
+  assert.ok(all.some((p) => p.apmDuel === null && Number.isFinite(p.apm)), 'and a player with no duel time');
+  const badSplit = all.filter((p) => p.apm != null && !(Math.abs(p.apmKey + p.apmMouse - p.apm) <= 0.2));
+  assert.deepEqual(
+    badSplit.slice(0, 3).map((p) => [p.apm, p.apmKey, p.apmMouse, p.apmT]),
+    [],
+    'keyboard and mouse add up to APM'
+  );
+}
+
 let checked = 0;
+/** Filters added with the round index work: each must actually narrow. */
+const NARROWING = new Set(['vsTeam', 'teamName + vsTeam', 'pistol rounds', 'round range', 'round range + side', 'round numbers + range']);
+const allRounds = aggregateHot(store, {}).reduce((a, p) => a + p.rounds, 0);
 for (const [label, filter] of FILTERS) {
   const ref = aggregatePlayers(rows, players, filter, demos);
   const hot = aggregateHot(store, filter);
   assert.equal(hot.length, ref.length, `${label}: row count`);
+  if (NARROWING.has(label)) {
+    const kept = hot.reduce((a, p) => a + p.rounds, 0);
+    assert.ok(kept > 0 && kept < allRounds, `${label}: narrows (${kept} of ${allRounds} player-rounds)`);
+  }
+  if (label === 'vsTeam unknown') assert.equal(hot.length, 0, 'an opponent nobody played matches nothing');
   const byId = new Map(hot.map((r) => [r.id, r]));
   for (let i = 0; i < ref.length; i++) {
     const a = ref[i];

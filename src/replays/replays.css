@@ -7550,9 +7550,60 @@ a.rv-similar-item:hover {
   width: 100%;
 }
 
+.an-rounds-col {
+  grid-column: 2;
+  min-width: 0;
+}
+
+.an-rounds-col:empty {
+  display: none;
+}
+
+/* Wide window: filters | map + statistics | rounds. The frame is as high as
+   what is left of the window (--an-fit-h, set by fitLayout) and the columns
+   scroll on their own inside it. */
+@media (min-width: 1100px) {
+  .an-layout {
+    grid-template-columns: minmax(240px, 280px) minmax(0, 1fr) minmax(0, 1fr);
+    align-items: stretch;
+    height: var(--an-fit-h, calc(100vh - 140px));
+  }
+
+  .an-layout > .an-sidebar,
+  .an-layout > .an-main,
+  .an-layout > .an-rounds-col {
+    position: static;
+    height: 100%;
+    max-height: none;
+    min-height: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+  }
+
+  .an-layout > .an-rounds-col {
+    grid-column: 3;
+    grid-row: 1;
+  }
+
+  .an-layout > .an-rounds-col:empty {
+    display: block;
+  }
+
+  /* The column scrolls, so the cards inside it do not. */
+  .an-layout .an-lb-scroll,
+  .an-layout .an-round-list {
+    max-height: none;
+    overflow: visible;
+  }
+}
+
 @media (max-width: 900px) {
   .an-layout {
     grid-template-columns: 1fr;
+  }
+
+  .an-rounds-col {
+    grid-column: 1;
   }
 }
 
@@ -7776,10 +7827,6 @@ a.rv-similar-item:hover {
   max-height: 180px;
 }
 
-.an-clear {
-  width: 100%;
-}
-
 .an-main {
   display: flex;
   flex-direction: column;
@@ -7916,73 +7963,6 @@ a.rv-similar-item:hover {
   vertical-align: top;
 }
 
-.an-shape-list {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  max-height: 160px;
-  overflow: auto;
-  margin-top: 8px;
-}
-
-.an-shape-empty {
-  margin: 14px 0 0;
-}
-
-.an-shape-row {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.an-shape-row.off .an-shape-toggle {
-  opacity: 0.55;
-}
-
-.an-shape-toggle {
-  flex: 1;
-  text-align: left;
-  border: 0;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  font-size: 12px;
-  padding: 4px 2px;
-  cursor: pointer;
-}
-
-.an-shape-del {
-  border: 0;
-  background: transparent;
-  color: var(--muted, #9aa3b2);
-  font-size: 16px;
-  line-height: 1;
-  padding: 2px 6px;
-  cursor: pointer;
-}
-
-/* Per-rule clock window: the chip on the row, the slider below it. */
-.an-shape-clock {
-  flex-shrink: 0;
-  border: 0;
-  background: transparent;
-  color: var(--muted, #9aa3b2);
-  font: inherit;
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-  padding: 2px 4px;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.an-shape-clock.set {
-  color: var(--text, #e8ecf3);
-}
-
-.an-time-window {
-  gap: 2px;
-}
-
 /* Round For / Against multi-select: full-width in the pattern-finder sidebar. */
 .an-sidebar .an-round-multi {
   width: 100%;
@@ -8009,34 +7989,6 @@ a.rv-similar-item:hover {
   outline: none;
   box-shadow: none;
   color: #5c5c62;
-}
-
-.an-shape-window {
-  padding: 6px 2px 10px;
-}
-
-.an-shape-window-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-top: 6px;
-}
-
-.an-shape-window-label {
-  color: var(--muted);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-
-/* The rounds list, under the filters. Same card innards as when it lived on
-   the right; the sidebar just caps its height. */
-.an-side-rounds {
-  margin-top: 12px;
-}
-
-.an-side-rounds .an-round-list {
-  max-height: 320px;
 }
 
 .an-lb-head {
@@ -14806,6 +14758,13 @@ a.ua-link:visited {
 }
 .rv-map.is-3d .c3-flash {
   z-index: 5;
+}
+/* The crosshair and the AWP's scope are part of the picture, not the viewer's
+   chrome: the mini radar, rosters, clock, HUD and transport all sit on them,
+   as CS2's HUD sits on its scope. Same layer as the 3D canvas and after it in
+   the page, so just over the scene. */
+.rv-map.is-3d .c3-crosshair-canvas {
+  z-index: 2;
 }
 .rv-map.is-3d.is-radar-overview .c3-flash,
 .rv-map.is-3d .c3-flash[hidden] {

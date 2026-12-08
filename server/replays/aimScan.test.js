@@ -12,6 +12,7 @@ import path from 'node:path';
 import assert from 'node:assert/strict';
 import { HEADER_BYTES, TICK_BYTES, FLAG_ALIVE, writeHeader, writeRecord } from '../../src/replays/shared/tickFormat.js';
 import { AIM_MOTION_VERSION } from '../../src/replays/shared/aimMotion.js';
+import { KILL_FACTS_VERSION } from '../../src/replays/shared/killFacts.js';
 import {
   aimScanPending,
   aimScanStatus,
@@ -21,7 +22,8 @@ import {
   resetAimScanForTests,
   setAimScanPauseWhen,
   startAimScan,
-  stopAimScan
+  stopAimScan,
+  SCAN_VERSION
 } from './aimScan.js';
 
 const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'aimscan-'));
@@ -172,7 +174,8 @@ async function settle(limitMs = 15000) {
   );
 
   const ledger = JSON.parse(await fsp.readFile(path.join(statsDir(), 'aim-scan.json'), 'utf8'));
-  assert.equal(ledger.v, AIM_MOTION_VERSION, 'ledger records the version it describes');
+  assert.equal(ledger.v, SCAN_VERSION, 'ledger records the version it describes');
+  assert.equal(entry.kxv, KILL_FACTS_VERSION, 'entry stamped with the kill facts version');
   assert.equal(ledger.ids.length, DEMOS.length, 'ledger names every measured demo');
   assert.equal(aimScanPending(DEMOS), 0, 'nothing pending for these demos');
 }
@@ -212,7 +215,9 @@ async function settle(limitMs = 15000) {
   await startAimScan({ force: true });
   await settle();
   assert.equal(aimScanStatus().report.measured, DEMOS.length, 'force re-measured all');
-  assert.equal(tickReads, DEMOS.length, 'and it did open the ticks');
+  // Four times a demo: the motion pass, the kill reasons, APM and dominance
+  // each read the ticks.
+  assert.equal(tickReads, DEMOS.length * 4, 'and it did open the ticks');
 }
 
 // ---------------------------------------------------------------------------

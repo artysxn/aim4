@@ -1,130 +1,25 @@
 // ---------------------------------------------------------------------------
-// Aggregate rating-style stats over early/mid/late phase windows.
+// Pattern Finder search: which rounds of a map answer its queries.
 //
-// Subjects: 0–5 player ids. Empty ⇒ “anyone” (map + round filters only;
-// leaderboard/rounds, no pooled phase stats). Geography filters use drawn
-// shapes (see shapeFilters.js).
+// A query asks WHAT happened WHERE (patternRecord.js answers that, per team,
+// from the round itself) and under which round conditions: the subject's team
+// or side, won or lost, the opening, the buys. Those conditions are on the
+// round row the page already holds, so they are applied here, per team: a
+// query holds in a round when a team that passes its conditions did the thing.
+// Queries combine with Match all (every one holds) or Match any.
 // ---------------------------------------------------------------------------
 
-import { PHASES } from '../roles/phaseCombat.js';
 import {
-  P,
-  PLAYER_SLOTS,
   aggregatePlayers,
   aggregateTeams,
-  bucketRating,
   indexMaps,
   rowPasses
 } from '../shared/statsMath.js';
-import {
-  filterWindowsByShapes,
-  hasNarrowTimeWindow,
-  hasNarrowUtility
-} from './shapeFilters.js';
+import { PHASES, PHASE_BIT, teamPhases } from './patternRecord.js';
+import { answerRoundQueries, sanitizeQuery } from './shapeFilters.js';
 
-/**
- * @typedef {object} AnalyticsFilter
- * @property {string} [playerId]  legacy single subject
- * @property {string[]} [playerIds]  up to 5 subjects; empty ⇒ anyone
- * @property {string} map
- * @property {'T'|'CT'|''} [side]
- * @property {number|null} [econ]
- * @property {number|null} [oppEcon]
- * @property {boolean} [hasAwp]
- * @property {boolean} [oppHasAwp]
- * @property {''|'won'|'lost'} [result]
- * @property {''|'won'|'lost'} [opening]
- * @property {string|string[]} [roundOwn]
- * @property {string|string[]} [roundOpp]
- * @property {string} [rankOwn]
- * @property {string} [rankOpp]
- * @property {Set<string>|string[]} [phases]
- * @property {Array<object>} [shapes]
- * @property {'all'|'any'} [shapeMatch]
- * @property {{ from: number, to: number }|null} [timeWindow]
- * @property {Record<string, boolean>} [utility]
- */
-
+/** Players one query's WHO may name. */
 export const ANALYTICS_PLAYER_MAX = 5;
-
-function asSet(v) {
-  if (!v) return new Set();
-  return v instanceof Set ? v : new Set(v);
-}
-
-function emptyBucket() {
-  return { rounds: 0, kills: 0, deaths: 0, assists: 0, damage: 0, kast: 0 };
-}
-
-function emptyLine() {
-  return new Array(PLAYER_SLOTS).fill(0);
-}
-
-function addBucket(b, line) {
-  if (!line) return;
-  b.rounds++;
-  b.kills += line[P.KILLS] || 0;
-  b.deaths += line[P.DEATHS] || 0;
-  b.assists += line[P.ASSISTS] || 0;
-  b.damage += line[P.DAMAGE] || 0;
-  b.kast += line[P.KAST] ? 1 : 0;
-}
-
-function teamOfPlayer(entry, playerId) {
-  const p = (entry.players || []).find((x) => x.id === playerId);
-  return p?.team || 0;
-}
-
-function resultPasses(row, team, result) {
-  if (!result) return true;
-  if (!team) return false;
-  const won = row.w === team;
-  if (result === 'won') return won;
-  if (result === 'lost') return !won;
-  return true;
-}
-
-function openingPasses(row, playerId, opening) {
-  if (!opening) return true;
-  if (opening === 'won') return row.ok === playerId;
-  if (opening === 'lost') return row.od === playerId;
-  return true;
-}
-
-function selectedPhases(filter) {
-  const set = asSet(filter.phases);
-  if (!set.size) return [...PHASES];
-  return PHASES.filter((p) => set.has(p));
-}
-
-function hasActiveShapes(filter) {
-  return (filter?.shapes || []).some((s) => s && s.enabled !== false && s.geometry);
-}
-
-function needsRoundMetaFilter(filter) {
-  return hasActiveShapes(filter) || hasNarrowTimeWindow(filter) || hasNarrowUtility(filter);
-}
-
-/**
- * Resolve subject list (legacy playerId supported). Empty ⇒ anyone.
- *
- * The cap is the sidebar's rule — "up to 5 subjects" — and it belongs to
- * subjects a person picked. It must NOT apply to `scanAllPlayers`, which is
- * `matchingFilesAsync` handing this function every player on the map because
- * anyone-mode still has to answer a drawn shape per player per phase. Slicing
- * that list to five turned "kill from this box, anywhere on Dust2" into "kill
- * from this box by whichever five players the first demo happened to list" —
- * a search over 7,000 rounds that could only ever return the handful those
- * five played, silently, with no sign that anything had been dropped.
- */
-export function playerIdsFromFilter(filter) {
-  if (Array.isArray(filter?.playerIds)) {
-    const ids = [...new Set(filter.playerIds.map(String).filter(Boolean))];
-    return filter.scanAllPlayers ? ids : ids.slice(0, ANALYTICS_PLAYER_MAX);
-  }
-  if (filter?.playerId) return [String(filter.playerId)];
-  return [];
-}
 
 function teamNameKey(name, shortId = '') {
   const norm = String(name || '')
@@ -134,343 +29,139 @@ function teamNameKey(name, shortId = '') {
   return norm;
 }
 
-/**
- * Player's team for a row (from demo roster).
- */
-export function playerTeamOnRow(payload, row, playerId) {
-  const demo = (payload?.demos || []).find((d) => d.id === row.d);
-  return teamOfPlayer(demo, playerId);
+/** The team key of a demo's seat (1 or 2), as listTeams() names teams. */
+export function seatTeamKey(demo, team) {
+  return teamNameKey(team === 1 ? demo?.name1 : demo?.name2, team === 1 ? demo?.t1 : demo?.t2);
 }
 
-/**
- * Does the round pass Analytics round filters for this player?
- */
-export function analyticsRowPasses(row, filter, team, demo) {
-  if (!filter.map || row.m !== filter.map) return false;
-  const pid = filter.playerId;
-  if (pid && !row.p?.[pid] && !row.ph?.[pid]) return false;
-  const demos = demo ? new Map([[demo.id || row.d, demo]]) : null;
-  if (!rowPasses(row, filter, team, null, demos)) return false;
-  if (!resultPasses(row, team, filter.result || '')) return false;
-  if (pid && !openingPasses(row, pid, filter.opening || '')) return false;
-  return true;
-}
-
-/**
- * Round-level match when no subjects are selected (either team seating may pass).
- */
-function roundMatchesAnyone(row, filter, demo) {
-  if (!filter.map || row.m !== filter.map) return false;
-  const demos = demo ? new Map([[demo.id || row.d, demo]]) : null;
-  for (const team of [1, 2]) {
-    if (!rowPasses(row, filter, team, null, demos)) continue;
-    if (!resultPasses(row, team, filter.result || '')) continue;
-    if (filter.opening === 'won') {
-      if (!row.ok || teamOfPlayer(demo, row.ok) !== team) continue;
-    } else if (filter.opening === 'lost') {
-      if (!row.od || teamOfPlayer(demo, row.od) !== team) continue;
-    }
-    return true;
+/** indexMaps() once per payload: every round of a search asks it. */
+const indexed = new WeakMap();
+function indexOf(payload) {
+  let got = indexed.get(payload);
+  if (!got) {
+    got = indexMaps(payload || {});
+    indexed.set(payload, got);
   }
-  return false;
+  return got;
 }
 
-/** All player ids that appear on a map in the payload. */
-export function listPlayerIdsOnMap(payload, map) {
-  const ids = new Set();
-  if (!map) return [];
+/**
+ * The teams (bit 1 = team 1, bit 2 = team 2) whose seat in this round passes
+ * the query's round conditions and the search's ranks.
+ */
+export function queryTeamMask(q, row, demo, search, idx) {
+  const f = {
+    side: q.side || '',
+    econ: q.econ ?? null,
+    oppEcon: q.oppEcon ?? null,
+    hasAwp: Boolean(q.hasAwp),
+    oppHasAwp: Boolean(q.oppHasAwp),
+    result: q.result || '',
+    // 5v4: the subject's team drew first blood; 4v5: it lost the first duel.
+    advantage: q.opening === 'won' ? '5v4' : q.opening === 'lost' ? '4v5' : '',
+    roundOwn: q.roundOwn || [],
+    roundOpp: q.roundOpp || [],
+    rankOwn: search.rankOwn || '',
+    rankOpp: search.rankOpp || ''
+  };
+  let mask = 0;
+  for (const team of [1, 2]) {
+    if (q.team && seatTeamKey(demo, team) !== q.team) continue;
+    if (!rowPasses(row, f, team, idx.players, idx.demos)) continue;
+    mask |= team;
+  }
+  return mask;
+}
+
+/** Rank-only seating: with no queries, a round passes when either seat does. */
+function roundPassesRanks(row, search, idx) {
+  if (!search.rankOwn && !search.rankOpp) return true;
+  const f = { rankOwn: search.rankOwn || '', rankOpp: search.rankOpp || '' };
+  return rowPasses(row, f, 1, idx.players, idx.demos) || rowPasses(row, f, 2, idx.players, idx.demos);
+}
+
+/**
+ * Search the map's rounds.
+ *
+ * @param {object} payload the map's stats payload
+ * @param {{ map: string, queries?: object[], match?: 'all'|'any', rankOwn?: string, rankOpp?: string }} search
+ * @param {Map<string, object>} [cache] round packs, kept between searches
+ * @param {object} [opts] answerRoundQueries() options (progress, onPack, isStale…)
+ * @returns {Promise<{ files: string[], phases: Map<string, number>, anyone: true, windows: [] }>}
+ *   `phases`: per matched file, the PHASE_BIT mask of the moments that matched.
+ */
+export async function searchRoundsAsync(payload, search, cache = new Map(), opts = {}) {
+  const out = { files: [], phases: new Map(), anyone: true, windows: [] };
+  if (!search?.map) return out;
+  const idx = indexOf(payload);
+  const all = (search.queries || []).map((q) => sanitizeQuery(q)).filter((q) => q && q.enabled !== false);
+  const queries = all.filter((q) => q.feature !== 'map_control');
+  // Map control filters nothing; it reads the matched rounds' packs (onPack).
+  const control = all.length > queries.length && Boolean(opts.onPack);
+  const requireAll = search.match !== 'any';
+
+  /** @type {Array<{ file: string, allowed: number[] }>} */
+  const candidates = [];
+  const seen = new Set();
   for (const demo of payload?.demos || []) {
     for (const row of demo.rounds || []) {
-      if (row.m !== map) continue;
-      for (const id of Object.keys(row.p || {})) ids.add(id);
-      for (const id of Object.keys(row.ph || {})) ids.add(id);
-    }
-    if (demo.map === map) {
-      for (const p of demo.players || []) {
-        if (p?.id) ids.add(p.id);
+      if (row?.m !== search.map || !row.f || seen.has(row.f)) continue;
+      seen.add(row.f);
+      if (!roundPassesRanks(row, search, idx)) continue;
+      if (!queries.length) {
+        candidates.push({ file: row.f, allowed: [] });
+        continue;
       }
+      const allowed = queries.map((q) => queryTeamMask(q, row, demo, search, idx));
+      // What the round row already rules out is never fetched.
+      const viable = requireAll ? allowed.every(Boolean) : allowed.some(Boolean);
+      if (viable) candidates.push({ file: row.f, allowed });
     }
   }
-  return [...ids];
-}
 
-/**
- * Matching phase windows (sync — no shape geometry yet).
- * Empty playerIds ⇒ no windows (use matchingFiles* for anyone mode).
- * @returns {Array<{ row, phase, window, team, file: string, playerId: string }>}
- */
-export function matchingWindows(payload, filter) {
-  if (!filter?.map) return [];
-  const playerIds = playerIdsFromFilter(filter);
-  if (!playerIds.length) return [];
-  const want = new Set(playerIds);
-  const phases = selectedPhases(filter);
-  const out = [];
+  if (!queries.length && !control) {
+    out.files = candidates.map((c) => c.file);
+    return out;
+  }
 
-  for (const demo of payload?.demos || []) {
-    for (const p of demo.players || []) {
-      if (!want.has(p.id)) continue;
-      const team = p.team || 0;
-      if (!team) continue;
-      for (const row of demo.rounds || []) {
-        const f = { ...filter, playerId: p.id };
-        if (!analyticsRowPasses(row, f, team, demo)) continue;
-        const bag = row.ph?.[p.id];
-        if (!bag) continue;
-        for (const phase of phases) {
-          const window = bag[phase];
-          if (!window?.p) continue;
-          out.push({
-            row,
-            phase,
-            window,
-            team,
-            file: row.f,
-            demoId: row.d,
-            round: row.n,
-            playerId: p.id
-          });
-        }
+  const answers = await answerRoundQueries(
+    candidates.map((c) => c.file),
+    queries,
+    cache,
+    { ...opts, needTicks: control || opts.needTicks }
+  );
+  if (opts.isStale?.()) return out;
+
+  for (const c of candidates) {
+    const got = answers.get(c.file);
+    if (!got) continue;
+    if (!queries.length) {
+      out.files.push(c.file);
+      continue;
+    }
+    let pass = requireAll;
+    let ph = 0;
+    for (let k = 0; k < queries.length; k++) {
+      const a = c.allowed[k];
+      const hit = (a & 1 ? teamPhases(got[k], 1) : 0) | (a & 2 ? teamPhases(got[k], 2) : 0);
+      if (hit) {
+        ph |= hit;
+        if (!requireAll) pass = true;
+      } else if (requireAll) {
+        pass = false;
+        break;
       }
     }
+    if (!pass) continue;
+    out.files.push(c.file);
+    out.phases.set(c.file, ph);
   }
   return out;
 }
 
-/**
- * Matching windows with optional drawn-shape / clock / utility filters.
- */
-export async function matchingWindowsAsync(payload, filter, tickCache = new Map(), opts = {}) {
-  const base = matchingWindows(payload, filter);
-  if (!needsRoundMetaFilter(filter)) return base;
-  return filterWindowsByShapes(
-    base,
-    filter?.shapes || [],
-    tickCache,
-    filter.shapeMatch || 'all',
-    filter,
-    opts
-  );
-}
-
-/**
- * Round files matching filters (and shapes). Works with 0 subjects (anyone).
- */
-export async function matchingFilesAsync(payload, filter, tickCache = new Map(), opts = {}) {
-  if (!filter?.map) return [];
-  const ids = playerIdsFromFilter(filter);
-
-  if (ids.length) {
-    const windows = await matchingWindowsAsync(payload, filter, tickCache, opts);
-    return [...new Set(windows.map((w) => w.file).filter(Boolean))];
-  }
-
-  if (needsRoundMetaFilter(filter)) {
-    // Anyone-mode with geography: a shape is answered per player per phase, so
-    // "did anyone do this here" is "did any player on the map do this here".
-    // `scanAllPlayers` is what tells `playerIdsFromFilter` these are not five
-    // chosen subjects but the whole roster of the map.
-    const allIds = listPlayerIdsOnMap(payload, filter.map);
-    const windows = await matchingWindowsAsync(
-      payload,
-      { ...filter, playerIds: allIds, scanAllPlayers: true },
-      tickCache,
-      opts
-    );
-    return [...new Set(windows.map((w) => w.file).filter(Boolean))];
-  }
-
-  const files = [];
-  const seen = new Set();
-  for (const demo of payload?.demos || []) {
-    for (const row of demo.rounds || []) {
-      if (!row?.f || seen.has(row.f)) continue;
-      if (!roundMatchesAnyone(row, filter, demo)) continue;
-      seen.add(row.f);
-      files.push(row.f);
-    }
-  }
-  return files;
-}
-
-/**
- * Collapse matching phase windows into one combat line per player×round.
- */
-function roundLinesFromWindows(windows) {
-  /** @type {Map<string, { file: string, demoId: string, round: number, playerId: string, line: number[], phases: Set<string> }>} */
-  const byKey = new Map();
-
-  for (const w of windows) {
-    const key = `${w.file}\0${w.playerId}`;
-    let g = byKey.get(key);
-    if (!g) {
-      g = {
-        file: w.file,
-        demoId: w.demoId,
-        round: w.round,
-        playerId: w.playerId,
-        line: emptyLine(),
-        phases: new Set()
-      };
-      byKey.set(key, g);
-    }
-    g.phases.add(w.phase);
-    const src = w.window.p;
-    for (let i = 0; i < PLAYER_SLOTS; i++) {
-      if (i === P.KAST) continue;
-      g.line[i] += Number(src[i]) || 0;
-    }
-    if (src[P.KAST]) g.line[P.KAST] = 1;
-  }
-
-  for (const g of byKey.values()) {
-    const row = windows.find((w) => w.file === g.file && w.playerId === g.playerId)?.row;
-    const whole = row?.p?.[g.playerId];
-    if (!whole) {
-      const minHits = Math.max(g.line[P.KILLS] || 0, g.line[P.HEADSHOTS] || 0);
-      if ((g.line[P.HITS] || 0) < minHits) g.line[P.HITS] = minHits;
-      continue;
-    }
-
-    const share = (slot) => {
-      const total = Number(whole[slot]) || 0;
-      if (total <= 0) return 0;
-      const wholeKills = Number(whole[P.KILLS]) || 0;
-      if (wholeKills > 0 && (g.line[P.KILLS] || 0) > 0) {
-        return Math.round((total * g.line[P.KILLS]) / wholeKills);
-      }
-      return Math.round((total * g.phases.size) / PHASES.length);
-    };
-
-    if (!(g.line[P.DAMAGE] > 0)) g.line[P.DAMAGE] = share(P.DAMAGE);
-    if (!(g.line[P.HITS] > 0)) g.line[P.HITS] = share(P.HITS);
-    if (!(g.line[P.AWP_HITS] > 0) && (Number(whole[P.AWP_HITS]) || 0) > 0) {
-      g.line[P.AWP_HITS] = share(P.AWP_HITS);
-    }
-
-    const minHits = Math.max(g.line[P.KILLS] || 0, g.line[P.HEADSHOTS] || 0);
-    if ((g.line[P.HITS] || 0) < minHits) g.line[P.HITS] = minHits;
-  }
-
-  return [...byKey.values()];
-}
-
-function emptyAggregate(files = []) {
-  return {
-    windows: [],
-    files,
-    samples: 0,
-    rounds: files.length,
-    kills: 0,
-    deaths: 0,
-    assists: 0,
-    damage: 0,
-    kd: 0,
-    adr: 0,
-    kast: 0,
-    impact: 0,
-    rating: 0,
-    kpr: 0,
-    dpr: 0,
-    apr: 0,
-    shots: 0,
-    hits: 0,
-    headshots: 0,
-    accuracy: 0,
-    awpShots: 0,
-    awpHits: 0,
-    awpAccuracy: 0,
-    anyone: true
-  };
-}
-
-function aggregateFromWindows(windows) {
-  const roundRows = roundLinesFromWindows(windows);
-  const bucket = emptyBucket();
-  let shots = 0;
-  let hits = 0;
-  let headshots = 0;
-  let awpShots = 0;
-  let awpHits = 0;
-
-  for (const g of roundRows) {
-    addBucket(bucket, g.line);
-    shots += g.line[P.SHOTS] || 0;
-    hits += g.line[P.HITS] || 0;
-    headshots += g.line[P.HEADSHOTS] || 0;
-    awpShots += g.line[P.AWP_SHOTS] || 0;
-    awpHits += g.line[P.AWP_HITS] || 0;
-  }
-
-  const rating = bucketRating(bucket);
-  const div = (a, b) => (b > 0 ? a / b : 0);
-  const files = [...new Set(roundRows.map((g) => g.file).filter(Boolean))];
-
-  return {
-    windows,
-    files,
-    samples: windows.length,
-    rounds: rating.rounds,
-    kills: bucket.kills,
-    deaths: bucket.deaths,
-    assists: bucket.assists,
-    damage: bucket.damage,
-    kd: bucket.deaths ? bucket.kills / bucket.deaths : bucket.kills,
-    adr: rating.adr,
-    kast: rating.kast,
-    impact: rating.impact,
-    rating: rating.rating,
-    kpr: rating.kpr,
-    dpr: rating.dpr,
-    apr: rating.apr,
-    shots,
-    hits,
-    headshots,
-    accuracy: div(hits, shots) * 100,
-    awpShots,
-    awpHits,
-    awpAccuracy: div(awpHits, awpShots) * 100,
-    anyone: false
-  };
-}
-
-/**
- * Aggregate stats over matching phase windows (sync, ignores shapes).
- */
-export function aggregateAnalytics(payload, filter) {
-  const ids = playerIdsFromFilter(filter);
-  if (!ids.length) {
-    return emptyAggregate(
-      // sync path cannot load ticks for shapes; round filters only
-      (() => {
-        const files = [];
-        const seen = new Set();
-        for (const demo of payload?.demos || []) {
-          for (const row of demo.rounds || []) {
-            if (!row?.f || seen.has(row.f)) continue;
-            if (!roundMatchesAnyone(row, filter, demo)) continue;
-            seen.add(row.f);
-            files.push(row.f);
-          }
-        }
-        return files;
-      })()
-    );
-  }
-  return aggregateFromWindows(matchingWindows(payload, filter));
-}
-
-/**
- * Aggregate with drawn-shape filters. Anyone mode → files + empty phase stats.
- */
-export async function aggregateAnalyticsAsync(payload, filter, tickCache = new Map(), opts = {}) {
-  const ids = playerIdsFromFilter(filter);
-  if (!ids.length) {
-    const files = await matchingFilesAsync(payload, filter, tickCache, opts);
-    return emptyAggregate(files);
-  }
-  const windows = await matchingWindowsAsync(payload, filter, tickCache, opts);
-  return aggregateFromWindows(windows);
+/** The phase names of a PHASE_BIT mask, in round order. */
+export function phaseNames(mask) {
+  return PHASES.filter((p) => mask & PHASE_BIT[p]);
 }
 
 /**

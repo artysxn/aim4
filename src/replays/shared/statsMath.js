@@ -11,7 +11,7 @@
 // every question after that is answered by summing numbers already in memory.
 // ---------------------------------------------------------------------------
 
-import { buyBucket, econHasAwp } from './roundId.js';
+import { buyBucket, econHasAwp, parseRoundId } from './roundId.js';
 import { addAim, addMotion, aimRatingV2, emptyMotion } from './aimMetrics.js';
 import { BELL_SCORE } from './aimCalibration.js';
 
@@ -22,6 +22,15 @@ import { BELL_SCORE } from './aimCalibration.js';
  */
 const AIM_NEUTRAL_SCORE = BELL_SCORE.mid;
 import { AKPR_HOLD_SECONDS } from './awpHold.js';
+import {
+  addPlayerRowQuality,
+  addPlayerRowTypes,
+  qualityRating,
+  REASON_IDS,
+  TYPE_COUNT,
+  typeShares
+} from './killMatrix.js';
+import { addRowApm, apmRate, emptyApm } from './apm.js';
 import { addUtility, utilityAverages } from './utilityMetrics.js';
 import {
   addRating3Round,
@@ -85,7 +94,44 @@ const div = (a, b) => (b > 0 ? a / b : 0);
  * @property {string|string[]} [roundOpp]  round-library key(s) the opposing side must have run (any match)
  * @property {string} [rankOwn]   VRS global rank spec for the subject ("50", "20-50")
  * @property {string} [rankOpp]   VRS global rank spec for the opponent
+ * @property {string} [vsTeam]    only rounds against this opponent display name
+ * @property {number} [roundMin]  lowest round number counted (from the round's name)
+ * @property {number} [roundMax]  highest round number counted
+ * @property {number[]} [roundNumbers] exact round numbers counted, e.g. [1, 13] for pistols
  */
+
+/**
+ * A round's number, read from its stored name the same way the round
+ * collector reads it, or NaN for a name that is not a round id. Both the
+ * browser rows and the server store hold that name, so both paths count the
+ * same rounds under a round-number filter.
+ */
+export function roundNumberOfFile(file) {
+  const name = String(file ?? '');
+  const cut = name.indexOf('~');
+  const meta = parseRoundId((cut === -1 ? name : name.slice(0, cut)).replace(/\.[a-z0-9]+$/i, ''));
+  return meta ? meta.round : NaN;
+}
+
+/**
+ * The round-number part of a filter as one predicate, or null when the filter
+ * sets none of it, so a caller pays nothing per round for a filter it lacks.
+ * @returns {((n: number) => boolean) | null}
+ */
+export function roundNumberTest(filter = {}) {
+  const min = Number.isFinite(filter.roundMin) ? filter.roundMin : null;
+  const max = Number.isFinite(filter.roundMax) ? filter.roundMax : null;
+  const list = Array.isArray(filter.roundNumbers)
+    ? filter.roundNumbers.map(Number).filter((n) => Number.isFinite(n))
+    : [];
+  if (min === null && max === null && !list.length) return null;
+  const only = list.length ? new Set(list) : null;
+  return (n) =>
+    Number.isFinite(n) &&
+    (min === null || n >= min) &&
+    (max === null || n <= max) &&
+    (!only || only.has(n));
+}
 
 /** Normalize a round-library filter field to a list of non-empty keys. */
 export function normalizeRoundKeys(raw) {
@@ -232,6 +278,8 @@ export function rowPasses(row, filter = {}, team = 0, players = null, demos = nu
     const demo = demos?.get?.(row.d) || null;
     if (!demoPassesDate(demo, filter)) return false;
   }
+  const roundTest = roundNumberTest(filter);
+  if (roundTest && !roundTest(roundNumberOfFile(row.f))) return false;
   if (!team) return true;
   if (hasRankFilter(filter)) {
     const demo = demos?.get?.(row.d) || null;
@@ -239,6 +287,12 @@ export function rowPasses(row, filter = {}, team = 0, players = null, demos = nu
     const ownName = team === 1 ? demo.name1 : demo.name2;
     const oppName = team === 1 ? demo.name2 : demo.name1;
     if (!filterSeatPassesRank(ownName, oppName, filter)) return false;
+  }
+  if (filter.vsTeam) {
+    const demo = demos?.get?.(row.d) || null;
+    if (!demo) return false;
+    const oppName = team === 1 ? demo.name2 : demo.name1;
+    if (teamNameKey(oppName) !== teamNameKey(filter.vsTeam)) return false;
   }
   const side = team === 1 ? row.s1 : row.s2;
   if (filter.side && side !== filter.side) return false;
@@ -587,7 +641,17 @@ export function accumulatePlayers(acc, rows, players, filter = {}, demos = null)
         mk: [0, 0, 0, 0, 0, 0],
         /** Kills / rounds while holding AWP as primary ≥ AKPR_HOLD_SECONDS. */
         akprKills: 0,
-        akprRounds: 0
+        akprRounds: 0,
+        /** Kill and death quality (killMatrix.js): score sums and how many were rated. */
+        kqSum: 0,
+        kqN: 0,
+        dqSum: 0,
+        dqN: 0,
+        /** Typed kills and deaths per reason (killMatrix.js TYPE_COUNT, DEATH_REASONS order). */
+        kTypes: new Array(TYPE_COUNT).fill(0),
+        dTypes: new Array(TYPE_COUNT).fill(0),
+        /** Actions and tenths of a second (apm.js APM_FIELDS order). */
+        ap: emptyApm()
       };
       acc.set(id, s);
     }
@@ -682,6 +746,14 @@ export function accumulatePlayers(acc, rows, players, filter = {}, demos = null)
       // rating built from one player's scanned half.
       const a2 = row.a2?.[id];
       if (a2) s.motion = addMotion(s.motion, a2);
+      // Kill and death matrix: absent (no `kr`) until the background scan
+      // reaches the demo, and then the ratings simply have fewer to average.
+      if (row.kr) {
+        addPlayerRowQuality(row, id, s);
+        addPlayerRowTypes(row, id, s.kTypes, s.dTypes);
+      }
+      // APM: absent until the background scan reaches the demo.
+      if (row.ap) addRowApm(row, id, s.ap);
       const ut = row.ut?.[id];
       if (ut) addUtility(s.util, ut);
       s.utilRounds++;
@@ -770,10 +842,33 @@ function dominanceAverages(s) {
   };
 }
 
+/**
+ * `killType_<reason>` / `deathType_<reason>`: the share of the player's typed
+ * kills and deaths that were that reason, in percent, and how many were typed.
+ */
+function typeFields(s) {
+  const out = {};
+  const k = typeShares(s.kTypes);
+  const d = typeShares(s.dTypes);
+  for (let i = 0; i < TYPE_COUNT; i++) {
+    out[`killType_${REASON_IDS[i]}`] = k.share(i);
+    out[`deathType_${REASON_IDS[i]}`] = d.share(i);
+  }
+  out.killTypedN = k.total;
+  out.deathTypedN = d.total;
+  return out;
+}
+
+/** APM sums for a state that has none. */
+const NO_APM = Object.freeze(emptyApm());
+
 /** Turn pooled counters into table rows. Safe to call once per query. */
 export function derivePlayers(acc, benchmarks = null) {
   const out = [];
   for (const s of acc.values()) {
+    // Absent on states built before APM existed (and on the hot store's, until
+    // it hands one over): no time, so every APM reads null.
+    const ap = s.ap || NO_APM;
     if (!s.all.rounds) continue;
     let bestName = s.name || s.id;
     let bestCount = -1;
@@ -970,7 +1065,25 @@ export function derivePlayers(acc, benchmarks = null) {
       /** Kills per round in rounds with AWP held as primary ≥ 10s. */
       akpr: s.akprRounds > 0 ? s.akprKills / s.akprRounds : null,
       akprKills: s.akprKills,
-      akprRounds: s.akprRounds
+      akprRounds: s.akprRounds,
+      // ---- kill and death matrix ratings, 0-100 --------------------------
+      killRating: qualityRating(s.kqSum, s.kqN),
+      deathRating: qualityRating(s.dqSum, s.dqN),
+      kqN: s.kqN,
+      dqN: s.dqN,
+      // ---- actions per minute -------------------------------------------
+      apm: apmRate(ap[0], ap[1]),
+      apmKill: apmRate(ap[2], ap[3]),
+      apmDeath: apmRate(ap[4], ap[5]),
+      apmDuel: apmRate(ap[6], ap[7]),
+      // Keyboard and mouse, over the same time alive; together they are apm.
+      apmKey: apmRate(ap[8], ap[1]),
+      apmMouse: apmRate(ap[0] - ap[8], ap[1]),
+      ...typeFields(s),
+      apmT: ap[1],
+      apmKillT: ap[3],
+      apmDeathT: ap[5],
+      apmDuelT: ap[7]
     });
   }
   out.sort((a, b) => (b.a4r ?? b.rating) - (a.a4r ?? a.rating));

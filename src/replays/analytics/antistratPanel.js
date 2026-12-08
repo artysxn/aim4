@@ -2,7 +2,8 @@
 // Teams antistrat: scout a library team on one map and write the findings
 // into a team document.
 //
-// Flow: team (typeahead search) → map (warns under ANTISTRAT_MIN_MATCHES) →
+// Flow: team (a searchable list, most maps first) → map (warns under
+// ANTISTRAT_MIN_MATCHES) →
 // included matches → categories → generate. Generate runs the scan engine
 // over the selected demos (antistratScan.js) and saves the rendered report
 // into the destination team's Documents tab.
@@ -56,7 +57,9 @@ import {
 import { PACE_TYPES } from './patternDefs.js';
 import { joinList } from './reportProse.js';
 import { setSpinnerLabel, spinnerHtml, statsProgressLabel } from '../../lib/spinner.js';
-import { mbWrap } from '../../icons/menubuttons.js';
+import { crestHtml, teamCrestKey } from '../../ui/crest.js';
+import { createLibraryBrowser, gameFor } from './libraryBrowser.js';
+import { stepMenuHtml, stepOptionHtml, stepPickHtml } from './stepMenus.js';
 
 const MODE_CATALOGUE = {
   detailed: { categories: ANTISTRAT_CATEGORIES, groups: ANTISTRAT_GROUPS },
@@ -77,7 +80,10 @@ const SUMMARY_STYLES = [
 export function createAntistratPanel({ escapeHtml }) {
   const el = document.createElement('div');
   el.className = 'as-panel';
-  el.innerHTML = spinnerHtml('Loading teams…');
+  /** Loading, errors and an empty library; the browser is hidden meanwhile. */
+  const statusEl = document.createElement('div');
+  statusEl.className = 'as-status-host';
+  statusEl.innerHTML = spinnerHtml('Loading teams…');
 
   let payload = null;
   let loadError = '';
@@ -88,8 +94,6 @@ export function createAntistratPanel({ escapeHtml }) {
   /** @type {Array<{id: string, name: string}>|null} own teams; null until fetched */
   let myTeams = null;
   let myTeamsError = '';
-  let teamSearch = '';
-  let teamMenuOpen = false;
 
   const state = {
     teamKey: '',
@@ -137,6 +141,24 @@ export function createAntistratPanel({ escapeHtml }) {
     outcome: '',
     outcomeMsg: ''
   };
+
+  const browser = createLibraryBrowser({
+    escapeHtml,
+    kind: 'team',
+    nameLabel: 'Team',
+    searchInputHtml: teamSearchHtml(),
+    emptyHtml: noTeamsHtml(),
+    crest: (t) => crestHtml(t.name, teamCrestKey(t.name), escapeHtml),
+    onSelect: pickTeam,
+    onMap: pickMap,
+    // The period also narrows the matches a run covers.
+    onPeriod: () => {
+      state.excluded.clear();
+      render();
+    }
+  });
+  browser.el.hidden = true;
+  el.append(statusEl, browser.el);
 
   function ent() {
     return getEntitlements();
@@ -200,19 +222,11 @@ export function createAntistratPanel({ escapeHtml }) {
     return out.sort((a, b) => (b.uploadedAt || 0) - (a.uploadedAt || 0));
   }
 
-  function mapCounts(key) {
-    /** @type {Map<string, number>} */
-    const counts = new Map();
-    for (const d of teamDemos(key)) {
-      if (!d.map) continue;
-      counts.set(d.map, (counts.get(d.map) || 0) + 1);
-    }
-    return counts;
-  }
-
+  /** The picked team's matches on the picked map, inside the list's period. */
   function matches() {
     if (!state.teamKey || !state.mapCode) return [];
-    return teamDemos(state.teamKey).filter((d) => d.map === state.mapCode);
+    const from = browser.periodFrom();
+    return teamDemos(state.teamKey).filter((d) => d.map === state.mapCode && (!from || d.uploadedAt >= from));
   }
 
   function includedMatches() {
@@ -261,181 +275,192 @@ export function createAntistratPanel({ escapeHtml }) {
     }</div>`;
   }
 
-  function teamSuggestions() {
-    const q = teamSearch.trim().toLowerCase();
-    if (!q) return [];
-    return teams
-      .filter((t) => t.name.toLowerCase().includes(q) || t.key.includes(q))
-      .sort((a, b) => a.name.localeCompare(b.name))
-      .slice(0, 12);
+  /** Every team with its games, for the browser's rows and hover cards. */
+  function teamEntities() {
+    const byKey = new Map(teams.map((t) => [t.key, { key: t.key, name: t.name, rankName: t.name, games: [] }]));
+    for (const demo of payload?.demos || []) {
+      const k1 = teamNameKey(demo.name1, demo.t1);
+      const k2 = teamNameKey(demo.name2, demo.t2);
+      byKey.get(k1)?.games.push(gameFor(demo, 1));
+      if (k2 !== k1) byKey.get(k2)?.games.push(gameFor(demo, 2));
+    }
+    return [...byKey.values()];
   }
 
-  function refreshTeamMenu() {
-    const menu = el.querySelector('#as-team-menu');
-    if (!menu) return;
-    const opts = teamSuggestions();
-    const q = teamSearch.trim();
-    menu.hidden = !teamMenuOpen || (!opts.length && !q);
-    if (menu.hidden) return;
-    menu.innerHTML = opts.length
-      ? opts
-          .map(
-            (t) => `<button type="button" class="an-suggest" data-as-pick-team="${escapeHtml(t.key)}">
-              <span class="an-suggest-main"><strong>${escapeHtml(t.name)}</strong>
-              <span class="an-muted">${t.maps.length} ${t.maps.length === 1 ? 'map' : 'maps'}</span></span>
-            </button>`
-          )
-          .join('')
-      : `<p class="rp-typeahead-empty">No matches</p>`;
+  /** The list's search field. */
+  function teamSearchHtml() {
+    return `<input type="search" class="site-input" id="as-team-search" placeholder="Search teams"
+      spellcheck="false" autocomplete="off" aria-label="Search teams" />`;
   }
 
-  function teamStepHtml() {
-    const picked = selectedTeam();
-    const counts = state.teamKey ? mapCounts(state.teamKey) : new Map();
-    const mapOpts = [...counts.entries()]
-      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-      .map(
-        ([code, n]) =>
-          `<option value="${escapeHtml(code)}"${code === state.mapCode ? ' selected' : ''}>${escapeHtml(
-            MAPS[code]?.name || code
-          )} (${n})</option>`
+  function noTeamsHtml() {
+    return `<p class="lib-empty">No teams found</p>`;
+  }
+
+  /** Under the map cards: too few matches on the picked map. */
+  function mapWarnHtml() {
+    const n = state.mapCode ? matches().length : 0;
+    return state.mapCode && n < ANTISTRAT_MIN_MATCHES
+      ? `<p class="an-warn">Only ${n} ${n === 1 ? 'match' : 'matches'} on this map. At least ${ANTISTRAT_MIN_MATCHES} are recommended.</p>`
+      : '';
+  }
+
+  // ---- the panel's steps: drop-downs ---------------------------------------
+
+  /** The picked map's matches: all of them are in until unticked. */
+  function matchesMenuHtml() {
+    const list = matches();
+    const on = list.filter((d) => !state.excluded.has(d.id)).length;
+    const rows = [
+      stepOptionHtml({ attrs: 'data-as-match-all', checked: on === list.length, label: 'All', all: true }),
+      ...list.map((d) =>
+        stepOptionHtml({
+          attrs: `data-as-match="${escapeHtml(d.id)}"`,
+          checked: !state.excluded.has(d.id),
+          label: `${crestHtml(d.opponent, teamCrestKey(d.opponent), escapeHtml)}<span class="as-dd-name"><span class="as-dd-vs">vs</span> ${escapeHtml(
+            d.opponent
+          )}</span>`,
+          title: escapeHtml(`vs ${d.opponent}`),
+          meta: escapeHtml(shortDate(d.uploadedAt))
+        })
+      )
+    ].join('');
+    return stepMenuHtml({ key: 'matches', kind: 'matches', label: 'Matches', count: `${on} of ${list.length}`, rows });
+  }
+
+  /**
+   * Internal reports compare practice with official games; which is which is
+   * the reader's to say, because nothing in a demo knows.
+   */
+  function officialMenuHtml() {
+    const list = matches();
+    const n = list.filter((d) => state.official.has(d.id)).length;
+    const rows = list
+      .map((d) =>
+        stepOptionHtml({
+          attrs: `data-as-official="${escapeHtml(d.id)}"`,
+          checked: state.official.has(d.id),
+          label: `${crestHtml(d.opponent, teamCrestKey(d.opponent), escapeHtml)}<span class="as-dd-name"><span class="as-dd-vs">vs</span> ${escapeHtml(
+            d.opponent
+          )}</span>`,
+          title: escapeHtml(`vs ${d.opponent}`),
+          meta: escapeHtml(shortDate(d.uploadedAt))
+        })
       )
       .join('');
-    const n = state.mapCode ? matches().length : 0;
-    const warn =
-      state.mapCode && n < ANTISTRAT_MIN_MATCHES
-        ? `<p class="an-warn">Only ${n} ${n === 1 ? 'match' : 'matches'} on this map. At least ${ANTISTRAT_MIN_MATCHES} are recommended.</p>`
-        : '';
-    return `<section class="an-card as-step">
-      <header class="an-card-head"><h3 class="an-section-title">Team and map</h3></header>
-      <div class="as-step-body">
-        <div class="as-controls">
-          <div class="as-team-box" id="as-team-box">
-            ${
-              picked
-                ? `<button type="button" class="an-sel-chip" data-as-clear-team title="Change team">${escapeHtml(
-                    picked.name
-                  )} <span aria-hidden="true">×</span></button>`
-                : `${mbWrap(
-                    'search',
-                    `<input type="search" class="site-input" id="as-team-search"
-                    placeholder="Search teams…" spellcheck="false" autocomplete="off"
-                    value="${escapeHtml(teamSearch)}" aria-label="Search teams" />`
-                  )}
-                  <div class="rp-typeahead-menu as-team-menu" id="as-team-menu" hidden></div>`
-            }
-          </div>
-          ${mbWrap(
-            'map',
-            `<select class="site-select an-select" data-as-map aria-label="Map" ${
-              state.teamKey ? '' : 'disabled'
-            }>
-            <option value="">Map</option>
-            ${mapOpts}
-          </select>`
-          )}
-        </div>
-        ${warn}
-      </div>
-    </section>`;
+    return stepMenuHtml({ key: 'official', kind: 'star', label: 'Official games', count: n ? String(n) : '', rows });
   }
 
-  function matchesStepHtml() {
-    if (!state.teamKey || !state.mapCode) return '';
-    const internal = state.mode === 'internal';
-    const rows = matches()
-      .map((d) => {
-        const on = !state.excluded.has(d.id);
-        const official = state.official.has(d.id);
-        // Internal reports compare practice with official games; which is
-        // which is the reader's to say, because nothing in a demo knows.
-        const mark = internal
-          ? `<button type="button" class="as-official${official ? ' active' : ''}" data-as-official="${escapeHtml(
-              d.id
-            )}" aria-pressed="${official ? 'true' : 'false'}">Official</button>`
-          : '';
-        return `<div class="as-match${on ? '' : ' off'}">
-          <label class="as-match-pick">
-            <input type="checkbox" data-as-match="${escapeHtml(d.id)}" ${on ? 'checked' : ''} />
-            <span>${escapeHtml(matchLabel(d))}</span>
-          </label>${mark}
-        </div>`;
+  function reportSelectHtml() {
+    return stepPickHtml({
+      key: 'report',
+      kind: 'team-docs',
+      attrs: 'data-as-mode',
+      value: state.mode,
+      options: REPORT_MODES.map((m) => ({ value: m.key, label: escapeHtml(m.label) })),
+      label: 'Report',
+      disabled: state.busy
+    });
+  }
+
+  /** One menu per category group, each with its own "All". */
+  function categoryMenusHtml() {
+    const { categories, groups } = catalogue();
+    const picked = state.cats[state.mode];
+    return groups
+      .map((group) => {
+        const list = categories.filter((c) => c.group === group);
+        if (!list.length) return '';
+        const on = list.filter((c) => picked.has(c.key)).length;
+        const rows = [
+          stepOptionHtml({ attrs: `data-as-cat-all="${escapeHtml(group)}"`, checked: on === list.length, label: 'All', all: true }),
+          ...list.map((c) =>
+            stepOptionHtml({ attrs: `data-as-cat="${escapeHtml(c.key)}"`, checked: picked.has(c.key), label: escapeHtml(c.label) })
+          )
+        ].join('');
+        return stepMenuHtml({
+          key: escapeHtml(`cat:${group}`),
+          kind: 'category',
+          label: escapeHtml(group),
+          count: `${on} of ${list.length}`,
+          rows
+        });
       })
       .join('');
-    return `<section class="an-card as-step">
-      <header class="an-card-head">
-        <h3 class="an-section-title">Matches <small>${includedMatches().length} of ${matches().length}</small></h3>
-      </header>
-      <div class="as-step-body as-match-list">${rows}</div>
-    </section>`;
   }
 
-  function modeSwitchHtml() {
-    return `<div class="rv-az-seg as-mode-seg" role="group" aria-label="Report">
-      ${REPORT_MODES.map(
-        (m) =>
-          `<button type="button" class="rv-az-seg-btn${m.key === state.mode ? ' active' : ''}" data-as-mode="${m.key}"
-            aria-pressed="${m.key === state.mode ? 'true' : 'false'}">${escapeHtml(m.label)}</button>`
-      ).join('')}
-    </div>`;
+  /** Summary mode: what the sheet looks like, and the extras it carries. */
+  function summaryOptionsHtml() {
+    const style = stepPickHtml({
+      key: 'style',
+      kind: 'edit',
+      attrs: 'data-as-summary-style',
+      value: state.summaryStyle,
+      options: SUMMARY_STYLES.map((st) => ({ value: st.key, label: escapeHtml(st.label) })),
+      label: 'Style'
+    });
+    const on = (state.summaryLinks ? 1 : 0) + (state.summaryGifs ? 1 : 0);
+    const extras = stepMenuHtml({
+      key: 'extras',
+      kind: 'tune',
+      label: 'Extras',
+      count: on ? String(on) : '',
+      rows: `${stepOptionHtml({
+        attrs: 'data-as-summary-links',
+        checked: state.summaryLinks,
+        label: 'Open rounds from the summary',
+        title: 'Every heading and line links to the rounds it was written from.'
+      })}${stepOptionHtml({
+        attrs: 'data-as-summary-gifs',
+        checked: state.summaryGifs,
+        label: 'GIF highlights',
+        title: `Up to ${HIGHLIGHTS_PER_MAP} radar GIFs per map of executes, openings and retakes, also saved to Bookmarks.`
+      })}`
+    });
+    return `${style}${extras}`;
   }
 
-  function categoriesStepHtml() {
-    if ((!state.teamKey || !state.mapCode) && !queueing()) return '';
-    const { categories, groups: groupNames } = catalogue();
-    const picked = state.cats[state.mode];
-    const groups = groupNames.map((group) => {
-      const rows = categories.filter((c) => c.group === group)
-        .map(
-          (c) => `<label class="as-cat-main">
-            <input type="checkbox" data-as-cat="${escapeHtml(c.key)}" ${picked.has(c.key) ? 'checked' : ''} />
-            <span>${escapeHtml(c.label)}</span>
-          </label>`
-        )
-        .join('');
-      return `<div class="as-cat-group">
-        <p class="an-side-title">${escapeHtml(group)}</p>
-        ${rows}
-      </div>`;
-    }).join('');
-    const links =
-      state.mode === 'summary'
-        ? `<div class="as-cat-group">
-            <p class="an-side-title">Style</p>
-            ${SUMMARY_STYLES.map(
-              (s) => `<label class="as-cat-main">
-                <input type="radio" name="as-summary-style" data-as-summary-style="${s.key}" ${
-                  state.summaryStyle === s.key ? 'checked' : ''
-                } />
-                <span>${escapeHtml(s.label)}</span>
-              </label>`
-            ).join('')}
-            <p class="an-muted">Sixpack: one page per side of each map, positions, default utility, force buys, anti-ecos, the biggest tells and an empty box for notes.</p>
-          </div>
-          <div class="as-cat-group">
-            <p class="an-side-title">Checking</p>
-            <label class="as-cat-main">
-              <input type="checkbox" data-as-summary-links ${state.summaryLinks ? 'checked' : ''} />
-              <span>Open rounds from the summary</span>
-            </label>
-            <p class="an-muted">Every heading and line links to the rounds it was written from.</p>
-          </div>
-          <div class="as-cat-group">
-            <p class="an-side-title">Highlights</p>
-            <label class="as-cat-main">
-              <input type="checkbox" data-as-summary-gifs ${state.summaryGifs ? 'checked' : ''} />
-              <span>GIF highlights</span>
-            </label>
-            <p class="an-muted">Up to ${HIGHLIGHTS_PER_MAP} radar GIFs per map of executes, openings and retakes from the sheet's rounds, also saved to Bookmarks.</p>
-          </div>`
-        : '';
-    return `<section class="an-card as-step">
-      <header class="an-card-head"><h3 class="an-section-title">Categories</h3></header>
-      <div class="as-step-body">
-        ${modeSwitchHtml()}
-        <div class="as-cats">${groups}${links}</div>
+  function destHtml() {
+    if (myTeams === null) {
+      return `<p class="an-muted as-setup-note">${myTeamsError ? escapeHtml(myTeamsError) : 'Loading your teams…'}</p>`;
+    }
+    if (!myTeams.length) return `<p class="an-muted as-setup-note">You are not in a team.</p>`;
+    return stepPickHtml({
+      key: 'dest',
+      kind: 'team',
+      attrs: 'data-as-dest',
+      value: state.destTeamId,
+      options: myTeams.map((t) => ({ value: escapeHtml(t.id), label: escapeHtml(t.name) })),
+      label: 'Destination team'
+    });
+  }
+
+  function statusHtml() {
+    if (state.busy) return `<p class="as-status">${escapeHtml(state.progress || 'Scanning…')}</p>`;
+    if (state.outcome === 'ok') {
+      return `<p class="as-status ok">${escapeHtml(state.outcomeMsg)} <a href="/team/documents">Open Documents</a></p>`;
+    }
+    if (state.outcome === 'error') return `<p class="as-status error">${escapeHtml(state.outcomeMsg)}</p>`;
+    return '';
+  }
+
+  /** Matches, report and categories, where it goes, and the button. */
+  function setupHtml() {
+    const picked = Boolean(state.teamKey && state.mapCode);
+    if (!picked && !queueing()) return '';
+    const label = state.busy ? 'Analyzing…' : queueing() ? `Analyze ${state.queue.length} and save` : 'Analyze and save';
+    return `<div class="as-setup as-controls">
+      ${picked ? `<div class="rp-fbox">${matchesMenuHtml()}${state.mode === 'internal' ? officialMenuHtml() : ''}</div>` : ''}
+      <div class="rp-fbox">${reportSelectHtml()}${categoryMenusHtml()}</div>
+      ${state.mode === 'summary' ? `<div class="rp-fbox">${summaryOptionsHtml()}</div>` : ''}
+      <div class="rp-fbox">${destHtml()}</div>
+      <div class="as-go">
+        <button type="button" class="btn primary as-go-btn" data-as-generate ${canGenerate() ? '' : 'disabled'}>${label}</button>
+        ${allowanceHtml()}
       </div>
-    </section>`;
+      ${queueHtml()}
+      ${statusHtml()}
+    </div>`;
   }
 
   /** Summary mode: the queue of teams and maps that go into one document. */
@@ -461,78 +486,43 @@ export function createAntistratPanel({ escapeHtml }) {
       : '';
     return `<div class="as-queue">
       <p class="an-side-title">Queue${state.queue.length ? ` <small>${state.queue.length}</small>` : ''}</p>
-      ${rows || '<p class="an-muted">Queue several teams and maps to put them all in one document.</p>'}
+      ${rows}
       <div class="as-controls">${add}${
         state.queue.length ? `<button type="button" class="btn btn-sm" data-as-queue-clear ${state.busy ? 'disabled' : ''}>Clear queue</button>` : ''
       }</div>
     </div>`;
   }
 
-  function outputStepHtml() {
-    if ((!state.teamKey || !state.mapCode) && !queueing()) return '';
-    let dest;
-    if (myTeams === null) {
-      dest = `<p class="an-muted">${myTeamsError ? escapeHtml(myTeamsError) : 'Loading your teams…'}</p>`;
-    } else if (!myTeams.length) {
-      dest = `<p class="an-muted">You are not in a team.</p>`;
-    } else {
-      dest = `<select class="site-select an-select" data-as-dest aria-label="Destination team">
-        ${myTeams
-          .map(
-            (t) =>
-              `<option value="${escapeHtml(t.id)}"${t.id === state.destTeamId ? ' selected' : ''}>${escapeHtml(
-                t.name
-              )}</option>`
-          )
-          .join('')}
-      </select>`;
-    }
-    const status = state.busy
-      ? `<p class="as-status">${escapeHtml(state.progress || 'Scanning…')}</p>`
-      : state.outcome === 'ok'
-        ? `<p class="as-status ok">${escapeHtml(state.outcomeMsg)} <a href="/team/documents">Open Documents</a></p>`
-        : state.outcome === 'error'
-          ? `<p class="as-status error">${escapeHtml(state.outcomeMsg)}</p>`
-          : '';
-    return `<section class="an-card as-step">
-      <header class="an-card-head"><h3 class="an-section-title">Document</h3></header>
-      <div class="as-step-body">
-        <div class="as-controls">
-          ${dest}
-          <button type="button" class="btn primary btn-sm" data-as-generate ${
-            canGenerate() ? '' : 'disabled'
-          }>${state.busy ? 'Analyzing…' : queueing() ? `Analyze ${state.queue.length} and save` : 'Analyze and save'}</button>
-          ${allowanceHtml()}
-        </div>
-        ${queueHtml()}
-        ${status}
-      </div>
-    </section>`;
+  function showStatus(html) {
+    statusEl.innerHTML = html;
+    statusEl.hidden = false;
+    browser.el.hidden = true;
   }
 
   function render() {
     if (!payload) {
-      if (loadError) {
-        el.innerHTML = `<p class="view-empty">${escapeHtml(loadError)}</p>
-          <button type="button" class="btn btn-sm" data-as-retry>Retry</button>`;
-        return;
-      }
-      el.innerHTML = spinnerHtml('Loading teams…');
+      showStatus(
+        loadError
+          ? `<p class="view-empty">${escapeHtml(loadError)}</p>
+          <button type="button" class="btn btn-sm" data-as-retry>Retry</button>`
+          : spinnerHtml('Loading teams…')
+      );
       return;
     }
     if (!teams.length) {
-      el.innerHTML = `<p class="view-empty">No teams in the library yet.</p>`;
+      showStatus(`<p class="view-empty">No teams in the library yet.</p>`);
       return;
     }
-    el.innerHTML = `
-      ${lockedHtml()}
-      <div class="as-flow">
-        ${teamStepHtml()}
-        ${matchesStepHtml()}
-        ${categoriesStepHtml()}
-        ${outputStepHtml()}
-      </div>`;
-    if (teamMenuOpen) refreshTeamMenu();
+    statusEl.hidden = true;
+    statusEl.innerHTML = '';
+    browser.el.hidden = false;
+    browser.select(state.teamKey, state.mapCode);
+    // The panel: the team's maps (the browser's), then the steps for the map.
+    browser.setDetailBody(
+      state.teamKey
+        ? `${lockedHtml()}${mapWarnHtml()}${setupHtml()}`
+        : ''
+    );
   }
 
   /** Update only the status line while a scan runs; a full render would drop focus. */
@@ -793,34 +783,63 @@ export function createAntistratPanel({ escapeHtml }) {
 
   // ---- events -------------------------------------------------------------
 
-  el.addEventListener('input', (e) => {
-    if (e.target.id === 'as-team-search') {
-      teamSearch = e.target.value;
-      teamMenuOpen = true;
-      refreshTeamMenu();
-    }
-  });
+  /** A row picked in the list (or '' from the panel's close). */
+  function pickTeam(key) {
+    if (key === state.teamKey) return;
+    state.teamKey = key;
+    state.mapCode = '';
+    state.excluded.clear();
+    state.official.clear();
+    state.outcome = '';
+    render();
+  }
 
-  el.addEventListener('focusin', (e) => {
-    if (e.target.id === 'as-team-search') {
-      teamMenuOpen = true;
-      refreshTeamMenu();
-    }
-  });
-
-  document.addEventListener('click', (e) => {
-    if (!e.target.closest?.('#as-team-box') && teamMenuOpen) {
-      teamMenuOpen = false;
-      refreshTeamMenu();
-    }
-  });
+  /** A map card picked in the panel ('' when the picked one is clicked again). */
+  function pickMap(code) {
+    state.mapCode = code;
+    state.excluded.clear();
+    state.outcome = '';
+    render();
+  }
 
   el.addEventListener('change', (e) => {
     const t = e.target;
-    if (t.matches('[data-as-map]')) {
-      state.mapCode = t.value || '';
-      state.excluded.clear();
+    if (t.matches('[data-as-mode]')) {
+      if (state.busy) {
+        t.value = state.mode;
+        return;
+      }
+      state.mode = MODE_CATALOGUE[t.value] ? t.value : 'detailed';
       state.outcome = '';
+      render();
+      return;
+    }
+    if (t.matches('[data-as-match-all]')) {
+      const list = matches();
+      const allOn = list.every((d) => !state.excluded.has(d.id));
+      for (const d of list) {
+        if (allOn) state.excluded.add(d.id);
+        else state.excluded.delete(d.id);
+      }
+      render();
+      return;
+    }
+    if (t.matches('[data-as-official]')) {
+      const id = t.dataset.asOfficial;
+      if (t.checked) state.official.add(id);
+      else state.official.delete(id);
+      render();
+      return;
+    }
+    if (t.matches('[data-as-cat-all]')) {
+      const group = t.dataset.asCatAll;
+      const keys = catalogue().categories.filter((c) => c.group === group).map((c) => c.key);
+      const set = state.cats[state.mode];
+      const allOn = keys.every((k) => set.has(k));
+      for (const k of keys) {
+        if (allOn) set.delete(k);
+        else set.add(k);
+      }
       render();
       return;
     }
@@ -833,15 +852,17 @@ export function createAntistratPanel({ escapeHtml }) {
       return;
     }
     if (t.matches('[data-as-summary-style]')) {
-      state.summaryStyle = t.dataset.asSummaryStyle;
+      state.summaryStyle = SUMMARY_STYLES.some((st) => st.key === t.value) ? t.value : 'full';
       return;
     }
     if (t.matches('[data-as-summary-links]')) {
       state.summaryLinks = t.checked;
+      render();
       return;
     }
     if (t.matches('[data-as-summary-gifs]')) {
       state.summaryGifs = t.checked;
+      render();
       return;
     }
     const cat = t.closest('[data-as-cat]');
@@ -861,45 +882,6 @@ export function createAntistratPanel({ escapeHtml }) {
   el.addEventListener('click', (e) => {
     if (e.target.closest('[data-as-retry]')) {
       void load(null);
-      return;
-    }
-    const pick = e.target.closest('[data-as-pick-team]');
-    if (pick) {
-      state.teamKey = pick.dataset.asPickTeam;
-      state.mapCode = '';
-      state.excluded.clear();
-      state.official.clear();
-      state.outcome = '';
-      teamSearch = '';
-      teamMenuOpen = false;
-      render();
-      return;
-    }
-    if (e.target.closest('[data-as-clear-team]')) {
-      state.teamKey = '';
-      state.mapCode = '';
-      state.excluded.clear();
-      state.official.clear();
-      state.outcome = '';
-      render();
-      const input = el.querySelector('#as-team-search');
-      input?.focus();
-      return;
-    }
-    const modeBtn = e.target.closest('[data-as-mode]');
-    if (modeBtn) {
-      if (state.busy) return;
-      state.mode = MODE_CATALOGUE[modeBtn.dataset.asMode] ? modeBtn.dataset.asMode : 'detailed';
-      state.outcome = '';
-      render();
-      return;
-    }
-    const official = e.target.closest('[data-as-official]');
-    if (official) {
-      const id = official.dataset.asOfficial;
-      if (state.official.has(id)) state.official.delete(id);
-      else state.official.add(id);
-      render();
       return;
     }
     if (e.target.closest('[data-as-queue]')) {
@@ -980,6 +962,8 @@ export function createAntistratPanel({ escapeHtml }) {
         t2: d.t2 || '',
         name1: d.n1 || '',
         name2: d.n2 || '',
+        // Rounds won by each side, when the catalogue has the score.
+        ...(Number.isFinite(d.s1) && Number.isFinite(d.s2) ? { s1: d.s1, s2: d.s2 } : {}),
         uploadedAt: d.u || 0,
         players: seats,
         rounds: []
@@ -997,6 +981,7 @@ export function createAntistratPanel({ escapeHtml }) {
       state.mapCode = '';
       state.excluded.clear();
     }
+    browser.setEntities(teamEntities());
     render();
     ensureMyTeams();
   }
@@ -1021,7 +1006,7 @@ export function createAntistratPanel({ escapeHtml }) {
     const token = ++loadToken;
     loadError = '';
     fetching = true;
-    el.innerHTML = spinnerHtml('Loading teams…');
+    showStatus(spinnerHtml('Loading teams…'));
     try {
       // The roster catalogue, NOT the library's stats payload.
       //
@@ -1052,6 +1037,7 @@ export function createAntistratPanel({ escapeHtml }) {
     load,
     destroy() {
       loadToken += 1;
+      browser.destroy();
       el.remove();
     }
   };

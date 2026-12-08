@@ -19,6 +19,7 @@
 // ---------------------------------------------------------------------------
 
 import { COLUMN_GROUP_IDS, RATING_CORE } from '../shared/statsColumns.js';
+import { DEATH_REASONS, REASON_TEXT } from '../shared/killReasons.js';
 
 /**
  * Groups the Database asks for regardless of column choices. `roundLibrary`
@@ -47,7 +48,39 @@ export const STATS_UNUSED_GROUPS = Object.freeze(['phase', 'heldGun']);
  * `key` is the entry's identity in saved preferences. `keys` lists the table
  * column keys it controls when one entry covers several columns (multi-kills);
  * absent means the entry controls the column with its own key.
+ *
+ * `optIn` entries start OFF (the kill and death types: forty columns nobody
+ * wants all of), and `family` groups them in the picker. The stored list holds
+ * the ids switched away from their default either way, see columnOn.
  */
+
+/**
+ * The kill and death type columns (statsTables.js TYPE_COLUMNS), one entry each.
+ * @param {'death'|'kill'} side
+ */
+function typeEntries(side) {
+  return DEATH_REASONS.map((r) => {
+    const text = REASON_TEXT[r.id] || { short: r.label, about: '' };
+    const name = side === 'kill' ? r.kill || r.label : r.label;
+    return {
+      key: `${side}Type_${r.id}`,
+      label: `${side === 'kill' ? 'K' : 'D'}% ${text.short}`,
+      about:
+        side === 'kill'
+          ? `${name}: the share of the player's kills where the victim died this way. ${text.about}`
+          : `${name}: the share of the player's deaths that were this. ${text.about}`,
+      groups: ['kills', 'killReasons'],
+      optIn: true,
+      family: side === 'kill' ? 'killTypes' : 'deathTypes'
+    };
+  });
+}
+
+/** Picker sections for the opt-in families, in order. */
+export const COLUMN_FAMILIES = Object.freeze([
+  { id: 'deathTypes', title: 'Death types' },
+  { id: 'killTypes', title: 'Kill types' }
+]);
 
 const RATING_GROUPS = [...RATING_CORE, 'coreOpenings'];
 
@@ -301,6 +334,61 @@ export const PLAYER_COLUMN_INFO = [
     groups: ['awpHold']
   },
   {
+    key: 'killRating',
+    label: 'K rtg',
+    about:
+      'Kill rating, 0 to 100. Each kill is scored by what won it: aim or a read scores full, a lucky kill less, and a kill that got the killer traded scores half. Teamkills do not count.',
+    groups: ['kills', 'killReasons']
+  },
+  {
+    key: 'deathRating',
+    label: 'D rtg',
+    about:
+      'Death rating, 0 to 100. A death that got traded scores full, unless the player could have won the fight and threw it. Other deaths cost the most when positioning or timing lost the fight, less when aim did, least when it was bad luck.',
+    groups: ['kills', 'killReasons']
+  },
+  ...typeEntries('death'),
+  ...typeEntries('kill'),
+  {
+    key: 'apm',
+    label: 'APM',
+    about:
+      'Actions per minute while alive. An action is a key going down or coming up, a click, a weapon switch, scoping in or out, or the mouse starting, stopping or changing direction. Keys are read from movement, so reload and buy presses are not counted.',
+    groups: ['apm']
+  },
+  {
+    key: 'apmKill',
+    label: 'K APM',
+    about: 'Actions per minute in the 3 seconds before each kill.',
+    groups: ['apm']
+  },
+  {
+    key: 'apmDeath',
+    label: 'D APM',
+    about: 'Actions per minute in the 3 seconds before each death.',
+    groups: ['apm']
+  },
+  {
+    key: 'apmDuel',
+    label: 'Duel APM',
+    about: 'Actions per minute in duels, from first sight of the enemy to the kill.',
+    groups: ['apm']
+  },
+  {
+    key: 'apmKey',
+    label: 'kAPM',
+    about:
+      'Keyboard actions per minute while alive: W A S D, Ctrl, Shift and Space going down or up, weapon switches, and E to defuse.',
+    groups: ['apm']
+  },
+  {
+    key: 'apmMouse',
+    label: 'mAPM',
+    about:
+      'Mouse actions per minute while alive: clicks, scoping in or out, planting, and the mouse starting, stopping or changing direction. kAPM and mAPM add up to APM.',
+    groups: ['apm']
+  },
+  {
     key: 'avgDominance',
     label: 'Dom',
     about:
@@ -432,6 +520,23 @@ export function columnPrefId(table, key) {
   return `${table}:${key}`;
 }
 
+/** The picker entry behind a preference id, or null. */
+export function columnEntry(id) {
+  return ENTRY_INDEX.get(id) || null;
+}
+
+/**
+ * Is this entry showing? The stored list names the entries switched away from
+ * their default: off for an ordinary column, on for an opt-in one.
+ * @param {string} id  preference id
+ * @param {Set<string>} stored
+ */
+export function columnOn(id, stored) {
+  const info = ENTRY_INDEX.get(id);
+  if (!info) return false;
+  return info.optIn ? stored.has(id) : !stored.has(id);
+}
+
 /** Drop unknown ids so a stale saved preference cannot wedge the picker. */
 export function normalizeDisabledColumns(raw) {
   if (!Array.isArray(raw)) return [];
@@ -450,8 +555,9 @@ export function normalizeDisabledColumns(raw) {
 export function hiddenColumnKeys(disabled) {
   const players = new Set();
   const teams = new Set();
-  for (const id of normalizeDisabledColumns(disabled)) {
-    const info = ENTRY_INDEX.get(id);
+  const stored = new Set(normalizeDisabledColumns(disabled));
+  for (const [id, info] of ENTRY_INDEX) {
+    if (columnOn(id, stored)) continue;
     const into = id.startsWith('teams:') ? teams : players;
     for (const k of info.keys || [info.key]) into.add(k);
   }
@@ -488,10 +594,10 @@ export function dropHiddenColumns({ columns, fixedCount }, hiddenKeys) {
  * @returns {string[]} sorted group ids
  */
 export function databaseColumnGroups(disabled) {
-  const off = new Set(normalizeDisabledColumns(disabled));
+  const stored = new Set(normalizeDisabledColumns(disabled));
   const wanted = new Set(STATS_ALWAYS_GROUPS);
   for (const [id, info] of ENTRY_INDEX) {
-    if (off.has(id)) continue;
+    if (!columnOn(id, stored)) continue;
     for (const g of info.groups) wanted.add(g);
   }
   const core = new Set(RATING_CORE);

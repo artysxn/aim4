@@ -9,6 +9,7 @@
 
 import { icon as dsIcon } from '../ui/icons.js';
 import { mapCountHtml, mapEmptyClass, pagerNavHtml } from '../ui/controls.js';
+import { crestColors, crestInitials } from '../ui/crest.js';
 import { selectionActive, selectionFromParams, selectionToParams } from '../replays/stats/zoneSelection.js';
 import { rosterMapCounts } from '../replays/shared/rosterQuery.js';
 import { fileForRound, readViewerLink, viewerHref } from '../replays/shared/viewerLink.js';
@@ -73,6 +74,7 @@ import commentsIcon from '../icons/demos_comments.svg?raw';
 import bookmarkIcon from '../icons/demos_bookmarks_added.svg?raw';
 import { mbIcon, mbWrap } from '../icons/menubuttons.js';
 import { cutsPickerHtml, cutsTeams } from '../replays/viewer/killCutsPicker.js';
+import { cutKind, readCutsList } from '../replays/shared/killCuts.js';
 import { spinnerHtml, watchSlowLoad } from '../lib/spinner.js';
 import { yieldToPaint } from '../lib/frameBudget.js';
 import { createRangeSlider } from '../lib/rangeSlider.js';
@@ -418,31 +420,6 @@ export function initReplaysView({ auth = null, escapeHtml, pathForPage = null, o
 
   // ---- demo list helpers --------------------------------------------------
 
-  const TEAM_COLOR_KEY = 'aim4.teamColors';
-
-  /** @type {Record<string, { h: number, s: number, v: number }> | null} */
-  let teamColorCache = null;
-
-  function loadTeamColors() {
-    if (teamColorCache) return teamColorCache;
-    try {
-      const raw = localStorage.getItem(TEAM_COLOR_KEY);
-      teamColorCache = raw ? JSON.parse(raw) : {};
-      if (!teamColorCache || typeof teamColorCache !== 'object') teamColorCache = {};
-    } catch {
-      teamColorCache = {};
-    }
-    return teamColorCache;
-  }
-
-  function saveTeamColors() {
-    try {
-      localStorage.setItem(TEAM_COLOR_KEY, JSON.stringify(loadTeamColors()));
-    } catch {
-      /* quota / private mode */
-    }
-  }
-
   /**
    * Stable id for a team's crest colors — preferred by display name so the
    * palette survives cluster-key reshuffles as the library grows.
@@ -472,38 +449,13 @@ export function initReplaysView({ auth = null, escapeHtml, pathForPage = null, o
     return 'unknown';
   }
 
-  /** HSV → CSS hsl(); s/v are 0–100. */
-  function hslCss(h, s, v) {
-    return `hsl(${Math.round(h)} ${Math.round(s)}% ${Math.round(v)}%)`;
-  }
-
-  /**
-   * Persistent random crest palette per team.
-   * BG: H 0–360, S 25–90%, V 15–30%. Text: same H, S 30%, V 90%.
-   */
+  // Crest palette and letters are shared with the Pattern Finder lists.
   function teamCrestColors(key) {
-    const store = loadTeamColors();
-    let c = store[key];
-    if (!c || !Number.isFinite(c.h)) {
-      c = {
-        h: Math.random() * 360,
-        s: 25 + Math.random() * 65,
-        v: 15 + Math.random() * 15
-      };
-      store[key] = c;
-      saveTeamColors();
-    }
-    return {
-      bg: hslCss(c.h, c.s, c.v),
-      fg: hslCss(c.h, 30, 90)
-    };
+    return crestColors(key);
   }
 
   function initials(name) {
-    const s = String(name || '?').trim();
-    const parts = s.split(/\s+/).filter(Boolean);
-    if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
-    return s.slice(0, 2).toUpperCase() || '?';
+    return crestInitials(name);
   }
 
   const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -1258,7 +1210,7 @@ export function initReplaysView({ auth = null, escapeHtml, pathForPage = null, o
     if (!cutsPop) return;
     const kindBtn = e.target.closest('[data-kc-kind]');
     if (kindBtn) {
-      cutsPop.kind = kindBtn.dataset.kcKind === 'deaths' ? 'deaths' : 'kills';
+      cutsPop.kind = cutKind(kindBtn.dataset.kcKind);
       renderCutsPop();
       return;
     }
@@ -5290,7 +5242,11 @@ export function initReplaysView({ auth = null, escapeHtml, pathForPage = null, o
         ? rounds.map((r) => ({ ...r, team1: shortId(r.team1), team2: shortId(r.team2) }))
         : rounds;
       // A moment names one round, so it only rides along on a single-round open.
-      launchViewer(list2, analyzer ? 'analyzer' : 'timeline', opts.focusName || title, {
+      const cutsTitle = opts.cuts?.who?.name
+        ? `${opts.cuts.who.name}: ${rounds.length} ${rounds.length === 1 ? 'round' : 'rounds'}`
+        : '';
+      launchViewer(list2, analyzer ? 'analyzer' : 'timeline', cutsTitle || opts.focusName || title, {
+        cuts: analyzer ? null : opts.cuts || null,
         startAt: !analyzer && rounds.length === 1 ? startAt : null,
         focusTeam: analyzer ? focusIds[0] || '' : '',
         focusTeamIds: analyzer ? focusIds : [],
@@ -5643,7 +5599,7 @@ export function initReplaysView({ auth = null, escapeHtml, pathForPage = null, o
       // /demos, and re-entering the view must not reopen what was closed.
       if (page === 'library') {
         if (params.rounds) {
-          const key = `rounds:${params.rounds}:${params.mode || ''}`;
+          const key = `rounds:${params.rounds}:${params.mode || ''}:${params.cut || ''}:${params.at || ''}`;
           if (key !== openedRound) {
             openedRound = key;
             const files = String(params.rounds)
@@ -5658,6 +5614,8 @@ export function initReplaysView({ auth = null, escapeHtml, pathForPage = null, o
               .filter(Boolean);
             openSharedRounds(files, null, {
               mode: params.mode === 'analyzer' ? 'analyzer' : '',
+              // Some of one player's kills or deaths (a KD Matrix category).
+              cuts: params.mode === 'analyzer' ? null : readCutsList(params, files),
               focusTeamIds: String(params.team || '')
                 .split(',')
                 .map((s) => s.trim())

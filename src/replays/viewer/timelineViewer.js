@@ -93,7 +93,15 @@ import { icon as dsIcon } from '../../ui/icons.js';
 import { createSettings3d, CAMERAS } from './settings3d.js';
 import { sharedSettings } from '../../core/SettingsManager.js';
 import { createViewerKeys, primeLayout, KEY_ACTIONS } from './viewerKeys.js';
-import { cutIndexAt, cutTotals, nextCut, playerSlotIn, roundCuts, stepCutRound } from '../shared/killCuts.js';
+import {
+  cutIndexAt,
+  cutKind,
+  cutTotals,
+  nextCut,
+  playerSlotIn,
+  roundCuts,
+  stepCutRound
+} from '../shared/killCuts.js';
 import { cutsPickerHtml, cutsTeams } from './killCutsPicker.js';
 
 const SPEEDS = [0.25, 0.5, 1, 2, 4];
@@ -1665,9 +1673,9 @@ export function createTimelineViewer({
     renderRoundStrip();
     // Opened from a match row's skull: start on the picked player's first kill or death.
     if (startCuts?.who) {
-      cutsKind = startCuts.kind === 'deaths' ? 'deaths' : 'kills';
+      cutsKind = cutKind(startCuts.kind);
       openCutsPanel();
-      await applyCuts({ who: startCuts.who, kind: cutsKind }, { jump: false });
+      await applyCuts({ who: startCuts.who, kind: cutsKind, at: startCuts.at || null }, { jump: false });
       if (destroyed) return;
       const first = cuts ? nextCut(cuts.byIndex, -1, -Infinity) : null;
       if (first) {
@@ -4924,7 +4932,10 @@ export function createTimelineViewer({
     renderCutsPanel('Reading rounds');
     const metas = await metasForCuts();
     if (destroyed || ask !== cutsAsk) return;
-    const byIndex = metas.map((m, i) => (m ? roundCuts(m, pick.who, pick.kind, sequence.at(i)?.timing) : []));
+    // `at`: some moments per round file (a KD Matrix category), not every kill.
+    const byIndex = metas.map((m, i) =>
+      m ? roundCuts(m, pick.who, pick.kind, sequence.at(i)?.timing, pick.at ? pick.at[files[i]] || [] : null) : []
+    );
     const { count, rounds: withCuts } = cutTotals(byIndex);
     if (!count) {
       cuts = null;
@@ -4934,7 +4945,7 @@ export function createTimelineViewer({
       syncCutsBtn();
       return;
     }
-    cuts = { who: pick.who, kind: pick.kind, byIndex, count, rounds: withCuts };
+    cuts = { who: pick.who, kind: pick.kind, at: pick.at || null, byIndex, count, rounds: withCuts };
     cutsSkip = true;
     cutsEnded = false;
     // A new pick watches its player at once, even inside the same moment.
@@ -4975,7 +4986,7 @@ export function createTimelineViewer({
   cutsPanel.addEventListener('click', (e) => {
     const kindBtn = e.target.closest('[data-kc-kind]');
     if (kindBtn) {
-      const kind = kindBtn.dataset.kcKind === 'deaths' ? 'deaths' : 'kills';
+      const kind = cutKind(kindBtn.dataset.kcKind);
       if (kind === cutsKind) return;
       cutsKind = kind;
       if (cuts) void applyCuts({ who: cuts.who, kind });

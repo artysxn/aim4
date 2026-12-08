@@ -8,8 +8,9 @@ import { createPacker } from './statsHotStore.js';
 import { loadSnapshot, saveSnapshot } from './statsHotSnapshot.js';
 import {
   aggregateHot,
+  aggregateHotAsync,
   aggregateHotMatches,
-  aggregateTeamsHot,
+  aggregateTeamsHotAsync,
   attachRolesHot,
   filterRolesHot
 } from './statsHotAggregate.js';
@@ -17,6 +18,8 @@ import { STATS_VERSION, loadStoredEntry } from './statsIndex.js';
 import { AIM_MOTION_VERSION } from '../../src/replays/shared/aimMotion.js';
 import { benchmarksFor } from './aimBenchmarks.js';
 import { attachExpectedRatings } from '../../src/replays/shared/expectedRating.js';
+import { hasRankFilter } from '../../src/replays/shared/vrsRanks.js';
+import { loadGlobalRanks } from './teamStandingsDb.js';
 
 /**
  * @type {Map<string, {
@@ -696,13 +699,106 @@ export function visibilityMask(store, allowedIds) {
 }
 
 /**
+ * Finished tables, per query.
+ *
+ * Every Database request used to run the whole aggregate again: a page turn, a
+ * re-sort, the "still refreshing?" poll (a full pass to read one flag), and the
+ * two or three identical requests one filter change fires. At five thousand
+ * demos that is a measured 225-310 ms of the only thread per request. The
+ * answer depends on nothing but what the key below pins:
+ *
+ *   - the store object (a rebuild, a heal or a snapshot load makes a new one),
+ *   - the visibility mask, bit for bit (which also carries dead-marking), so a
+ *     cached answer can never reach a caller who may see a different library,
+ *   - the benchmarks object and, for a rank filter, the rank table,
+ *   - `namesGen`, bumped when a rename patches team names in place,
+ *   - the filter and which tables were asked for.
+ *
+ * Bounded by an estimate of the rows held, not by entries: one unfiltered
+ * player table on a big library is tens of megabytes.
+ */
+const TABLE_CACHE_ROW_BYTES = 8 * 1024;
+const TABLE_CACHE_MAX_ENTRIES = 32;
+const tableCacheBudget = () =>
+  Math.max(0, Number(process.env.AIM4_TABLE_CACHE_MB ?? 160)) * 1024 * 1024;
+/** @type {Map<string, { players: object[], teams: object[]|null, maps: string[], bytes: number }>} */
+const tableCache = new Map();
+/** Questions being answered right now, so identical requests share one pass. */
+const tableInflight = new Map();
+let tableCacheBytes = 0;
+let tableCacheStore = null;
+let namesGen = 0;
+const objectIds = new WeakMap();
+let objectSerial = 0;
+const idOf = (obj) => {
+  if (!obj || typeof obj !== 'object') return '-';
+  let id = objectIds.get(obj);
+  if (!id) objectIds.set(obj, (id = ++objectSerial));
+  return id;
+};
+
+/** The mask, exactly, in an eighth of its length: one bit per demo. */
+function maskKey(mask) {
+  if (!mask) return 'all';
+  const bits = Buffer.alloc(Math.ceil(mask.length / 8));
+  for (let i = 0; i < mask.length; i++) if (mask[i]) bits[i >> 3] |= 1 << (i & 7);
+  return `${mask.length}:${bits.toString('base64')}`;
+}
+
+function dropTableCache() {
+  tableCache.clear();
+  tableCacheBytes = 0;
+}
+
+function tableCacheGet(store, key) {
+  if (tableCacheStore !== store) {
+    // Answers about an older store are never asked for again: free them now.
+    dropTableCache();
+    tableCacheStore = store;
+    return null;
+  }
+  const hit = tableCache.get(key);
+  if (!hit) return null;
+  tableCache.delete(key);
+  tableCache.set(key, hit); // most recently used last
+  return hit;
+}
+
+function tableCachePut(key, value) {
+  const rows = (value.players?.length || 0) + (value.teams?.length || 0);
+  const bytes = rows * TABLE_CACHE_ROW_BYTES;
+  const budget = tableCacheBudget();
+  if (bytes > budget) return;
+  while (tableCache.size && (tableCacheBytes + bytes > budget || tableCache.size >= TABLE_CACHE_MAX_ENTRIES)) {
+    const [oldest, old] = tableCache.entries().next().value;
+    tableCache.delete(oldest);
+    tableCacheBytes -= old.bytes;
+  }
+  tableCache.set(key, { ...value, bytes });
+  tableCacheBytes += bytes;
+}
+
+/** For diagnostics and tests. */
+export function hotTableCacheStatus() {
+  return {
+    entries: tableCache.size,
+    bytes: tableCacheBytes,
+    budget: tableCacheBudget()
+  };
+}
+
+/**
  * Both tables under one filter.
  *
  * The team table needs the player table anyway (its average rating and hover
  * breakdown are built from it), so asking for both costs one pass, not two.
  *
+ * Answers come from the table cache above when the same question was asked of
+ * the same store. The arrays handed back are fresh each call; the row objects
+ * are shared between callers and must be treated as read-only.
+ *
  * @param {object[]} records   the whole library, so every caller shares a store
- * @param {{ allowedIds?: Set<string>, teams?: boolean }} [opts]
+ * @param {{ allowedIds?: Set<string>, teams?: boolean, roles?: boolean, cache?: boolean }} [opts]
  */
 export async function hotTables(io, user, records, filter = {}, opts = {}) {
   const store = await getHotStore(io, user, records, opts);
@@ -715,25 +811,68 @@ export async function hotTables(io, user, records, filter = {}, opts = {}) {
   // showed the full one; scoring it against anything but the measured
   // benchmarks would reintroduce that disagreement in a subtler form.
   const bench = benchmarksFor(user, store);
-  let players = aggregateHot(store, filter, allow, bench.anchors);
-  // Roles ride along whenever the caller asked for them or is filtering on
-  // them. Teams are built from the UNFILTERED player rows on purpose: a team's
-  // numbers are the whole side's, and narrowing to one role would quietly turn
-  // the Teams tab into "these teams, counting only their AWPers".
-  const teams =
-    opts.teams === false ? null : aggregateTeamsHot(store, filter, players, allow);
-  if (opts.roles || filter.role) {
-    players = attachRolesHot(store, filter, allow, players);
-    if (filter.role) players = filterRolesHot(players, filter.role);
+  const wantTeams = opts.teams !== false;
+  const wantRoles = Boolean(opts.roles || filter.role);
+  const key = [
+    idOf(store),
+    namesGen,
+    idOf(bench),
+    hasRankFilter(filter) ? idOf(loadGlobalRanks()) : '-',
+    wantTeams ? 't' : '-',
+    wantRoles ? 'r' : '-',
+    JSON.stringify(filter),
+    maskKey(allow)
+  ].join('|');
+  const useCache = opts.cache !== false;
+  const own = (t) => ({
+    players: t.players.slice(),
+    teams: t.teams ? t.teams.slice() : null,
+    maps: t.maps.slice()
+  });
+  const cached = useCache ? tableCacheGet(store, key) : null;
+  if (cached) return own(cached);
+
+  let job = useCache ? tableInflight.get(key) : null;
+  if (!job) {
+    job = (async () => {
+      // In slices: a full pass is a quarter of a second on a big library, and
+      // the rest of the site should not stand still for it.
+      let players = await aggregateHotAsync(store, filter, allow, bench.anchors);
+      // Roles ride along whenever the caller asked for them or is filtering on
+      // them. Teams are built from the UNFILTERED player rows on purpose: a
+      // team's numbers are the whole side's, and narrowing to one role would
+      // quietly turn the Teams tab into "these teams, counting only their AWPers".
+      const teams = wantTeams ? await aggregateTeamsHotAsync(store, filter, players, allow) : null;
+      if (wantRoles) {
+        players = attachRolesHot(store, filter, allow, players);
+        if (filter.role) players = filterRolesHot(players, filter.role);
+      }
+      if (teams) attachExpectedRatings(players, teams);
+      else {
+        for (const p of players) delete p.clubGames;
+      }
+      // The filter bar's map list comes from the library, not from the filtered
+      // result — otherwise picking a map would leave you unable to pick another.
+      const maps = [...store.maps.values].filter(Boolean).sort();
+      const tables = { players, teams, maps };
+      // Only if the store this answers about is still the one being asked
+      // about; an answer about a store swapped out meanwhile is garbage.
+      if (useCache && (tableCacheStore === store || tableCacheStore === null)) {
+        tableCacheStore = store;
+        tableCachePut(key, tables);
+      }
+      return tables;
+    })();
+    if (useCache) {
+      tableInflight.set(key, job);
+      job
+        .finally(() => {
+          if (tableInflight.get(key) === job) tableInflight.delete(key);
+        })
+        .catch(() => {});
+    }
   }
-  if (teams) attachExpectedRatings(players, teams);
-  else {
-    for (const p of players) delete p.clubGames;
-  }
-  // The filter bar's map list comes from the library, not from the filtered
-  // result — otherwise picking a map would leave you unable to pick another.
-  const maps = [...store.maps.values].filter(Boolean).sort();
-  return { players, teams, maps };
+  return own(await job);
 }
 
 /**
@@ -812,6 +951,10 @@ export function patchHotStoreTeamNames(io, user, records) {
   }
   if (n) {
     hit.builtAt = Date.now();
+    // The names changed under the same store object: cached tables keyed on
+    // that object would still show the old ones.
+    namesGen += 1;
+    dropTableCache();
     scheduleSnapshotWrite(io, user);
   }
   return n;
@@ -901,6 +1044,8 @@ export function refreshHotStore() {
  */
 export function invalidateHotStore() {
   cache.clear();
+  dropTableCache();
+  tableCacheStore = null;
   // The cooldown is a brake on retrying a build that just failed. Dropping the
   // store is a deliberate "build it again", so it must not be held behind a
   // failure the caller has, by definition, already responded to.

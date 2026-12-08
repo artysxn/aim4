@@ -6,6 +6,8 @@ import {
   audibleRange,
   curveGain,
   eventFiles,
+  hasSilencer,
+  impactEvent,
   mixGain,
   occlusionBands,
   resolveVoices,
@@ -19,6 +21,9 @@ const manifest = {
   weapons: {
     ak47: { single: 'Weapon_AK47.Single' },
     m4a1_silencer: { single: 'Weapon_M4A1.Single', silenced: 'Weapon_M4A1.Silenced' },
+    // As cs3d:sounds v4 packed it: the weapon table gives the M4A4 the
+    // M4A1-S's silenced event too.
+    m4a1: { single: 'Weapon_M4A4.Single', silenced: 'Weapon_M4A1.Silenced' },
     awp: { single: 'Weapon_AWP.Single', zoomIn: 'Weapon_AWP.Zoom', zoomOut: 'Weapon_AWP.ZoomOut' }
   },
   events: {
@@ -74,7 +79,19 @@ assert.equal(audibleRange([]), Infinity);
 
 assert.equal(shotEvent(manifest, 'ak47'), 'Weapon_AK47.Single');
 assert.equal(shotEvent(manifest, 'm4a1_silencer'), 'Weapon_M4A1.Silenced', 'a silenced gun is assumed silenced');
+assert.equal(shotEvent(manifest, 'm4a1'), 'Weapon_M4A4.Single', 'the M4A4 has no silencer, whatever the table lists');
 assert.equal(shotEvent(manifest, 'knife_karambit'), '');
+assert.equal(hasSilencer('usp_silencer'), true);
+assert.equal(hasSilencer('m4a1'), false);
+assert.equal(hasSilencer(''), false);
+
+const impacts = { impacts: { default: 'Default.BulletImpact', concrete: 'Concrete.BulletImpact', no_decal: '' } };
+assert.equal(impactEvent(impacts, 'concrete'), 'Concrete.BulletImpact');
+assert.equal(impactEvent(impacts, 'Concrete'), 'Concrete.BulletImpact', 'surface names are matched without case');
+assert.equal(impactEvent(impacts, 'vrf_unknown_key_2838185980'), 'Default.BulletImpact', 'an unknown surface sounds like the default');
+assert.equal(impactEvent(impacts, 'no_decal'), '', 'a surface the game leaves silent stays silent');
+assert.equal(impactEvent(impacts, undefined), 'Default.BulletImpact');
+assert.equal(impactEvent({}, 'concrete'), '', 'an older pack has no impact sounds');
 assert.equal(shotEvent(null, 'ak47'), '');
 
 assert.deepEqual(

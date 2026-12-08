@@ -40,6 +40,7 @@ import {
   ViewModelAssets,
   ViewModel,
   createViewModelPass,
+  muzzleToWorldView,
   VIEWMODEL_ENV_INTENSITY,
   VIEWMODEL_SUN,
   VIEWMODEL_MAP_LIGHT
@@ -98,7 +99,7 @@ import {
   scaledAimPunch,
   scaledCameraPunch
 } from '../../cs3d/demoHits.js';
-import { demoSprayPunch, shotsByPlayer } from '../../cs3d/demoRecoil.js';
+import { demoShotPunch, demoSprayPunch, shotsByPlayer } from '../../cs3d/demoRecoil.js';
 import { canSpectateSlot, DEATH_FOLLOW_SECONDS, deathFollowShouldSnap, nextCamMode, nextFollowSlot } from './view3dFollow.js';
 import { keysAt } from './keypresses.js';
 import { createDemoAimAnalytics, smokesAt, throughSmoke } from './demoAimAnalytics.js';
@@ -511,6 +512,13 @@ export function createView3d({ slug, onModeChange, onFailed = null, onSettingsCh
   let _flashShown = 0;
   let demoFireWeapon = '';
   let shotShooterSlot = -1;
+  /**
+   * Tracers of the watched player's own shots, waiting for the frame's camera
+   * and gun to be posed: they start at the muzzle on screen (flushOwnTracers).
+   */
+  const ownTracers = [];
+  /** Seconds from now the impacts of the shot being traced fall at (soundDelay). */
+  let impactDelay = 0;
 
   // ---- keypress overlay -----------------------------------------------------
   //
@@ -819,7 +827,10 @@ export function createView3d({ slug, onModeChange, onFailed = null, onSettingsCh
       interactives: null,
       traces: false,
       hitTargets: (from, to) => hitTargets(from, to),
-      onImpact: ({ point, normal, surface, dir }) => decals?.add({ point, normal, surface, dir })
+      onImpact: ({ point, normal, surface, dir }) => {
+        decals?.add({ point, normal, surface, dir });
+        soundImpact(point, normal, surface);
+      }
     });
     worldShots = new Shooting({
       getWeapon: () => vmAssets.stats?.(demoFireWeapon) || null,
@@ -909,6 +920,7 @@ export function createView3d({ slug, onModeChange, onFailed = null, onSettingsCh
       onPhys: (collider) => {
         soundRays = collider ? createRayWorld(collider, interactives?.movers, { flash: true, Ray: THREE.Ray }) : null;
         demoAudio?.setOcclusionTest(soundRays ? occludedShare : null);
+        demoAudio?.preloadSurfaces(collider?.surfaces || null);
         interactives?.setCollider(collider);
         player.setCollider(collider, interactives?.movers);
         dropped?.setCollider(collider, interactives?.movers);
@@ -1229,6 +1241,10 @@ export function createView3d({ slug, onModeChange, onFailed = null, onSettingsCh
         get dropped() {
           return dropped;
         },
+        /** Bullet streaks in flight. */
+        get tracers() {
+          return tracers;
+        },
         stamp: frameStamp,
         bodies,
         viewModel,
@@ -1446,14 +1462,9 @@ export function createView3d({ slug, onModeChange, onFailed = null, onSettingsCh
    * the same kick as playing through.
    */
   function povSprayPunch(tick, rate) {
-    const shots = frame?.events?.shots || null;
-    if (shots !== sprayShotsOf) {
-      sprayShotsOf = shots;
-      sprayShots = shotsByPlayer(shots);
-    }
+    const lists = shotLists();
     const id = (frame?.players || []).find((p) => p.slot === povSlot)?.id;
-    const statsOf = (w) => vmAssets.stats?.(bareWeapon(w) || String(w || '').replace(/^weapon_/, '')) || null;
-    return demoSprayPunch(id != null ? sprayShots.get(id) : null, tick, rate, statsOf, _spray);
+    return demoSprayPunch(id != null ? lists.get(id) : null, tick, rate, statsOfShot, _spray);
   }
 
   /**
@@ -1523,19 +1534,62 @@ export function createView3d({ slug, onModeChange, onFailed = null, onSettingsCh
     blood?.attach(world);
   }
 
-  function muzzleOf(eye, pitchDeg, yawDeg) {
+  /**
+   * Where a shot leaves a player's gun as the world sees it, SOURCE frame.
+   *
+   * `at` is the weapon's own `m_vecMuzzlePos0` (weapons.vdata, the weapons
+   * pack's `muzzle`): forward, left, up from the eye in the view's frame. An
+   * AK's is 37 forward, 5 right, 3.4 down; a Glock's 22, 3, 2. A rifle's
+   * stands in when the pack has none.
+   */
+  const MUZZLE_FALLBACK = [37, -5, -3.4];
+  function muzzleOf(eye, pitchDeg, yawDeg, at = null) {
     const p = (pitchDeg * Math.PI) / 180;
     const y = (yawDeg * Math.PI) / 180;
-    const f = [Math.cos(p) * Math.cos(y), Math.cos(p) * Math.sin(y), -Math.sin(p)];
-    const r = [Math.sin(y), -Math.cos(y), 0];
-    const FORWARD = 20;
-    const RIGHT = 5;
-    const DOWN = 4;
+    const sp = Math.sin(p);
+    const cp = Math.cos(p);
+    const sy = Math.sin(y);
+    const cy = Math.cos(y);
+    // Source's AngleVectors with roll 0: forward, right, up.
+    const f = [cp * cy, cp * sy, -sp];
+    const r = [sy, -cy, 0];
+    const u = [sp * cy, sp * sy, cp];
+    const m = Array.isArray(at) && at.length >= 3 && at.every(Number.isFinite) ? at : MUZZLE_FALLBACK;
+    const [fwd, left, up] = m;
     return {
-      x: eye.x + f[0] * FORWARD + r[0] * RIGHT,
-      y: eye.y + f[1] * FORWARD + r[1] * RIGHT,
-      z: eye.z + f[2] * FORWARD - DOWN
+      x: eye.x + f[0] * fwd - r[0] * left + u[0] * up,
+      y: eye.y + f[1] * fwd - r[1] * left + u[1] * up,
+      z: eye.z + f[2] * fwd - r[2] * left + u[2] * up
     };
+  }
+
+  /** Every player's shots in tick order, kept in step with the round's list. */
+  function shotLists() {
+    const shots = frame?.events?.shots || null;
+    if (shots !== sprayShotsOf || !sprayShots) {
+      sprayShotsOf = shots;
+      sprayShots = shotsByPlayer(shots);
+    }
+    return sprayShots;
+  }
+
+  const statsOfShot = (w) => vmAssets.stats?.(bareWeapon(w) || String(w || '').replace(/^weapon_/, '')) || null;
+  const _shotPunch = { aim: [0, 0, 0], camera: [0, 0, 0], viewPunch: [0, 0] };
+
+  /**
+   * The angles a shot's bullet left along, Source degrees: the eye angles the
+   * demo stores plus the shooter's aim punch at that moment (their spray so
+   * far through CS2's recoil model, weapon_recoil_scale included; see
+   * demoShotPunch). Without the punch every bullet of a spray went to the
+   * crosshair, and its tracer and hole with it, where CS2's climb with the
+   * pattern. Spread is not added: its random seed is not in a demo.
+   */
+  function shotAngles(sh) {
+    const list = shotLists()?.get(sh.player);
+    const i = list ? list.indexOf(sh) : -1;
+    if (i >= 0) demoShotPunch(list, i, frame.tickRate || 64, statsOfShot, _shotPunch);
+    else _shotPunch.aim.fill(0);
+    return { pitch: (sh.pitch || 0) + _shotPunch.aim[0], yaw: (sh.yaw || 0) + _shotPunch.aim[1] };
   }
 
   function samplePovAt(tick) {
@@ -1594,15 +1648,53 @@ export function createView3d({ slug, onModeChange, onFailed = null, onSettingsCh
     }
     const eyeH = EYE_STAND + (EYE_DUCK - EYE_STAND) * duck;
     const eye = { x: sh.x, y: sh.y, z: (sh.z || 0) + eyeH };
-    const pitch = sh.pitch || 0;
-    const yaw = sh.yaw || 0;
+    const { pitch, yaw } = shotAngles(sh);
+    // Demo seconds since the shot: the frame learns of it late, and the tracer
+    // and the impact sounds are placed at its own moment within the frame.
+    const back = Number.isFinite(sh.tick) ? Math.max(0, (frame.tick - sh.tick) / (frame.tickRate || 64)) : 0;
+    impactDelay = soundDelay(back);
     const result = shooting.fire(eye, bulletDirection(pitch, yaw));
-    const muzzle = muzzleOf(eye, pitch, yaw);
-    if (result?.end) tracers?.fire({ from: muzzle, to: result.end, weapon: stats });
+    impactDelay = 0;
+    const muzzle = muzzleOf(eye, pitch, yaw, stats.muzzle);
+    if (result?.end && tracers) {
+      // How far into its flight the streak is when the next frame draws it:
+      // that frame's update adds every step taken since the last draw
+      // (demoAnimDt), so the part of it before this shot is taken off here.
+      const age = back - demoAnimDt;
+      const own = mode === 'pov' && shotShooterSlot >= 0 && shotShooterSlot === povSlot;
+      // The watched player's own streak leaves the gun on screen, which is
+      // only posed later in the frame (flushOwnTracers).
+      if (own) ownTracers.push({ to: result.end, weapon: stats, age, fallback: muzzle });
+      else tracers.fire({ from: muzzle, to: result.end, weapon: stats, age });
+    }
     muzzleFlash(dynamicLights, muzzle, weaponName, eye);
     shotShooterSlot = -1;
     demoFireWeapon = '';
     return result;
+  }
+
+  const _vmMuzzle = new THREE.Vector3();
+  /**
+   * Send the watched player's own tracers, from the muzzle of the gun on
+   * screen: CS2 starts a first-person tracer at the viewmodel's `muzzle`
+   * attachment, carried from the viewmodel's field of view into the world's
+   * (FormatViewModelAttachment), so it leaves the barrel you see. Called once
+   * the camera and the gun are posed for the frame. With the gun hidden
+   * (a scope's lens, a zoom) the world muzzle stands in.
+   */
+  function flushOwnTracers() {
+    if (!ownTracers.length) return;
+    const list = ownTracers.splice(0);
+    if (!tracers) return;
+    let from = null;
+    if (mode === 'pov' && vmPass && viewModel.ready && viewModel.visible && viewModel.muzzleView(_vmMuzzle)) {
+      muzzleToWorldView(_vmMuzzle, vmPass.camera.fov, camera.fov);
+      camera.updateMatrixWorld();
+      _vmMuzzle.applyMatrix4(camera.matrixWorld);
+      // Scene (x, y, z) is Source (x, -z, y).
+      from = { x: _vmMuzzle.x, y: -_vmMuzzle.z, z: _vmMuzzle.y };
+    }
+    for (const t of list) tracers.fire({ from: from || t.fallback, to: t.to, weapon: t.weapon, age: t.age });
   }
 
   // ---- sound ----------------------------------------------------------------
@@ -1617,6 +1709,7 @@ export function createView3d({ slug, onModeChange, onFailed = null, onSettingsCh
       demoAudio = new DemoAudio();
       demoAudio.setOcclusionTest(soundRays ? occludedShare : null);
       demoAudio.setScrubbing(scrubbing);
+      demoAudio.preloadSurfaces(pack?.collider?.surfaces || null);
     }
     demoAudio.setVolume(replayVolume());
     demoAudio.resume();
@@ -1684,6 +1777,23 @@ export function createView3d({ slug, onModeChange, onFailed = null, onSettingsCh
     // The shooter's feet: the sound event carries the muzzle's height itself.
     const back = Number.isFinite(sh.tick) ? (frame.tick - sh.tick) / (frame.tickRate || 64) : 0;
     demoAudio.shot(weapon, own ? null : { x: sh.x, y: sh.z || 0, z: -sh.y }, soundDelay(back));
+  }
+
+  /**
+   * A bullet of the shot being traced hit a wall: the surface's own impact
+   * sound, where it hit. Point and normal in the SOURCE frame, as the trace
+   * reports them. The sound sits a few units off the face, on the side the
+   * bullet came from, so the wall it is on does not count as a wall in the
+   * way of hearing it.
+   */
+  const IMPACT_LIFT = 4;
+  function soundImpact(point, normal, surface) {
+    if (!soundLive() || !point) return;
+    const n = normal && Number.isFinite(normal.x) ? normal : { x: 0, y: 0, z: 0 };
+    const x = point.x + n.x * IMPACT_LIFT;
+    const y = point.y + n.y * IMPACT_LIFT;
+    const z = point.z + n.z * IMPACT_LIFT;
+    demoAudio.impact(surface, { x, y: z, z: -y }, impactDelay);
   }
 
   /**
@@ -2539,6 +2649,9 @@ export function createView3d({ slug, onModeChange, onFailed = null, onSettingsCh
     } else if (animDt < 0 || dTicks !== 0) {
       // A rewind or a seek: the next step forward starts its timing afresh.
       lastAdvanceMs = 0;
+      // Streaks fly on the demo's clock; ones from another moment go.
+      tracers?.clear();
+      ownTracers.length = 0;
     }
     const range = tickRange?.() || null;
     const useModels = models.ready;
@@ -2549,7 +2662,7 @@ export function createView3d({ slug, onModeChange, onFailed = null, onSettingsCh
     for (const sh of crossed) {
       soundShot(sh);
       const result = fireDemoShot(sh);
-      const dir = bulletDirection(sh.pitch || 0, sh.yaw || 0);
+      const dir = result?.dir || bulletDirection(sh.pitch || 0, sh.yaw || 0);
       for (const h of result?.hits || []) hitFx.set(h.id, { point: h.point, dir, group: h.group });
     }
     const hurts = consumeHurts(tick, rate);
@@ -2945,13 +3058,20 @@ export function createView3d({ slug, onModeChange, onFailed = null, onSettingsCh
     updateScope(dt);
     demoAudio?.syncListener(camera);
     updateViewModel(Math.abs(vmDt));
+    // The camera and the gun are posed now: the watched player's own streaks
+    // can leave the muzzle on screen.
+    flushOwnTracers();
     nadeEffects?.update(dt, t / 1000, camera);
     dynamicLights?.update(dt, camera);
     interactives?.update(dt);
     shooting?.update(dt);
     dropped?.update(dt, null, () => false);
     decals?.update(dt);
-    tracers?.update(dt);
+    // On the demo's clock, like the game's own demo playback: a paused replay
+    // holds a streak in the air, slow motion slows it, and it is placed at the
+    // moment of its shot within the frame (fireDemoShot's `age`). A streak is
+    // gone 15-120 ms after its shot at 1x, which at 60 fps is a frame or two.
+    tracers?.update(Math.max(0, vmDt));
     blood?.update(dt, camera);
     const flashNow = Math.max(nadeEffects?.flash || 0, demoNades?.flash || 0);
     if (flashNow !== _flashShown && flashOverlay) {

@@ -15,13 +15,16 @@ import {
   demoTimestamp,
   derivePlayers,
   deriveTeams,
+  roundNumberOfFile,
+  roundNumberTest,
   teamNameKey,
   teamSeat
 } from '../../src/replays/shared/statsMath.js';
 import { AIM_FIELDS, AIM_MOTION_WIDTH, emptyMotion } from '../../src/replays/shared/aimMetrics.js';
 import { UTILITY_FIELDS } from '../../src/replays/shared/utilityMetrics.js';
 import { emptyRating3 } from '../../src/replays/shared/rating3.js';
-import { DUEL_BUCKETS, R3_FIELDS, SEAT } from './statsHotStore.js';
+import { AP_WIDTH, DUEL_BUCKETS, KQ_WIDTH, R3_FIELDS, SEAT, TY_WIDTH } from './statsHotStore.js';
+import { TYPE_COUNT } from '../../src/replays/shared/killMatrix.js';
 import { P } from '../../src/replays/shared/statsMath.js';
 import { filterSeatPassesRank, hasRankFilter } from '../../src/replays/shared/vrsRanks.js';
 import { loadGlobalRanks } from './teamStandingsDb.js';
@@ -56,6 +59,13 @@ const SCALARS = Object.freeze([
   'psdtSum', 'psdtRounds', 'dtSum', 'dtRounds', 'utilRounds',
   'domSum', 'domRounds', 'domWonRounds',
   'duelW', 'duelP', 'duelN', 'duelDataRounds', 'akprKills', 'akprRounds',
+  // Kill and death matrix (killMatrix.js): quality sums and how many were rated.
+  'kqSum', 'kqN', 'dqSum', 'dqN',
+  // APM (apm.js APM_FIELDS order): actions and tenths of a second per window.
+  ...Array.from({ length: AP_WIDTH }, (_, i) => `ap${i}`),
+  // Typed kills and deaths per reason (killMatrix.js DEATH_REASONS order).
+  ...Array.from({ length: TYPE_COUNT }, (_, i) => `kt${i}`),
+  ...Array.from({ length: TYPE_COUNT }, (_, i) => `dt${i}`),
   // Whether any round contributed aim / utility at all. addAim and addUtility
   // write every field including zeros, so a summed-to-zero field must still be
   // present — but a player with no aim data at all keeps an empty object, and
@@ -157,67 +167,163 @@ function roundTagsPass(q, store, r, ownIsT) {
 
 
 /**
- * @param {object} store  from packStore
- * @param {object} filter same shape rowPasses takes
- * @param {Uint8Array|null} [allowDemo] per-demo-index visibility mask. The
- *   store covers the whole library so every caller shares one copy; who may
- *   read which demo is answered here, per query, rather than by building a
- *   separate store per access level.
- * @returns {Array} rows, identical in shape to aggregatePlayers
+ * Drive a fold over the store's rounds in order, `slice` rounds at a time.
+ * @param {{ nRounds: number, fold: (from: number, to: number) => void }} job
+ * @param {{ slice?: number, pause?: () => Promise<void> }} [opts]
  */
-export function aggregateHot(store, filter = {}, allowDemo = null, benchmarks = null) {
+async function runInSlices(job, opts = {}) {
+  const slice = Math.max(1024, opts.slice || 16384);
+  const pause = opts.pause || (() => new Promise((resolve) => setImmediate(resolve)));
+  for (let r = 0; r < job.nRounds; r += slice) {
+    job.fold(r, Math.min(job.nRounds, r + slice));
+    if (r + slice < job.nRounds) await pause();
+  }
+}
+
+/**
+ * Round numbers per interned file name, read once per store.
+ *
+ * The store has no round-number column, and adding one would change the
+ * snapshot layout, which means a full rebuild of the library on deploy. Every
+ * round's stored name is already interned, and the name carries the number,
+ * so it is read from there: the same reading the browser path makes of `row.f`.
+ * @type {WeakMap<object, Uint8Array>}
+ */
+const roundNumbersByStore = new WeakMap();
+
+function roundNumbersFor(store) {
+  let out = roundNumbersByStore.get(store);
+  if (!out || out.length < store.files.values.length) {
+    const values = store.files.values;
+    out = new Uint8Array(values.length);
+    // 0 is "not a round id": real round numbers start at 1.
+    for (let i = 0; i < values.length; i++) {
+      const n = roundNumberOfFile(values[i]);
+      out[i] = Number.isFinite(n) && n > 0 && n < 256 ? n : 0;
+    }
+    roundNumbersByStore.set(store, out);
+  }
+  return out;
+}
+
+/** The round-number filter as a per-round test over the store, or null. */
+function roundNumberPassFor(store, filter) {
+  const test = roundNumberTest(filter);
+  if (!test) return null;
+  const numbers = roundNumbersFor(store);
+  const { rFileIdx } = store;
+  return (r) => {
+    const f = rFileIdx[r];
+    const n = f >= 0 && f < numbers.length && numbers[f] ? numbers[f] : NaN;
+    return test(n);
+  };
+}
+
+/**
+ * What a demo's two sides look like to a filter, worked out once per demo per
+ * query rather than once per seat. Every value here depends only on the demo's
+ * names and the filter, and was being recomputed for each of a million seats.
+ */
+function demoSides(demo, rankOn, rankFilter) {
+  const side = (team) => {
+    const displayName = team === 1 ? demo.name1 : demo.name2;
+    const oppName = team === 1 ? demo.name2 : demo.name1;
+    const shortId = team === 1 ? demo.t1 : demo.t2;
+    return {
+      displayName,
+      shortId,
+      /** teamNameKey(displayName, shortId): the merge key. */
+      key: teamNameKey(displayName, shortId),
+      /** teamNameKey(displayName): what a teamName filter compares. */
+      nameKey: teamNameKey(displayName),
+      oppNameKey: teamNameKey(oppName),
+      label: String(displayName || '').trim() || String(shortId || '').trim() || `Team ${team}`,
+      rankOk: rankOn ? filterSeatPassesRank(displayName, oppName, rankFilter) : true
+    };
+  };
+  return [null, side(1), side(2)];
+}
+
+
+/** The round loop of playerFold, over rounds [from, to). Its state arrives in `st`
+ * and is unpacked into locals once per slice: read through a closure, the
+ * same loop ran ~60% slower. */
+function foldPlayerRounds(st, from, to) {
   const {
-    nRounds, seatsPerRound, duelStride,
-    rDemo, rMap, rSide1, rEcon1, rEcon2, rWinner, rOkSeat, rOdSeat, rHasDuel, rHasCore, rFileIdx,
-    rDom, rHasDom,
-    sStats, sPlayer, sTeam, sR3, sSwing, sHasSwing, sAim, sHasAim, sMot, sHasMot,
-    sUtil, sHasUtil,
-    sDuel, sHasDuelSeat, sPsdt, sHasPsdt, sDt, sHasDt, sAwHold, sCoreKill, sCoreDeath, sName
-  } = store;
-
-  const nPlayers = store.players.size;
-  const acc = new Float64Array(nPlayers * STRIDE);
-  const touched = new Uint8Array(nPlayers);
-  /** Rounds arrive grouped by demo, so one comparison replaces a per-seat Set. */
-  const lastDemo = new Int32Array(nPlayers).fill(-1);
-  /** @type {Array<Map<string, number>|null>} */
-  const nameCounts = new Array(nPlayers).fill(null);
-  /** @type {Array<Map<string, {name: string, rounds: number}>|null>} */
-  const teamRounds = new Array(nPlayers).fill(null);
-  /** @type {Array<Array<{ at: number, key: string, name: string }>|null>} */
-  const clubGames = new Array(nPlayers).fill(null);
-
-  const mapIds = filter.maps?.length
-    ? new Set(filter.maps.map((m) => store.maps.find(m)).filter((i) => i >= 0))
-    : null;
-  if (filter.maps?.length && (!mapIds || !mapIds.size)) return [];
-  const fileIds = filter.files?.length
-    ? new Set(filter.files.map((f) => store.files.find(f)).filter((i) => i >= 0))
-    : null;
-  if (filter.files?.length && (!fileIds || !fileIds.size)) return [];
-
-  const wantSide = filter.side || '';
-  const wantEcon = filter.econ === null || filter.econ === undefined ? null : buyBucket(filter.econ);
-  const wantOppEcon =
-    filter.oppEcon === null || filter.oppEcon === undefined ? null : buyBucket(filter.oppEcon);
-  const wantAwp = Boolean(filter.hasAwp);
-  const wantOppAwp = Boolean(filter.oppHasAwp);
-  const wantResult = filter.result || '';
-  const wantAdvantage = filter.advantage || '';
-  const wantTeamName = filter.teamName ? teamNameKey(filter.teamName) : '';
-  const tagQuery = roundTagQuery(store, filter);
-  const rankFilter = hasRankFilter(filter)
-    ? { ...filter, vrsRanks: filter.vrsRanks || loadGlobalRanks() }
-    : filter;
-  const fromMs = filter.dateFrom ? Date.parse(`${filter.dateFrom}T00:00:00`) : null;
-  const toMs = filter.dateTo ? Date.parse(`${filter.dateTo}T23:59:59.999`) : null;
-  const sideTId = store.sides.values.indexOf('T');
-  const nR3 = R3_FIELDS.length;
-  const nAim = AIM_FIELDS.length;
-  const nMot = AIM_MOTION_WIDTH;
-  const nUtil = UTILITY_FIELDS.length;
-
-  for (let r = 0; r < nRounds; r++) {
+    acc,
+    allowDemo,
+    clubGames,
+    demoAt,
+    duelStride,
+    fileIds,
+    fromMs,
+    lastDemo,
+    mapIds,
+    nAim,
+    nMot,
+    nR3,
+    nUtil,
+    nameCounts,
+    rDemo,
+    rDom,
+    rEcon1,
+    rEcon2,
+    rFileIdx,
+    rHasCore,
+    rHasDom,
+    rHasDuel,
+    rMap,
+    rOdSeat,
+    rOkSeat,
+    rSide1,
+    rWinner,
+    rankFilter,
+    rankOn,
+    roundOk,
+    sAim,
+    sAwHold,
+    sKq,
+    sAp,
+    sTy,
+    sCoreDeath,
+    sCoreKill,
+    sDt,
+    sDuel,
+    sHasAim,
+    sHasDt,
+    sHasDuelSeat,
+    sHasMot,
+    sHasPsdt,
+    sHasSwing,
+    sHasUtil,
+    sMot,
+    sName,
+    sPlayer,
+    sPsdt,
+    sR3,
+    sStats,
+    sSwing,
+    sTeam,
+    sUtil,
+    seatsPerRound,
+    sideTId,
+    sidesOf,
+    store,
+    tagQuery,
+    teamRounds,
+    toMs,
+    touched,
+    wantAdvantage,
+    wantAwp,
+    wantEcon,
+    wantOppAwp,
+    wantOppEcon,
+    wantResult,
+    wantSide,
+    wantTeamName,
+    wantVs
+  } = st;
+  for (let r = from; r < to; r++) {
     if (mapIds && !mapIds.has(rMap[r])) continue;
     if (fileIds && !fileIds.has(rFileIdx[r])) continue;
     const demoIdx = rDemo[r];
@@ -225,6 +331,8 @@ export function aggregateHot(store, filter = {}, allowDemo = null, benchmarks = 
     const demo = store.demos[demoIdx];
     if (fromMs !== null && !(demo.uploadedAt >= fromMs)) continue;
     if (toMs !== null && !(demo.uploadedAt <= toMs)) continue;
+    if (roundOk && !roundOk(r)) continue;
+    const sides = sidesOf[demoIdx] || (sidesOf[demoIdx] = demoSides(demo, rankOn, rankFilter));
 
     const s1IsT = rSide1[r] === sideTId;
     const okSeat = rOkSeat[r];
@@ -251,8 +359,9 @@ export function aggregateHot(store, filter = {}, allowDemo = null, benchmarks = 
       const own = team === 1 ? rEcon1[r] : rEcon2[r];
       const opp = team === 1 ? rEcon2[r] : rEcon1[r];
       const ownB = buyBucket(own);
+      const oppB = buyBucket(opp);
       if (wantEcon !== null && ownB !== wantEcon) continue;
-      if (wantOppEcon !== null && buyBucket(opp) !== wantOppEcon) continue;
+      if (wantOppEcon !== null && oppB !== wantOppEcon) continue;
       if (wantAwp && !econHasAwp(own)) continue;
       if (wantOppAwp && !econHasAwp(opp)) continue;
       // Calls and clocks. Last of the cheap tests on purpose: it walks a run.
@@ -269,18 +378,10 @@ export function aggregateHot(store, filter = {}, allowDemo = null, benchmarks = 
         if (wantAdvantage === 'even' && (gotOk || gotOd)) continue;
       }
 
-      const displayName = team === 1 ? demo.name1 : demo.name2;
-      if (wantTeamName && teamNameKey(displayName) !== wantTeamName) continue;
-      if (
-        hasRankFilter(rankFilter) &&
-        !filterSeatPassesRank(
-          displayName,
-          team === 1 ? demo.name2 : demo.name1,
-          rankFilter
-        )
-      ) {
-        continue;
-      }
+      const mySide = sides[team];
+      if (wantTeamName && mySide.nameKey !== wantTeamName) continue;
+      if (!mySide.rankOk) continue;
+      if (wantVs && mySide.oppNameKey !== wantVs) continue;
 
       touched[pid] = 1;
       const pBase = pid * STRIDE;
@@ -293,12 +394,14 @@ export function aggregateHot(store, filter = {}, allowDemo = null, benchmarks = 
       const damage = sStats[statBase + P.DAMAGE];
       const kast = sStats[statBase + P.KAST] ? 1 : 0;
 
-      // Fold into all / side / result / full-vs-full in one pass.
-      const targets = [B_ALL, sideIsT ? B_T : B_CT, won ? B_WON : B_LOST];
-      const nTargets = ownB === 4 && buyBucket(opp) === 4 ? 4 : 3;
-      if (nTargets === 4) targets.push(B_FVF);
+      // Fold into all / side / result / full-vs-full in one pass. No array
+      // per seat: the bucket for step ti is picked inline.
+      const nTargets = ownB === 4 && oppB === 4 ? 4 : 3;
+      const bSide = sideIsT ? B_T : B_CT;
+      const bResult = won ? B_WON : B_LOST;
       for (let ti = 0; ti < nTargets; ti++) {
-        const b = pBase + OFF_BUCKETS + targets[ti] * BUCKET_STRIDE;
+        const target = ti === 0 ? B_ALL : ti === 1 ? bSide : ti === 2 ? bResult : B_FVF;
+        const b = pBase + OFF_BUCKETS + target * BUCKET_STRIDE;
         acc[b] += 1;
         acc[b + 1] += kills;
         acc[b + 2] += deaths;
@@ -385,10 +488,29 @@ export function aggregateHot(store, filter = {}, allowDemo = null, benchmarks = 
         acc[sc + S.akprRounds] += 1;
         acc[sc + S.akprKills] += kills;
       }
+      if (sKq) {
+        const qb = seat * KQ_WIDTH;
+        acc[sc + S.kqSum] += sKq[qb];
+        acc[sc + S.kqN] += sKq[qb + 1];
+        acc[sc + S.dqSum] += sKq[qb + 2];
+        acc[sc + S.dqN] += sKq[qb + 3];
+      }
+      if (sAp) {
+        const pb = seat * AP_WIDTH;
+        for (let i = 0; i < AP_WIDTH; i++) acc[sc + S.ap0 + i] += sAp[pb + i];
+      }
+      if (sTy) {
+        const tb = seat * TY_WIDTH;
+        for (let i = 0; i < TY_WIDTH - 1; i++) {
+          const v = sTy[tb + i];
+          if (v) acc[sc + S.kt0 + v - 1] += 1;
+        }
+        const dv = sTy[tb + TY_WIDTH - 1];
+        if (dv) acc[sc + S.dt0 + dv - 1] += 1;
+      }
 
       // One name vote per player per demo, and team rounds per team key.
-      const shortId = team === 1 ? demo.t1 : demo.t2;
-      const tkey = teamNameKey(displayName, shortId) || `${demo.id}:${team}`;
+      const tkey = mySide.key || `${demo.id}:${team}`;
       if (lastDemo[pid] !== demoIdx) {
         lastDemo[pid] = demoIdx;
         const label = store.names.lookup(sName[seat]);
@@ -397,129 +519,71 @@ export function aggregateHot(store, filter = {}, allowDemo = null, benchmarks = 
           if (!counts) nameCounts[pid] = counts = new Map();
           counts.set(label, (counts.get(label) || 0) + 1);
         }
-        const clubKey = teamNameKey(displayName, shortId);
+        const clubKey = mySide.key;
         if (clubKey) {
           let cg = clubGames[pid];
           if (!cg) clubGames[pid] = cg = [];
-          cg.push({
-            at: demoTimestamp(demo),
-            key: clubKey,
-            name:
-              String(displayName || '').trim() ||
-              String(shortId || '').trim() ||
-              `Team ${team}`
-          });
+          let at = demoAt[demoIdx];
+          if (Number.isNaN(at)) demoAt[demoIdx] = at = demoTimestamp(demo);
+          cg.push({ at, key: clubKey, name: mySide.label });
         }
       }
       let tr = teamRounds[pid];
       if (!tr) teamRounds[pid] = tr = new Map();
       let hit = tr.get(tkey);
       if (!hit) {
-        tr.set(tkey, (hit = {
-          name: String(displayName || '').trim() || String(shortId || '').trim() || `Team ${team}`,
-          rounds: 0
-        }));
+        tr.set(tkey, (hit = { name: mySide.label, rounds: 0 }));
       }
       hit.rounds++;
     }
   }
-
-  // ---- materialize ---------------------------------------------------------
-  // Only for players that survived the filter, so the object churn statsMath
-  // needs is paid a few thousand times rather than a million.
-  const out = new Map();
-  for (let pid = 0; pid < nPlayers; pid++) {
-    if (!touched[pid]) continue;
-    const pBase = pid * STRIDE;
-    if (acc[pBase + OFF_BUCKETS] === 0) continue;   // all.rounds
-    const id = store.players.lookup(pid);
-    const state = { id, name: id, nameCounts: nameCounts[pid] || new Map(), nameVoted: new Set() };
-    for (let bi = 0; bi < BUCKET_NAMES.length; bi++) {
-      const b = pBase + OFF_BUCKETS + bi * BUCKET_STRIDE;
-      const r3 = emptyRating3();
-      for (let i = 0; i < R3_FIELDS.length; i++) r3[R3_FIELDS[i]] = acc[b + 6 + i];
-      state[BUCKET_NAMES[bi]] = {
-        rounds: acc[b], kills: acc[b + 1], deaths: acc[b + 2],
-        assists: acc[b + 3], damage: acc[b + 4], kast: acc[b + 5], r3
-      };
-    }
-    const sc = pBase + OFF_SCALARS;
-    for (const k of SCALARS) {
-      if (k === 'aimSeen' || k === 'utilSeen' || k === 'motSeen') continue;
-      state[k] = acc[sc + S[k]];
-    }
-    state.mk = Array.from({ length: 6 }, (_, i) => acc[pBase + OFF_MK + i]);
-    // Every field or none: a zero here means "measured, and it was zero",
-    // which aimRating scores differently from "never measured".
-    state.aim = {};
-    if (acc[sc + S.aimSeen] > 0) {
-      for (let i = 0; i < AIM_FIELDS.length; i++) state.aim[AIM_FIELDS[i]] = acc[pBase + OFF_AIM + i];
-    }
-    if (acc[sc + S.motSeen] > 0) {
-      state.motion = emptyMotion();
-      for (let i = 0; i < AIM_MOTION_WIDTH; i++) state.motion[i] = acc[pBase + OFF_MOT + i];
-    }
-    state.util = {};
-    if (acc[sc + S.utilSeen] > 0) {
-      for (let i = 0; i < UTILITY_FIELDS.length; i++) {
-        state.util[UTILITY_FIELDS[i]] = acc[pBase + OFF_UTIL + i];
-      }
-    }
-    state.duelBuckets = new Map();
-    for (let bi = 0; bi < DUEL_BUCKETS; bi++) {
-      const at = pBase + OFF_DUELB + bi * 3;
-      if (!(acc[at] > 0)) continue;
-      state.duelBuckets.set(bi / 10, { weight: acc[at], predSum: acc[at + 1], wins: acc[at + 2] });
-    }
-    state.teamRounds = teamRounds[pid] || new Map();
-    state.clubGames = clubGames[pid] || [];
-    out.set(id, state);
-  }
-
-  // Passed in rather than looked up here: measuring the benchmarks calls this
-  // function, so a lookup would recurse. The calibration pass reads raw
-  // statistics and never the ratings, so running it against the defaults is
-  // harmless.
-  return derivePlayers(out, benchmarks);
 }
 
-// ---------------------------------------------------------------------------
-// Teams
-// ---------------------------------------------------------------------------
-
 /**
- * Team table for a filter, over the resident store.
+ * @param {object} store  from packStore
+ * @param {object} filter same shape rowPasses takes
+ * @param {Uint8Array|null} [allowDemo] per-demo-index visibility mask. The
+ *   store covers the whole library so every caller shares one copy; who may
+ *   read which demo is answered here, per query, rather than by building a
+ *   separate store per access level.
  *
- * Unlike the player table this one keeps object accumulators: there are tens of
- * teams rather than thousands of players, and each seat touches a handful of
- * fields, so the flat-array treatment would buy nothing and cost clarity.
- * Derivation is `deriveTeams`, shared with the row-based path.
- *
- * @param {object} store
- * @param {object} filter
- * @param {Array} [playerRows] the player table under the same filter; computed
- *   if absent. Passing it in avoids aggregating the library twice when a caller
- *   wants both tables.
- * @param {Uint8Array|null} [allowDemo] per-demo visibility mask, as above.
+ * Sets up one player-table query and returns it as a fold: `fold(from, to)`
+ * accumulates rounds [from, to), `finish()` builds the rows. aggregateHot runs
+ * it in one go, aggregateHotAsync in slices. Null when the filter can match
+ * nothing (a map or file list this store has never seen).
+ * @returns {{ nRounds: number, fold: (from: number, to: number) => void, finish: () => Array } | null}
+ *   finish() gives rows identical in shape to aggregatePlayers
  */
-export function aggregateTeamsHot(store, filter = {}, playerRows = null, allowDemo = null) {
-  const acc = createTeamAccumulator();
+function playerFold(store, filter, allowDemo, benchmarks) {
   const {
-    nRounds, seatsPerRound,
-    rDemo, rMap, rSide1, rEcon1, rEcon2, rWinner, rOkSeat, rOdSeat, rFileIdx,
-    rPrw1, rPrw2, rHasPrw1, rHasPrw2, rPos1, rPos2, rHasPos1, rHasPos2,
-    rAca1, rAck1, rAca2, rAck2, rHasAc, rUtt1, rUtt2, rHasUtt1, rHasUtt2, rDom, rHasDom,
-    sPlayer, sTeam
+    nRounds, seatsPerRound, duelStride,
+    rDemo, rMap, rSide1, rEcon1, rEcon2, rWinner, rOkSeat, rOdSeat, rHasDuel, rHasCore, rFileIdx,
+    rDom, rHasDom,
+    sStats, sPlayer, sTeam, sR3, sSwing, sHasSwing, sAim, sHasAim, sMot, sHasMot,
+    sUtil, sHasUtil,
+    sDuel, sHasDuelSeat, sPsdt, sHasPsdt, sDt, sHasDt, sAwHold, sKq, sAp, sTy, sCoreKill, sCoreDeath, sName
   } = store;
+
+  const nPlayers = store.players.size;
+  const acc = new Float64Array(nPlayers * STRIDE);
+  const touched = new Uint8Array(nPlayers);
+  /** Rounds arrive grouped by demo, so one comparison replaces a per-seat Set. */
+  const lastDemo = new Int32Array(nPlayers).fill(-1);
+  /** @type {Array<Map<string, number>|null>} */
+  const nameCounts = new Array(nPlayers).fill(null);
+  /** @type {Array<Map<string, {name: string, rounds: number}>|null>} */
+  const teamRounds = new Array(nPlayers).fill(null);
+  /** @type {Array<Array<{ at: number, key: string, name: string }>|null>} */
+  const clubGames = new Array(nPlayers).fill(null);
 
   const mapIds = filter.maps?.length
     ? new Set(filter.maps.map((m) => store.maps.find(m)).filter((i) => i >= 0))
     : null;
-  if (filter.maps?.length && (!mapIds || !mapIds.size)) return [];
+  if (filter.maps?.length && (!mapIds || !mapIds.size)) return null;
   const fileIds = filter.files?.length
     ? new Set(filter.files.map((f) => store.files.find(f)).filter((i) => i >= 0))
     : null;
-  if (filter.files?.length && (!fileIds || !fileIds.size)) return [];
+  if (filter.files?.length && (!fileIds || !fileIds.size)) return null;
 
   const wantSide = filter.side || '';
   const wantEcon = filter.econ === null || filter.econ === undefined ? null : buyBucket(filter.econ);
@@ -530,15 +594,182 @@ export function aggregateTeamsHot(store, filter = {}, playerRows = null, allowDe
   const wantResult = filter.result || '';
   const wantAdvantage = filter.advantage || '';
   const wantTeamName = filter.teamName ? teamNameKey(filter.teamName) : '';
+  const wantVs = filter.vsTeam ? teamNameKey(filter.vsTeam) : '';
   const tagQuery = roundTagQuery(store, filter);
   const rankFilter = hasRankFilter(filter)
     ? { ...filter, vrsRanks: filter.vrsRanks || loadGlobalRanks() }
     : filter;
+  // Asked once, not per seat: it re-parses the rank specs every call.
+  const rankOn = hasRankFilter(rankFilter);
+  const roundOk = roundNumberPassFor(store, filter);
+  /** demo index → demoSides(), filled the first time a demo is reached. */
+  const sidesOf = new Array(store.demos.length);
+  /** demo index → demoTimestamp(), same. */
+  const demoAt = new Float64Array(store.demos.length).fill(NaN);
   const fromMs = filter.dateFrom ? Date.parse(`${filter.dateFrom}T00:00:00`) : null;
   const toMs = filter.dateTo ? Date.parse(`${filter.dateTo}T23:59:59.999`) : null;
   const sideTId = store.sides.values.indexOf('T');
+  const nR3 = R3_FIELDS.length;
+  const nAim = AIM_FIELDS.length;
+  const nMot = AIM_MOTION_WIDTH;
+  const nUtil = UTILITY_FIELDS.length;
 
-  for (let r = 0; r < nRounds; r++) {
+  const st = { acc, allowDemo, clubGames, demoAt, duelStride, fileIds, fromMs, lastDemo, mapIds, nAim, nMot, nR3, nUtil, nameCounts, rDemo, rDom, rEcon1, rEcon2, rFileIdx, rHasCore, rHasDom, rHasDuel, rMap, rOdSeat, rOkSeat, rSide1, rWinner, rankFilter, rankOn, roundOk, sAim, sAwHold, sKq, sAp, sTy, sCoreDeath, sCoreKill, sDt, sDuel, sHasAim, sHasDt, sHasDuelSeat, sHasMot, sHasPsdt, sHasSwing, sHasUtil, sMot, sName, sPlayer, sPsdt, sR3, sStats, sSwing, sTeam, sUtil, seatsPerRound, sideTId, sidesOf, store, tagQuery, teamRounds, toMs, touched, wantAdvantage, wantAwp, wantEcon, wantOppAwp, wantOppEcon, wantResult, wantSide, wantTeamName, wantVs };
+  const fold = (from, to) => foldPlayerRounds(st, from, to);
+
+  const finish = () => {
+    // ---- materialize ---------------------------------------------------------
+    // Only for players that survived the filter, so the object churn statsMath
+    // needs is paid a few thousand times rather than a million.
+    const out = new Map();
+    for (let pid = 0; pid < nPlayers; pid++) {
+      if (!touched[pid]) continue;
+      const pBase = pid * STRIDE;
+      if (acc[pBase + OFF_BUCKETS] === 0) continue;   // all.rounds
+      const id = store.players.lookup(pid);
+      const state = { id, name: id, nameCounts: nameCounts[pid] || new Map(), nameVoted: new Set() };
+      for (let bi = 0; bi < BUCKET_NAMES.length; bi++) {
+        const b = pBase + OFF_BUCKETS + bi * BUCKET_STRIDE;
+        const r3 = emptyRating3();
+        for (let i = 0; i < R3_FIELDS.length; i++) r3[R3_FIELDS[i]] = acc[b + 6 + i];
+        state[BUCKET_NAMES[bi]] = {
+          rounds: acc[b], kills: acc[b + 1], deaths: acc[b + 2],
+          assists: acc[b + 3], damage: acc[b + 4], kast: acc[b + 5], r3
+        };
+      }
+      const sc = pBase + OFF_SCALARS;
+      for (const k of SCALARS) {
+        if (k === 'aimSeen' || k === 'utilSeen' || k === 'motSeen') continue;
+        state[k] = acc[sc + S[k]];
+      }
+      state.mk = Array.from({ length: 6 }, (_, i) => acc[pBase + OFF_MK + i]);
+      state.ap = Array.from({ length: AP_WIDTH }, (_, i) => acc[sc + S.ap0 + i]);
+      state.kTypes = Array.from({ length: TYPE_COUNT }, (_, i) => acc[sc + S.kt0 + i]);
+      state.dTypes = Array.from({ length: TYPE_COUNT }, (_, i) => acc[sc + S.dt0 + i]);
+      // Every field or none: a zero here means "measured, and it was zero",
+      // which aimRating scores differently from "never measured".
+      state.aim = {};
+      if (acc[sc + S.aimSeen] > 0) {
+        for (let i = 0; i < AIM_FIELDS.length; i++) state.aim[AIM_FIELDS[i]] = acc[pBase + OFF_AIM + i];
+      }
+      if (acc[sc + S.motSeen] > 0) {
+        state.motion = emptyMotion();
+        for (let i = 0; i < AIM_MOTION_WIDTH; i++) state.motion[i] = acc[pBase + OFF_MOT + i];
+      }
+      state.util = {};
+      if (acc[sc + S.utilSeen] > 0) {
+        for (let i = 0; i < UTILITY_FIELDS.length; i++) {
+          state.util[UTILITY_FIELDS[i]] = acc[pBase + OFF_UTIL + i];
+        }
+      }
+      state.duelBuckets = new Map();
+      for (let bi = 0; bi < DUEL_BUCKETS; bi++) {
+        const at = pBase + OFF_DUELB + bi * 3;
+        if (!(acc[at] > 0)) continue;
+        state.duelBuckets.set(bi / 10, { weight: acc[at], predSum: acc[at + 1], wins: acc[at + 2] });
+      }
+      state.teamRounds = teamRounds[pid] || new Map();
+      state.clubGames = clubGames[pid] || [];
+      out.set(id, state);
+    }
+
+    // Passed in rather than looked up here: measuring the benchmarks calls this
+    // function, so a lookup would recurse. The calibration pass reads raw
+    // statistics and never the ratings, so running it against the defaults is
+    // harmless.
+    return derivePlayers(out, benchmarks);
+  };
+
+  return { nRounds, fold, finish };
+}
+
+export function aggregateHot(store, filter = {}, allowDemo = null, benchmarks = null) {
+  const job = playerFold(store, filter, allowDemo, benchmarks);
+  if (!job) return [];
+  job.fold(0, job.nRounds);
+  return job.finish();
+}
+
+/**
+ * aggregateHot in slices of rounds, with `pause()` awaited between them.
+ *
+ * The same fold over the same rounds in the same order, so the rows are
+ * identical to aggregateHot's to the last bit; it only stops holding the
+ * thread for the whole library at once. A full pass on a five-thousand-demo
+ * store is a quarter of a second, which every other request on the box used
+ * to wait out.
+ */
+export async function aggregateHotAsync(store, filter = {}, allowDemo = null, benchmarks = null, opts = {}) {
+  const job = playerFold(store, filter, allowDemo, benchmarks);
+  if (!job) return [];
+  await runInSlices(job, opts);
+  return job.finish();
+}
+
+// ---------------------------------------------------------------------------
+// Teams
+// ---------------------------------------------------------------------------
+
+/** The round loop of teamFold, over rounds [from, to). Its state arrives in `st`
+ * and is unpacked into locals once per slice: read through a closure, the
+ * same loop ran ~60% slower. */
+function foldTeamRounds(st, from, to) {
+  const {
+    acc,
+    allowDemo,
+    fileIds,
+    fromMs,
+    mapIds,
+    rAca1,
+    rAca2,
+    rAck1,
+    rAck2,
+    rDemo,
+    rDom,
+    rEcon1,
+    rEcon2,
+    rFileIdx,
+    rHasAc,
+    rHasDom,
+    rHasPos1,
+    rHasPos2,
+    rHasPrw1,
+    rHasPrw2,
+    rHasUtt1,
+    rHasUtt2,
+    rMap,
+    rOdSeat,
+    rOkSeat,
+    rPos1,
+    rPos2,
+    rPrw1,
+    rPrw2,
+    rSide1,
+    rUtt1,
+    rUtt2,
+    rWinner,
+    rankFilter,
+    rankOn,
+    roundOk,
+    sPlayer,
+    sTeam,
+    seatsPerRound,
+    sideTId,
+    sidesOf,
+    store,
+    tagQuery,
+    toMs,
+    wantAdvantage,
+    wantAwp,
+    wantEcon,
+    wantOppAwp,
+    wantOppEcon,
+    wantResult,
+    wantSide,
+    wantTeamName,
+    wantVs
+  } = st;
+  for (let r = from; r < to; r++) {
     if (mapIds && !mapIds.has(rMap[r])) continue;
     if (fileIds && !fileIds.has(rFileIdx[r])) continue;
     if (allowDemo && !allowDemo[rDemo[r]]) continue;
@@ -546,6 +777,9 @@ export function aggregateTeamsHot(store, filter = {}, playerRows = null, allowDe
     if (!demo) continue;
     if (fromMs !== null && !(demo.uploadedAt >= fromMs)) continue;
     if (toMs !== null && !(demo.uploadedAt <= toMs)) continue;
+    if (roundOk && !roundOk(r)) continue;
+    const sides =
+      sidesOf[rDemo[r]] || (sidesOf[rDemo[r]] = demoSides(demo, rankOn, rankFilter));
 
     const s1IsT = rSide1[r] === sideTId;
     const rowBase = r * seatsPerRound;
@@ -556,22 +790,13 @@ export function aggregateTeamsHot(store, filter = {}, playerRows = null, allowDe
     const winner = rWinner[r];
     const map = store.maps.lookup(rMap[r]) || '';
 
-    for (const team of [1, 2]) {
-      const shortId = team === 1 ? demo.t1 : demo.t2;
-      const displayName = team === 1 ? demo.name1 : demo.name2;
-      const key = teamNameKey(displayName, shortId);
+    for (let team = 1; team <= 2; team++) {
+      const mySide = sides[team];
+      const { shortId, displayName, key } = mySide;
       if (!key) continue;
-      if (wantTeamName && teamNameKey(displayName) !== wantTeamName) continue;
-      if (
-        hasRankFilter(rankFilter) &&
-        !filterSeatPassesRank(
-          displayName,
-          team === 1 ? demo.name2 : demo.name1,
-          rankFilter
-        )
-      ) {
-        continue;
-      }
+      if (wantTeamName && mySide.nameKey !== wantTeamName) continue;
+      if (!mySide.rankOk) continue;
+      if (wantVs && mySide.oppNameKey !== wantVs) continue;
 
       const sideIsT = team === 1 ? s1IsT : !s1IsT;
       if (wantSide) {
@@ -650,12 +875,92 @@ export function aggregateTeamsHot(store, filter = {}, playerRows = null, allowDe
       }
     }
   }
+}
 
-  // Live copies only: after a heal an id can appear twice, and team identity
-  // must come from the version whose rounds counted.
-  const demoMap = new Map();
-  for (const d of store.demos) if (!d.dead) demoMap.set(d.id, d);
-  return deriveTeams(acc, playerRows || aggregateHot(store, filter, allowDemo), demoMap);
+/**
+ * Team table for a filter, over the resident store.
+ *
+ * Unlike the player table this one keeps object accumulators: there are tens of
+ * teams rather than thousands of players, and each seat touches a handful of
+ * fields, so the flat-array treatment would buy nothing and cost clarity.
+ * Derivation is `deriveTeams`, shared with the row-based path.
+ *
+ * @param {object} store
+ * @param {object} filter
+ * @param {Array} [playerRows] the player table under the same filter; computed
+ *   if absent. Passing it in avoids aggregating the library twice when a caller
+ *   wants both tables.
+ * @param {Uint8Array|null} [allowDemo] per-demo visibility mask, as above.
+ * @returns {{ nRounds: number, fold: Function, finish: () => Array } | null}
+ *   the team-table counterpart of playerFold
+ */
+function teamFold(store, filter, playerRows, allowDemo) {
+  const acc = createTeamAccumulator();
+  const {
+    nRounds, seatsPerRound,
+    rDemo, rMap, rSide1, rEcon1, rEcon2, rWinner, rOkSeat, rOdSeat, rFileIdx,
+    rPrw1, rPrw2, rHasPrw1, rHasPrw2, rPos1, rPos2, rHasPos1, rHasPos2,
+    rAca1, rAck1, rAca2, rAck2, rHasAc, rUtt1, rUtt2, rHasUtt1, rHasUtt2, rDom, rHasDom,
+    sPlayer, sTeam
+  } = store;
+
+  const mapIds = filter.maps?.length
+    ? new Set(filter.maps.map((m) => store.maps.find(m)).filter((i) => i >= 0))
+    : null;
+  if (filter.maps?.length && (!mapIds || !mapIds.size)) return null;
+  const fileIds = filter.files?.length
+    ? new Set(filter.files.map((f) => store.files.find(f)).filter((i) => i >= 0))
+    : null;
+  if (filter.files?.length && (!fileIds || !fileIds.size)) return null;
+
+  const wantSide = filter.side || '';
+  const wantEcon = filter.econ === null || filter.econ === undefined ? null : buyBucket(filter.econ);
+  const wantOppEcon =
+    filter.oppEcon === null || filter.oppEcon === undefined ? null : buyBucket(filter.oppEcon);
+  const wantAwp = Boolean(filter.hasAwp);
+  const wantOppAwp = Boolean(filter.oppHasAwp);
+  const wantResult = filter.result || '';
+  const wantAdvantage = filter.advantage || '';
+  const wantTeamName = filter.teamName ? teamNameKey(filter.teamName) : '';
+  const wantVs = filter.vsTeam ? teamNameKey(filter.vsTeam) : '';
+  const tagQuery = roundTagQuery(store, filter);
+  const rankFilter = hasRankFilter(filter)
+    ? { ...filter, vrsRanks: filter.vrsRanks || loadGlobalRanks() }
+    : filter;
+  const rankOn = hasRankFilter(rankFilter);
+  const roundOk = roundNumberPassFor(store, filter);
+  const sidesOf = new Array(store.demos.length);
+  const fromMs = filter.dateFrom ? Date.parse(`${filter.dateFrom}T00:00:00`) : null;
+  const toMs = filter.dateTo ? Date.parse(`${filter.dateTo}T23:59:59.999`) : null;
+  const sideTId = store.sides.values.indexOf('T');
+
+  const st = { acc, allowDemo, fileIds, fromMs, mapIds, rAca1, rAca2, rAck1, rAck2, rDemo, rDom, rEcon1, rEcon2, rFileIdx, rHasAc, rHasDom, rHasPos1, rHasPos2, rHasPrw1, rHasPrw2, rHasUtt1, rHasUtt2, rMap, rOdSeat, rOkSeat, rPos1, rPos2, rPrw1, rPrw2, rSide1, rUtt1, rUtt2, rWinner, rankFilter, rankOn, roundOk, sPlayer, sTeam, seatsPerRound, sideTId, sidesOf, store, tagQuery, toMs, wantAdvantage, wantAwp, wantEcon, wantOppAwp, wantOppEcon, wantResult, wantSide, wantTeamName, wantVs };
+  const fold = (from, to) => foldTeamRounds(st, from, to);
+
+  const finish = () => {
+    // Live copies only: after a heal an id can appear twice, and team identity
+    // must come from the version whose rounds counted.
+    const demoMap = new Map();
+    for (const d of store.demos) if (!d.dead) demoMap.set(d.id, d);
+    return deriveTeams(acc, playerRows || aggregateHot(store, filter, allowDemo), demoMap);
+  };
+
+  return { nRounds, fold, finish };
+}
+
+export function aggregateTeamsHot(store, filter = {}, playerRows = null, allowDemo = null) {
+  const job = teamFold(store, filter, playerRows, allowDemo);
+  if (!job) return [];
+  job.fold(0, job.nRounds);
+  return job.finish();
+}
+
+/** aggregateTeamsHot in slices; identical rows. See aggregateHotAsync. */
+export async function aggregateTeamsHotAsync(store, filter = {}, playerRows = null, allowDemo = null, opts = {}) {
+  const job = teamFold(store, filter, playerRows, allowDemo);
+  if (!job) return [];
+  await runInSlices(job, opts);
+  return job.finish();
 }
 
 // ---------------------------------------------------------------------------

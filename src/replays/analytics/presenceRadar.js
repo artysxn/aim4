@@ -257,6 +257,119 @@ export function createPresenceRadar(els) {
     g.h = Math.abs(py - anchor.y);
   }
 
+  /**
+   * Where an area's name goes: the middle of a box, the centroid of a polygon
+   * (its bounds' middle when the centroid falls outside, as it can for a
+   * curled lasso), in world coords.
+   */
+  function labelWorld(geometry) {
+    if (geometry.type === 'rect') return { x: geometry.x + geometry.w / 2, y: geometry.y + geometry.h / 2 };
+    const ring = geometry.ring || [];
+    if (ring.length < 3) return null;
+    let a = 0;
+    let cx = 0;
+    let cy = 0;
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (let i = 0; i < ring.length; i++) {
+      const [x0, y0] = ring[i];
+      const [x1, y1] = ring[(i + 1) % ring.length];
+      const c = x0 * y1 - x1 * y0;
+      a += c;
+      cx += (x0 + x1) * c;
+      cy += (y0 + y1) * c;
+      minX = Math.min(minX, x0);
+      minY = Math.min(minY, y0);
+      maxX = Math.max(maxX, x0);
+      maxY = Math.max(maxY, y0);
+    }
+    const mid = { x: (minX + maxX) / 2, y: (minY + maxY) / 2 };
+    if (Math.abs(a) < 1e-9) return mid;
+    const c = { x: cx / (3 * a), y: cy / (3 * a) };
+    return pointInPiece(c.x, c.y, geometry) ? c : mid;
+  }
+
+  /**
+   * "Area N" in each area, N as the sidebar's cards count them: at its middle,
+   * or, when that is covered by another area or its name, at the free spot
+   * nearest the middle. Just the number when the words do not fit. Small
+   * areas are placed first: they have the fewest spots.
+   */
+  function paintAreaNames(ctx, toCanvas) {
+    const drawn = [];
+    for (let i = 0; i < shapes.length; i++) {
+      const shape = shapes[i];
+      if (!shape?.geometry || shape.enabled === false) continue;
+      const b = shapeBounds(shape.geometry, toCanvas);
+      if (b) drawn.push({ shape, n: i + 1, b, size: (b.maxX - b.minX) * (b.maxY - b.minY) });
+    }
+    if (!drawn.length) return;
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = '600 12px Inter, system-ui, sans-serif';
+    const TH = 14;
+    const hits = (r, q) => r.x0 < q.maxX && r.x1 > q.minX && r.y0 < q.maxY && r.y1 > q.minY;
+    const placed = [];
+    for (const d of [...drawn].sort((x, y) => x.size - y.size)) {
+      const g = d.shape.geometry;
+      const mid = labelWorld(g);
+      if (!mid) continue;
+      const pts = handleWorld(g);
+      const wx0 = Math.min(...pts.map((p) => p.x));
+      const wx1 = Math.max(...pts.map((p) => p.x));
+      const wy0 = Math.min(...pts.map((p) => p.y));
+      const wy1 = Math.max(...pts.map((p) => p.y));
+      // The middle first, then a grid over the area, nearest the middle first.
+      const STEPS = 8;
+      const cands = [mid];
+      for (let gx = 0; gx < STEPS; gx++) {
+        for (let gy = 0; gy < STEPS; gy++) {
+          const w = { x: wx0 + ((gx + 0.5) / STEPS) * (wx1 - wx0), y: wy0 + ((gy + 0.5) / STEPS) * (wy1 - wy0) };
+          if (g.type === 'rect' || pointInPiece(w.x, w.y, g)) cands.push(w);
+        }
+      }
+      const mp = toCanvas(mid.x, mid.y);
+      const spots = cands
+        .map((w) => toCanvas(w.x, w.y))
+        .map((p, k) => ({ p, k, dist: k ? (p.x - mp.x) ** 2 + (p.y - mp.y) ** 2 : -1 }))
+        .sort((x, y) => x.dist - y.dist);
+      const others = drawn.filter((o) => o !== d).map((o) => o.b);
+      const rectAt = (p, tw) => ({ x0: p.x - tw / 2 - 3, x1: p.x + tw / 2 + 3, y0: p.y - TH / 2, y1: p.y + TH / 2 });
+      const fits = (r) => r.x0 >= d.b.minX && r.x1 <= d.b.maxX && r.y0 >= d.b.minY && r.y1 <= d.b.maxY;
+      const free = (r, strict) => !placed.some((q) => hits(r, q)) && (!strict || !others.some((q) => hits(r, q)));
+      let pick = null;
+      const texts = [`Area ${d.n}`, String(d.n)];
+      for (const strict of [true, false]) {
+        for (const text of texts) {
+          const tw = ctx.measureText(text).width;
+          for (const { p } of spots) {
+            const r = rectAt(p, tw);
+            if (fits(r) && free(r, strict)) {
+              pick = { p, text, r };
+              break;
+            }
+          }
+          if (pick) break;
+        }
+        if (pick) break;
+      }
+      if (!pick) {
+        // Nowhere free: the number at the middle, as before there was a choice.
+        const text = texts[1];
+        pick = { p: mp, text, r: rectAt(mp, ctx.measureText(text).width) };
+      }
+      placed.push({ minX: pick.r.x0, maxX: pick.r.x1, minY: pick.r.y0, maxY: pick.r.y1 });
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.9)';
+      ctx.shadowBlur = 4;
+      ctx.fillStyle = d.shape.id && d.shape.id === hoverId ? '#fff' : 'rgba(255, 240, 205, 0.98)';
+      ctx.fillText(pick.text, pick.p.x, pick.p.y);
+    }
+    ctx.restore();
+  }
+
   /** The grab dots, the × and the name tag for whatever is hovered. */
   function paintOverlay(ctx, toCanvas, viewW, viewH) {
     const shape = shapes.find((s) => s.id === hoverId && s.enabled !== false);
@@ -456,6 +569,7 @@ export function createPresenceRadar(els) {
       ctx.stroke();
     }
 
+    paintAreaNames(ctx, toCanvas);
     paintOverlay(ctx, toCanvas, viewW, viewH);
 
     ctx.restore();

@@ -130,6 +130,12 @@ export async function buildRoster(io, user, records, opts = {}) {
       t2: record.team2?.id || '',
       n1: record.team1?.name || '',
       n2: record.team2?.name || '',
+      // Final score, rounds won by team1 / team2: the Teams and Players lists
+      // read win rates and match scores off the catalogue. Absent when the
+      // record has none, so a reader can tell "unknown" from 0-0.
+      ...(record.score && typeof record.score === 'object'
+        ? { s1: Number(record.score.team1) || 0, s2: Number(record.score.team2) || 0 }
+        : {}),
       // Seat list as [playerIndex, team] pairs, flattened.
       p: roster.flatMap((p) => [
         intern(p.id, p.name, Number(record.uploadedAt || record.parsedAt || 0) || 0),

@@ -12,6 +12,7 @@ import { pagerNavHtml } from '../../ui/controls.js';
 import { MAP_CONTROL_BASE } from '../coach/mapControlBases.js';
 import { relativePossession } from '../coach/mapControlAdvantage.js';
 import { viewerHref } from '../shared/viewerLink.js';
+import { DEATH_REASONS, REASON_TEXT } from '../shared/killReasons.js';
 
 const f2 = (n) => (Number.isFinite(n) ? n.toFixed(2) : '—');
 const f1 = (n) => (Number.isFinite(n) ? n.toFixed(1) : '—');
@@ -28,6 +29,152 @@ const signed = (n) =>
  * the same fields. Scores from 0 to 100, not percentages, so no percent sign.
  */
 const DOMINANCE_MISSING = 'No dominance data yet. Patch the Dominance field from Admin → Tools.';
+const KD_MATRIX_MISSING = 'No classified kills yet. The background scan adds them demo by demo.';
+
+/** A rating cell that opens the player's KD Matrix on the Performance page. */
+const kdMatrixCell = (key) => (r) => {
+  const text = f1(r[key]);
+  if (!Number.isFinite(r[key]) || !r.id) return text;
+  const q = new URLSearchParams({ player: String(r.id) });
+  if (r.name && r.name !== r.id) q.set('name', String(r.name));
+  q.set('chapter', 'kd');
+  return `<a class="st-link" href="/performance?${q.toString().replace(/&/g, '&amp;')}">${text}</a>`;
+};
+
+/** Kill rating and Death rating (killMatrix.js), 0 to 100. */
+const KD_MATRIX_COLUMNS = [
+  {
+    key: 'killRating',
+    label: 'K rtg',
+    headerTitle: 'Kill rating',
+    get: (r) => (Number.isFinite(r.killRating) ? r.killRating : -1),
+    cell: (r) => f1(r.killRating),
+    html: kdMatrixCell('killRating'),
+    avgOf: (r) => (Number.isFinite(r.killRating) ? r.killRating : null),
+    avgFormat: f1,
+    tip: (r) =>
+      Number.isFinite(r.killRating)
+        ? tip([
+            `Kill rating: ${f1(r.killRating)}`,
+            'Kills won by aim or by a read score full, lucky kills less.',
+            'A kill that got the killer refragged scores half.',
+            `Over ${int(r.kqN)} kills`
+          ])
+        : KD_MATRIX_MISSING
+  },
+  {
+    key: 'deathRating',
+    label: 'D rtg',
+    headerTitle: 'Death rating',
+    get: (r) => (Number.isFinite(r.deathRating) ? r.deathRating : -1),
+    cell: (r) => f1(r.deathRating),
+    html: kdMatrixCell('deathRating'),
+    avgOf: (r) => (Number.isFinite(r.deathRating) ? r.deathRating : null),
+    avgFormat: f1,
+    tip: (r) =>
+      Number.isFinite(r.deathRating)
+        ? tip([
+            `Death rating: ${f1(r.deathRating)}`,
+            'Traded deaths score full, unless the fight was thrown.',
+            'Bad luck costs little, lost aim more, positioning and timing most.',
+            `Over ${int(r.dqN)} deaths`
+          ])
+        : KD_MATRIX_MISSING
+  }
+];
+
+/**
+ * One kill or death type's share (killMatrix.js typeShares): of the player's
+ * typed deaths, the percent that were this reason; for kills, the percent of
+ * their kills whose victim died to it. Off until picked (columnCatalog optIn).
+ */
+const typeColumn = (side, reason) => {
+  const key = `${side}Type_${reason.id}`;
+  const text = REASON_TEXT[reason.id] || { short: reason.label, about: '' };
+  const name = side === 'kill' ? reason.kill || reason.label : reason.label;
+  const nKey = side === 'kill' ? 'killTypedN' : 'deathTypedN';
+  const noun = side === 'kill' ? 'kills' : 'deaths';
+  const share = (n) => (Number.isFinite(n) ? `${n.toFixed(1)}%` : '—');
+  return {
+    key,
+    label: `${side === 'kill' ? 'K' : 'D'}% ${text.short}`,
+    headerTitle: `${name}, % of ${noun}`,
+    get: (r) => (Number.isFinite(r[key]) ? r[key] : -1),
+    cell: (r) => share(r[key]),
+    avgOf: (r) => (Number.isFinite(r[key]) ? r[key] : null),
+    avgFormat: share,
+    tip: (r) =>
+      Number.isFinite(r[key])
+        ? tip([
+            `${name}: ${share(r[key])} of ${int(r[nKey])} typed ${noun}`,
+            side === 'kill' ? `The victim: ${text.about}` : text.about
+          ])
+        : KD_MATRIX_MISSING
+  };
+};
+
+/** Every death type, then every kill type, as a share. */
+export const TYPE_COLUMNS = [
+  ...DEATH_REASONS.map((r) => typeColumn('death', r)),
+  ...DEATH_REASONS.map((r) => typeColumn('kill', r))
+];
+
+const APM_MISSING = 'Not measured yet. The background scan adds APM demo by demo.';
+
+/** Tenths of a second as a short duration. */
+const tenthsText = (t) => {
+  if (!Number.isFinite(t) || t <= 0) return '0 s';
+  return t >= 1200 ? `${int(t / 600)} min` : `${int(t / 10)} s`;
+};
+
+/**
+ * One APM column (apm.js). Actions are keys down and up, clicks, weapon
+ * switches, scoping, and the mouse starting, stopping or turning.
+ */
+const APM_WHAT = 'Keys down and up, clicks, weapon switches, and the mouse starting, stopping or turning, per minute.';
+const apmColumn = (key, timeKey, label, headerTitle, where, what = APM_WHAT) => ({
+  key,
+  label,
+  headerTitle,
+  get: (r) => (Number.isFinite(r[key]) ? r[key] : -1),
+  cell: (r) => f0(r[key]),
+  avgOf: (r) => (Number.isFinite(r[key]) ? r[key] : null),
+  avgFormat: f0,
+  tip: (r) =>
+    Number.isFinite(r[key])
+      ? tip([
+          `${headerTitle}: ${f0(r[key])}`,
+          what,
+          where,
+          `Over ${tenthsText(r[timeKey])}`
+        ])
+      : APM_MISSING
+});
+
+/** Actions per minute: alive, before kills, before deaths, in duels; then keyboard and mouse. */
+const APM_COLUMNS = [
+  apmColumn('apm', 'apmT', 'APM', 'Actions per minute', 'Counted while alive, from freeze end.'),
+  apmColumn('apmKill', 'apmKillT', 'K APM', 'APM before kills', 'The 3 seconds before each kill.'),
+  apmColumn('apmDeath', 'apmDeathT', 'D APM', 'APM before deaths', 'The 3 seconds before each death.'),
+  apmColumn('apmDuel', 'apmDuelT', 'Duel APM', 'APM in duels', 'Each duel, from first sight to the kill.'),
+  apmColumn(
+    'apmKey',
+    'apmT',
+    'kAPM',
+    'Keyboard APM',
+    'Counted while alive, from freeze end.',
+    'W A S D, Ctrl, Shift and Space down and up, weapon switches and E to defuse, per minute.'
+  ),
+  apmColumn(
+    'apmMouse',
+    'apmT',
+    'mAPM',
+    'Mouse APM',
+    'Counted while alive, from freeze end.',
+    'Clicks, scoping, planting, and the mouse starting, stopping or turning, per minute.'
+  )
+];
+
 const DOMINANCE_COLUMNS = [
   {
     key: 'avgDominance',
@@ -767,6 +914,9 @@ export const PLAYER_METRIC_COLUMNS = [
           ])
         : 'No rounds with the AWP held as primary for at least 10 seconds. Stats index rebuilds on next library load (v17+).'
   },
+  ...KD_MATRIX_COLUMNS,
+  ...TYPE_COLUMNS,
+  ...APM_COLUMNS,
   ...DOMINANCE_COLUMNS
 ];
 
@@ -785,8 +935,9 @@ export function omitPlayerTeamColumn({ columns, fixedCount }) {
   };
 }
 
-/** Alias kept for the viewer scoreboard (same columns as the Statistics page). */
-export const PLAYER_COLUMNS_WITH_DUELS = PLAYER_COLUMNS;
+/** The viewer scoreboard: the Statistics page columns minus the opt-in kill/death type shares. */
+const TYPE_KEYS = new Set(TYPE_COLUMNS.map((c) => c.key));
+export const PLAYER_COLUMNS_WITH_DUELS = PLAYER_COLUMNS.filter((c) => !TYPE_KEYS.has(c.key));
 
 /**
  * Player columns with T (yellow) / CT (blue) role or position after Rounds.

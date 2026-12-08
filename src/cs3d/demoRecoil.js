@@ -84,12 +84,46 @@ function lastAtOrBefore(list, tick) {
  *   view's share (the shake plus 45% of the aim punch), `viewPunch` the shake
  */
 export function demoSprayPunch(list, tick, rate, statsOf, out = { aim: [0, 0, 0], camera: [0, 0, 0], viewPunch: [0, 0] }) {
-  out.aim[0] = out.aim[1] = out.aim[2] = 0;
-  out.camera[0] = out.camera[1] = out.camera[2] = 0;
-  out.viewPunch[0] = out.viewPunch[1] = 0;
+  zero(out);
   if (!list?.length || !(rate > 0) || !Number.isFinite(tick)) return out;
   const last = lastAtOrBefore(list, tick);
   if (last < 0) return out;
+  return punchThrough(list, last, tick, rate, statsOf, out);
+}
+
+/**
+ * The punch the bullet of `list[index]` left the barrel with: the spray up to
+ * the shot BEFORE it, decayed to this shot's tick.
+ *
+ * The game fires the bullet first and kicks after (src/cs3d/main.js does the
+ * same), so a shot's own kick belongs to the next one: the first bullet of a
+ * spray goes where the crosshair is and the rest climb with the pattern. A
+ * demo's eye angles do not include the punch, so without this every bullet
+ * of a spray went to the crosshair, and its tracers and holes with it.
+ *
+ * @param {object[]|null} list  one player's shots, in tick order (shotsByPlayer)
+ * @param {number} index        the shot in that list
+ * @returns {{aim: number[], camera: number[], viewPunch: number[]}} as demoSprayPunch
+ */
+export function demoShotPunch(list, index, rate, statsOf, out = { aim: [0, 0, 0], camera: [0, 0, 0], viewPunch: [0, 0] }) {
+  zero(out);
+  const shot = list?.[index];
+  if (!shot || !(rate > 0) || !Number.isFinite(shot.tick)) return out;
+  let last = index - 1;
+  while (last >= 0 && list[last].tick >= shot.tick) last--;
+  // A weapon switch starts the count again (the recoil index is the weapon's).
+  if (last < 0 || list[last].weapon !== shot.weapon) return out;
+  return punchThrough(list, last, shot.tick, rate, statsOf, out);
+}
+
+function zero(out) {
+  out.aim[0] = out.aim[1] = out.aim[2] = 0;
+  out.camera[0] = out.camera[1] = out.camera[2] = 0;
+  out.viewPunch[0] = out.viewPunch[1] = 0;
+}
+
+/** The spray ending at `list[last]`, played through and decayed to `tick`. */
+function punchThrough(list, last, tick, rate, statsOf, out) {
   const gap = SPRAY_GAP_SECONDS * rate;
   if (tick - list[last].tick > gap) return out;
   // Back to the start of this spray: the first shot after a long enough pause,

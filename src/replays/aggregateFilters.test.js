@@ -48,7 +48,12 @@ const FIELDS = {
   roundOwn: { value: ['anu-mid-take', 'anu-mid-rush'], param: 'roundOwn' },
   roundOpp: { value: ['anu-water-crunch'], param: 'roundOpp' },
   fromSec: { value: 0, param: 'fromSec' },
-  toSec: { value: 35, param: 'toSec' }
+  toSec: { value: 35, param: 'toSec' },
+  // Opponent and round-number filters, answered from the round's stored name.
+  vsTeam: { value: 'Vitality', param: 'vsTeam' },
+  roundMin: { value: 1, param: 'roundMin' },
+  roundMax: { value: 12, param: 'roundMax' },
+  roundNumbers: { value: [1, 13], param: 'roundNumbers' }
 };
 
 // ---- GET: the shape every ordinary filter change uses ----------------------

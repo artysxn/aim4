@@ -2,8 +2,9 @@
 // Players scout: pick one body on one map and write the findings into a team
 // document.
 //
-// The same flow as the Teams chapter, one step at a time: player (typeahead
-// search) → map (warns under PLAYER_MIN_MATCHES) → included matches →
+// The same flow as the Teams chapter, one step at a time: player (a
+// searchable list, most maps first) → map (warns under PLAYER_MIN_MATCHES) →
+// included matches →
 // categories → generate. Generate runs the scan (playerScoutScan.js), writes
 // the rounds it picked out as strategies (playerScoutNotes.js) and saves the
 // rendered report into the destination team's Documents tab.
@@ -13,7 +14,8 @@
 // one pot. Generate spends a use with the server before it scans anything.
 // ---------------------------------------------------------------------------
 
-import { fetchRoster, fetchTeams, saveTeamDocument, formatApiError } from '../api.js';
+import { fetchAggregate, fetchRoster, fetchTeams, saveTeamDocument, formatApiError } from '../api.js';
+import { CT_TACTICAL, T_TACTICAL, positionRoleOptions } from '../roles/regionKeys.js';
 import { getStatsPayload } from '../statsCache.js';
 import { CAP } from '../../../shared/entitlements/keys.js';
 import { PLAN_NAMES } from '../../../shared/entitlements/catalogue.js';
@@ -51,7 +53,9 @@ const MODE_CATALOGUE = {
   internal: { categories: PLAYER_INTERNAL_CATEGORIES, groups: PLAYER_MODE_GROUPS }
 };
 import { spinnerHtml, statsProgressLabel } from '../../lib/spinner.js';
-import { mbWrap } from '../../icons/menubuttons.js';
+import { crestHtml, teamCrestKey } from '../../ui/crest.js';
+import { createLibraryBrowser, gameFor } from './libraryBrowser.js';
+import { stepMenuHtml, stepOptionHtml, stepPickHtml } from './stepMenus.js';
 
 /**
  * @param {{ escapeHtml: (s: string) => string }} deps
@@ -59,7 +63,10 @@ import { mbWrap } from '../../icons/menubuttons.js';
 export function createPlayerScoutPanel({ escapeHtml }) {
   const el = document.createElement('div');
   el.className = 'as-panel';
-  el.innerHTML = spinnerHtml('Loading players…');
+  /** Loading, errors and an empty library; the browser is hidden meanwhile. */
+  const statusEl = document.createElement('div');
+  statusEl.className = 'as-status-host';
+  statusEl.innerHTML = spinnerHtml('Loading players…');
 
   let payload = null;
   let loadError = '';
@@ -70,8 +77,20 @@ export function createPlayerScoutPanel({ escapeHtml }) {
   /** @type {Array<{id: string, name: string}>|null} own teams; null until fetched */
   let myTeams = null;
   let myTeamsError = '';
-  let playerSearch = '';
-  let playerMenuOpen = false;
+  /**
+   * Map code ('' = every map) → player id → rating, side ratings and roles,
+   * from the Database's store. Arrives after the list is up (the store can
+   * still be warming); a map's on its first use as the list's map filter.
+   * @type {Map<string, Map<string, import('./libraryBrowser.js').LibStats>>}
+   */
+  const statsByMap = new Map();
+  /** @type {Map<string, number>} */
+  const statsTimers = new Map();
+  /** @type {Map<string, number>} */
+  const statsTries = new Map();
+  /** @type {Set<string>} */
+  const statsLoading = new Set();
+  let destroyed = false;
 
   const state = {
     playerId: '',
@@ -91,6 +110,35 @@ export function createPlayerScoutPanel({ escapeHtml }) {
     outcome: '',
     outcomeMsg: ''
   };
+
+  const browser = createLibraryBrowser({
+    escapeHtml,
+    kind: 'player',
+    nameLabel: 'Player',
+    searchInputHtml: playerSearchHtml(),
+    emptyHtml: noPlayersHtml(),
+    // Player crests are hashed from the id, not stored: a library has
+    // thousands of players.
+    crest: (p) => crestHtml(p.name, `player:${p.key}`, escapeHtml, { stored: false }),
+    onSelect: pickPlayer,
+    onMap: pickMap,
+    rating: true,
+    // Every map: the tactical roles. One map: that map's positions, which is
+    // what the store names a player's role on a single map.
+    roleOptions: (side, map) =>
+      map
+        ? positionRoleOptions(side, map).map((r) => r.label)
+        : (side === 'CT' ? CT_TACTICAL : T_TACTICAL).map((r) => r.label),
+    statsOf: (id, map) => statsByMap.get(map || '')?.get(id) || null,
+    onMapFilter: (map) => void loadPlayerStats(map),
+    // The period also narrows the matches a run covers.
+    onPeriod: () => {
+      state.excluded.clear();
+      render();
+    }
+  });
+  browser.el.hidden = true;
+  el.append(statusEl, browser.el);
 
   function ent() {
     return getEntitlements();
@@ -154,19 +202,11 @@ export function createPlayerScoutPanel({ escapeHtml }) {
     return out.sort((a, b) => (b.uploadedAt || 0) - (a.uploadedAt || 0));
   }
 
-  function mapCounts(id) {
-    /** @type {Map<string, number>} */
-    const counts = new Map();
-    for (const d of playerDemos(id)) {
-      if (!d.map) continue;
-      counts.set(d.map, (counts.get(d.map) || 0) + 1);
-    }
-    return counts;
-  }
-
+  /** The picked player's matches on the picked map, inside the list's period. */
   function matches() {
     if (!state.playerId || !state.mapCode) return [];
-    return playerDemos(state.playerId).filter((d) => d.map === state.mapCode);
+    const from = browser.periodFrom();
+    return playerDemos(state.playerId).filter((d) => d.map === state.mapCode && (!from || d.uploadedAt >= from));
   }
 
   function includedMatches() {
@@ -204,205 +244,182 @@ export function createPlayerScoutPanel({ escapeHtml }) {
     }</div>`;
   }
 
-  function playerSuggestions() {
-    const q = playerSearch.trim().toLowerCase();
-    if (!q) return [];
-    return players
-      .filter((p) => p.name.toLowerCase().includes(q) || p.id.toLowerCase().includes(q))
-      .sort((a, b) => b.maps.length - a.maps.length || a.name.localeCompare(b.name))
-      .slice(0, 12);
+  /**
+   * Every player with their games, for the browser's rows and hover cards. The
+   * rank filter reads the team they played for last.
+   */
+  function playerEntities() {
+    const byId = new Map(players.map((p) => [p.id, { key: p.id, name: p.name, rankName: '', games: [], last: -1 }]));
+    for (const demo of payload?.demos || []) {
+      const seen = new Set();
+      for (const seat of demo.players || []) {
+        if (!seat?.id || seen.has(seat.id) || !(seat.team === 1 || seat.team === 2)) continue;
+        seen.add(seat.id);
+        const e = byId.get(seat.id);
+        if (!e) continue;
+        e.games.push(gameFor(demo, seat.team));
+        const when = Number(demo.uploadedAt) || 0;
+        if (when >= e.last) {
+          e.last = when;
+          e.rankName = (seat.team === 1 ? demo.name1 : demo.name2) || '';
+        }
+      }
+    }
+    return [...byId.values()];
   }
 
-  function refreshPlayerMenu() {
-    const menu = el.querySelector('#ps-player-menu');
-    if (!menu) return;
-    const opts = playerSuggestions();
-    const q = playerSearch.trim();
-    menu.hidden = !playerMenuOpen || (!opts.length && !q);
-    if (menu.hidden) return;
-    menu.innerHTML = opts.length
-      ? opts
-          .map(
-            (p) => `<button type="button" class="an-suggest" data-ps-pick-player="${escapeHtml(p.id)}">
-              <span class="an-suggest-main"><strong>${escapeHtml(p.name)}</strong>
-              <span class="an-muted">${p.maps.length} ${p.maps.length === 1 ? 'map' : 'maps'}</span></span>
-            </button>`
-          )
-          .join('')
-      : `<p class="rp-typeahead-empty">No matches</p>`;
+  /** The list's search field. */
+  function playerSearchHtml() {
+    return `<input type="search" class="site-input" id="ps-player-search" placeholder="Search players"
+      spellcheck="false" autocomplete="off" aria-label="Search players" />`;
   }
 
-  function playerStepHtml() {
-    const picked = selectedPlayer();
-    const counts = state.playerId ? mapCounts(state.playerId) : new Map();
-    const mapOpts = [...counts.entries()]
-      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-      .map(
-        ([code, n]) =>
-          `<option value="${escapeHtml(code)}"${code === state.mapCode ? ' selected' : ''}>${escapeHtml(
-            MAPS[code]?.name || code
-          )} (${n})</option>`
-      )
-      .join('');
+  function noPlayersHtml() {
+    return `<p class="lib-empty">No players found</p>`;
+  }
+
+  /** Under the map cards: too few matches on the picked map. */
+  function mapWarnHtml() {
     const n = state.mapCode ? matches().length : 0;
-    const warn =
-      state.mapCode && n < PLAYER_MIN_MATCHES
-        ? `<p class="an-warn">Only ${n} ${n === 1 ? 'match' : 'matches'} on this map. At least ${PLAYER_MIN_MATCHES} are recommended.</p>`
-        : '';
-    return `<section class="an-card as-step">
-      <header class="an-card-head"><h3 class="an-section-title">Player and map</h3></header>
-      <div class="as-step-body">
-        <div class="as-controls">
-          <div class="as-team-box" id="ps-player-box">
-            ${
-              picked
-                ? `<button type="button" class="as-picked" data-ps-clear-player title="Change player">${escapeHtml(
-                    picked.name
-                  )} <span>change</span></button>`
-                : `${mbWrap(
-                    'search',
-                    `<input type="search" class="site-input" id="ps-player-search"
-                    placeholder="Search players…" spellcheck="false" autocomplete="off"
-                    value="${escapeHtml(playerSearch)}" aria-label="Search players" />`
-                  )}
-                  <div class="rp-typeahead-menu as-team-menu" id="ps-player-menu" hidden></div>`
-            }
-          </div>
-          ${mbWrap(
-            'map',
-            `<select class="site-select an-select" data-ps-map aria-label="Map" ${
-              state.playerId ? '' : 'disabled'
-            }>
-            <option value="">Map</option>
-            ${mapOpts}
-          </select>`
-          )}
-        </div>
-        ${warn}
-      </div>
-    </section>`;
+    return state.mapCode && n < PLAYER_MIN_MATCHES
+      ? `<p class="an-warn">Only ${n} ${n === 1 ? 'match' : 'matches'} on this map. At least ${PLAYER_MIN_MATCHES} are recommended.</p>`
+      : '';
   }
 
-  function matchesStepHtml() {
-    if (!state.playerId || !state.mapCode) return '';
-    const rows = matches()
-      .map((d) => {
-        const on = !state.excluded.has(d.id);
-        return `<label class="as-match${on ? '' : ' off'}">
-          <input type="checkbox" data-ps-match="${escapeHtml(d.id)}" ${on ? 'checked' : ''} />
-          <span>${escapeHtml(matchLabel(d))}</span>
-        </label>`;
+  // ---- the panel's steps: drop-downs ---------------------------------------
+
+  /** The picked map's matches: all of them are in until unticked. */
+  function matchesMenuHtml() {
+    const list = matches();
+    const on = list.filter((d) => !state.excluded.has(d.id)).length;
+    const rows = [
+      stepOptionHtml({ attrs: 'data-ps-match-all', checked: on === list.length, label: 'All', all: true }),
+      ...list.map((d) =>
+        stepOptionHtml({
+          attrs: `data-ps-match="${escapeHtml(d.id)}"`,
+          checked: !state.excluded.has(d.id),
+          label: `${crestHtml(d.team, teamCrestKey(d.team), escapeHtml)}<span class="as-dd-name">${escapeHtml(
+            d.team
+          )}</span><span class="as-dd-vs">vs</span>${crestHtml(d.opponent, teamCrestKey(d.opponent), escapeHtml)}<span class="as-dd-name">${escapeHtml(
+            d.opponent
+          )}</span>`,
+          title: escapeHtml(`${d.team} vs ${d.opponent}`),
+          meta: escapeHtml(shortDate(d.uploadedAt))
+        })
+      )
+    ].join('');
+    return stepMenuHtml({ key: 'matches', kind: 'matches', label: 'Matches', count: `${on} of ${list.length}`, rows });
+  }
+
+  function reportSelectHtml() {
+    return stepPickHtml({
+      key: 'report',
+      kind: 'team-docs',
+      attrs: 'data-ps-mode',
+      value: state.mode,
+      options: REPORT_MODES.map((m) => ({ value: m.key, label: escapeHtml(m.label) })),
+      label: 'Report',
+      disabled: state.busy
+    });
+  }
+
+  /** One menu per category group, each with its own "All". */
+  function categoryMenusHtml() {
+    const { categories, groups } = catalogue();
+    const picked = state.cats[state.mode];
+    return groups
+      .map((group) => {
+        const list = categories.filter((c) => c.group === group);
+        if (!list.length) return '';
+        const on = list.filter((c) => picked.has(c.key)).length;
+        const rows = [
+          stepOptionHtml({ attrs: `data-ps-cat-all="${escapeHtml(group)}"`, checked: on === list.length, label: 'All', all: true }),
+          ...list.map((c) =>
+            stepOptionHtml({ attrs: `data-ps-cat="${escapeHtml(c.key)}"`, checked: picked.has(c.key), label: escapeHtml(c.label) })
+          )
+        ].join('');
+        return stepMenuHtml({
+          key: escapeHtml(`cat:${group}`),
+          kind: 'category',
+          label: escapeHtml(group),
+          count: `${on} of ${list.length}`,
+          rows
+        });
       })
       .join('');
-    return `<section class="an-card as-step">
-      <header class="an-card-head">
-        <h3 class="an-section-title">Matches <small>${includedMatches().length} of ${matches().length}</small></h3>
-      </header>
-      <div class="as-step-body as-match-list">${rows}</div>
-    </section>`;
   }
 
-  function modeSwitchHtml() {
-    return `<div class="rv-az-seg as-mode-seg" role="group" aria-label="Report">
-      ${REPORT_MODES.map(
-        (m) =>
-          `<button type="button" class="rv-az-seg-btn${m.key === state.mode ? ' active' : ''}" data-ps-mode="${m.key}"
-            aria-pressed="${m.key === state.mode ? 'true' : 'false'}">${escapeHtml(m.label)}</button>`
-      ).join('')}
+  function destHtml() {
+    if (myTeams === null) {
+      return `<p class="an-muted as-setup-note">${myTeamsError ? escapeHtml(myTeamsError) : 'Loading your teams…'}</p>`;
+    }
+    if (!myTeams.length) return `<p class="an-muted as-setup-note">You are not in a team.</p>`;
+    return stepPickHtml({
+      key: 'dest',
+      kind: 'team',
+      attrs: 'data-ps-dest',
+      value: state.destTeamId,
+      options: myTeams.map((t) => ({ value: escapeHtml(t.id), label: escapeHtml(t.name) })),
+      label: 'Destination team'
+    });
+  }
+
+  function statusHtml() {
+    if (state.busy) return `<p class="as-status">${escapeHtml(state.progress || 'Scanning…')}</p>`;
+    if (state.outcome === 'ok') {
+      return `<p class="as-status ok">${escapeHtml(state.outcomeMsg)} <a href="/team/documents">Open Documents</a></p>`;
+    }
+    if (state.outcome === 'error') return `<p class="as-status error">${escapeHtml(state.outcomeMsg)}</p>`;
+    return '';
+  }
+
+  /** Matches, report and categories, where it goes, and the button. */
+  function setupHtml() {
+    if (!state.playerId || !state.mapCode) return '';
+    return `<div class="as-setup as-controls">
+      <div class="rp-fbox">${matchesMenuHtml()}</div>
+      <div class="rp-fbox">${reportSelectHtml()}${categoryMenusHtml()}</div>
+      <div class="rp-fbox">${destHtml()}</div>
+      <div class="as-go">
+        <button type="button" class="btn primary as-go-btn" data-ps-generate ${canGenerate() ? '' : 'disabled'}>${
+          state.busy ? 'Analyzing…' : 'Analyze and save'
+        }</button>
+        ${allowanceHtml()}
+      </div>
+      ${statusHtml()}
     </div>`;
   }
 
-  function categoriesStepHtml() {
-    if (!state.playerId || !state.mapCode) return '';
-    const { categories, groups: groupNames } = catalogue();
-    const picked = state.cats[state.mode];
-    const groups = groupNames.map((group) => {
-      const rows = categories.filter((c) => c.group === group)
-        .map(
-          (c) => `<label class="as-cat-main">
-            <input type="checkbox" data-ps-cat="${escapeHtml(c.key)}" ${picked.has(c.key) ? 'checked' : ''} />
-            <span>${escapeHtml(c.label)}</span>
-          </label>`
-        )
-        .join('');
-      return `<div class="as-cat-group">
-        <p class="an-side-title">${escapeHtml(group)}</p>
-        ${rows}
-      </div>`;
-    }).join('');
-    return `<section class="an-card as-step">
-      <header class="an-card-head"><h3 class="an-section-title">Categories</h3></header>
-      <div class="as-step-body">
-        ${modeSwitchHtml()}
-        <div class="as-cats">${groups}</div>
-      </div>
-    </section>`;
-  }
-
-  function outputStepHtml() {
-    if (!state.playerId || !state.mapCode) return '';
-    let dest;
-    if (myTeams === null) {
-      dest = `<p class="an-muted">${myTeamsError ? escapeHtml(myTeamsError) : 'Loading your teams…'}</p>`;
-    } else if (!myTeams.length) {
-      dest = `<p class="an-muted">You are not in a team.</p>`;
-    } else {
-      dest = `<select class="site-select an-select" data-ps-dest aria-label="Destination team">
-        ${myTeams
-          .map(
-            (t) =>
-              `<option value="${escapeHtml(t.id)}"${t.id === state.destTeamId ? ' selected' : ''}>${escapeHtml(
-                t.name
-              )}</option>`
-          )
-          .join('')}
-      </select>`;
-    }
-    const status = state.busy
-      ? `<p class="as-status">${escapeHtml(state.progress || 'Scanning…')}</p>`
-      : state.outcome === 'ok'
-        ? `<p class="as-status ok">${escapeHtml(state.outcomeMsg)} <a href="/team/documents">Open Documents</a></p>`
-        : state.outcome === 'error'
-          ? `<p class="as-status error">${escapeHtml(state.outcomeMsg)}</p>`
-          : '';
-    return `<section class="an-card as-step">
-      <header class="an-card-head"><h3 class="an-section-title">Document</h3></header>
-      <div class="as-step-body">
-        <div class="as-controls">
-          ${dest}
-          <button type="button" class="btn primary btn-sm" data-ps-generate ${
-            canGenerate() ? '' : 'disabled'
-          }>${state.busy ? 'Analyzing…' : 'Analyze and save'}</button>
-          ${allowanceHtml()}
-        </div>
-        ${status}
-      </div>
-    </section>`;
+  function showStatus(html) {
+    statusEl.innerHTML = html;
+    statusEl.hidden = false;
+    browser.el.hidden = true;
   }
 
   function render() {
     if (!payload) {
-      if (loadError) {
-        el.innerHTML = `<p class="view-empty">${escapeHtml(loadError)}</p>
-          <button type="button" class="btn btn-sm" data-ps-retry>Retry</button>`;
-        return;
-      }
-      el.innerHTML = spinnerHtml('Loading players…');
+      showStatus(
+        loadError
+          ? `<p class="view-empty">${escapeHtml(loadError)}</p>
+          <button type="button" class="btn btn-sm" data-ps-retry>Retry</button>`
+          : spinnerHtml('Loading players…')
+      );
       return;
     }
     if (!players.length) {
-      el.innerHTML = `<p class="view-empty">No players in the library yet.</p>`;
+      showStatus(`<p class="view-empty">No players in the library yet.</p>`);
       return;
     }
-    el.innerHTML = `
-      ${lockedHtml()}
-      <div class="as-flow">
-        ${playerStepHtml()}
-        ${matchesStepHtml()}
-        ${categoriesStepHtml()}
-        ${outputStepHtml()}
-      </div>`;
-    if (playerMenuOpen) refreshPlayerMenu();
+    statusEl.hidden = true;
+    statusEl.innerHTML = '';
+    browser.el.hidden = false;
+    browser.select(state.playerId, state.mapCode);
+    // The panel: the player's maps (the browser's), then the steps for the map.
+    browser.setDetailBody(
+      state.playerId
+        ? `${lockedHtml()}${mapWarnHtml()}${setupHtml()}`
+        : ''
+    );
   }
 
   /** Update only the status line while a scan runs; a full render would drop focus. */
@@ -574,34 +591,55 @@ export function createPlayerScoutPanel({ escapeHtml }) {
 
   // ---- events -------------------------------------------------------------
 
-  el.addEventListener('input', (e) => {
-    if (e.target.id === 'ps-player-search') {
-      playerSearch = e.target.value;
-      playerMenuOpen = true;
-      refreshPlayerMenu();
-    }
-  });
+  /** A row picked in the list (or '' from the panel's close). */
+  function pickPlayer(id) {
+    if (id === state.playerId) return;
+    state.playerId = id;
+    state.mapCode = '';
+    state.excluded.clear();
+    state.outcome = '';
+    render();
+  }
 
-  el.addEventListener('focusin', (e) => {
-    if (e.target.id === 'ps-player-search') {
-      playerMenuOpen = true;
-      refreshPlayerMenu();
-    }
-  });
-
-  document.addEventListener('click', (e) => {
-    if (!e.target.closest?.('#ps-player-box') && playerMenuOpen) {
-      playerMenuOpen = false;
-      refreshPlayerMenu();
-    }
-  });
+  /** A map card picked in the panel ('' when the picked one is clicked again). */
+  function pickMap(code) {
+    state.mapCode = code;
+    state.excluded.clear();
+    state.outcome = '';
+    render();
+  }
 
   el.addEventListener('change', (e) => {
     const t = e.target;
-    if (t.matches('[data-ps-map]')) {
-      state.mapCode = t.value || '';
-      state.excluded.clear();
+    if (t.matches('[data-ps-mode]')) {
+      if (state.busy) {
+        t.value = state.mode;
+        return;
+      }
+      state.mode = MODE_CATALOGUE[t.value] ? t.value : 'detailed';
       state.outcome = '';
+      render();
+      return;
+    }
+    if (t.matches('[data-ps-match-all]')) {
+      const list = matches();
+      const allOn = list.every((d) => !state.excluded.has(d.id));
+      for (const d of list) {
+        if (allOn) state.excluded.add(d.id);
+        else state.excluded.delete(d.id);
+      }
+      render();
+      return;
+    }
+    if (t.matches('[data-ps-cat-all]')) {
+      const group = t.dataset.psCatAll;
+      const keys = catalogue().categories.filter((c) => c.group === group).map((c) => c.key);
+      const set = state.cats[state.mode];
+      const allOn = keys.every((k) => set.has(k));
+      for (const k of keys) {
+        if (allOn) set.delete(k);
+        else set.add(k);
+      }
       render();
       return;
     }
@@ -632,38 +670,64 @@ export function createPlayerScoutPanel({ escapeHtml }) {
       void load(null);
       return;
     }
-    const pick = e.target.closest('[data-ps-pick-player]');
-    if (pick) {
-      state.playerId = pick.dataset.psPickPlayer;
-      state.mapCode = '';
-      state.excluded.clear();
-      state.outcome = '';
-      playerSearch = '';
-      playerMenuOpen = false;
-      render();
-      return;
-    }
-    if (e.target.closest('[data-ps-clear-player]')) {
-      state.playerId = '';
-      state.mapCode = '';
-      state.excluded.clear();
-      state.outcome = '';
-      render();
-      el.querySelector('#ps-player-search')?.focus();
-      return;
-    }
-    const modeBtn = e.target.closest('[data-ps-mode]');
-    if (modeBtn) {
-      if (state.busy) return;
-      state.mode = MODE_CATALOGUE[modeBtn.dataset.psMode] ? modeBtn.dataset.psMode : 'detailed';
-      state.outcome = '';
-      render();
-      return;
-    }
     if (e.target.closest('[data-ps-generate]')) void generate();
   });
 
   // ---- load ---------------------------------------------------------------
+
+  /**
+   * Ratings and roles for the list, a few fields per player, over every map
+   * ('') or one. On one map the store's role is the map position (posT /
+   * posCT, "A Lurk", "B Cave"); over every map it is the tactical role. The
+   * store answers 503 while it builds; ask again shortly rather than leaving
+   * the columns empty.
+   * @param {string} [map]
+   */
+  async function loadPlayerStats(map = '') {
+    if (destroyed || statsLoading.has(map) || statsByMap.has(map)) return;
+    statsLoading.add(map);
+    clearTimeout(statsTimers.get(map));
+    try {
+      const res = await fetchAggregate(
+        { roles: true, ...(map ? { maps: [map] } : {}) },
+        { tables: 'players', fields: 'rating,ratingT,ratingCT,roleT,roleCT,posT,posCT,opkRate,opatt,openKills,openDeaths' }
+      );
+      if (destroyed) return;
+      const num = (v) => (Number.isFinite(v) ? v : null);
+      statsByMap.set(
+        map,
+        new Map(
+          (res?.players || [])
+            .filter((p) => p?.id)
+            .map((p) => [
+              p.id,
+              {
+                rating: num(p.rating),
+                ratingT: num(p.ratingT),
+                ratingCT: num(p.ratingCT),
+                roleT: (map && p.posT) || p.roleT || '',
+                roleCT: (map && p.posCT) || p.roleCT || '',
+                // No opening duel at all is no rate, not 0%.
+                opkRate: (p.openKills || 0) + (p.openDeaths || 0) > 0 ? num(p.opkRate) : null,
+                opatt: num(p.opatt)
+              }
+            ])
+        )
+      );
+      if (payload) browser.statsChanged();
+    } catch (err) {
+      // Only "still building" (or a dropped connection) is worth a retry; a
+      // refusal stays a refusal and the columns stay empty.
+      const status = Number(err?.status) || 0;
+      const tries = statsTries.get(map) || 0;
+      if (!destroyed && (status === 503 || !status) && tries < 36) {
+        statsTries.set(map, tries + 1);
+        statsTimers.set(map, setTimeout(() => void loadPlayerStats(map), 5000));
+      }
+    } finally {
+      statsLoading.delete(map);
+    }
+  }
 
   function ensureMyTeams() {
     if (myTeams !== null || myTeamsError) return;
@@ -700,6 +764,8 @@ export function createPlayerScoutPanel({ escapeHtml }) {
         t2: d.t2 || '',
         name1: d.n1 || '',
         name2: d.n2 || '',
+        // Rounds won by each side, when the catalogue has the score.
+        ...(Number.isFinite(d.s1) && Number.isFinite(d.s2) ? { s1: d.s1, s2: d.s2 } : {}),
         uploadedAt: d.u || 0,
         players: seats,
         rounds: []
@@ -717,8 +783,10 @@ export function createPlayerScoutPanel({ escapeHtml }) {
       state.mapCode = '';
       state.excluded.clear();
     }
+    browser.setEntities(playerEntities());
     render();
     ensureMyTeams();
+    void loadPlayerStats();
   }
 
   /**
@@ -741,7 +809,7 @@ export function createPlayerScoutPanel({ escapeHtml }) {
     const token = ++loadToken;
     loadError = '';
     fetching = true;
-    el.innerHTML = spinnerHtml('Loading players…');
+    showStatus(spinnerHtml('Loading players…'));
     try {
       // The roster catalogue, NOT the library's stats payload: this step picks
       // a player and then a match, and all of that is identity.
@@ -762,6 +830,9 @@ export function createPlayerScoutPanel({ escapeHtml }) {
     load,
     destroy() {
       loadToken += 1;
+      destroyed = true;
+      for (const t of statsTimers.values()) clearTimeout(t);
+      browser.destroy();
       el.remove();
     }
   };

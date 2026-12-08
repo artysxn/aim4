@@ -15,6 +15,11 @@
 // 1.29 player read 1.10 everywhere. Split, the regions average back to the
 // player's rating, and a spot where the kills come from reads above it.
 //
+// Every kill and death in a region also carries its type when the round has
+// kill reasons (killMatrix.js, the KD Matrix chapter's categories), matched to
+// the stats row's kill timeline by player and time, so a region can say what
+// its kills and deaths were.
+//
 // The events come from roundZoneEvents: one compact record per round with a
 // world position on every event. Records are fetched once per subject and map
 // and kept, so every filter on the toolbar re-aggregates in memory.
@@ -23,6 +28,7 @@
 import { fetchRoundPacks, fetchRoundZoneEvents } from '../api.js';
 import { roundZoneEvents, ZONE_EVENT_FLAGS } from '../shared/roundZoneEvents.js';
 import { rating3FromCounters } from '../shared/rating3.js';
+import { deathAxes, eachClassifiedKill, killAxes } from '../shared/killMatrix.js';
 import { positionsAtPoint } from '../zones/pointInZone.js';
 import { mapHasStackedFloors, regionLevelForZ } from '../zones/zoneLevel.js';
 
@@ -171,12 +177,76 @@ function emptyCounters() {
     survived: 0,
     weight: 0,
     kastWeight: 0,
+    /** reason -> { id, n, good }: what the kills and deaths here were. */
+    killTypes: new Map(),
+    deathTypes: new Map(),
+    /** How many of the kills and deaths have a type (the rest are unscanned). */
+    killsTyped: 0,
+    deathsTyped: 0,
     files: [],
     players: new Map()
   };
 }
 
+function bumpType(map, ax) {
+  let t = map.get(ax.reason);
+  if (!t) {
+    t = { id: ax.reason, n: 0, good: 0 };
+    map.set(ax.reason, t);
+  }
+  t.n += 1;
+  if (ax.value === 'good') t.good += 1;
+}
+
+/** A region's kill or death types, most common first. */
+export function zoneTypeList(map) {
+  return [...(map?.values() || [])].sort((a, b) => b.n - a.n || a.id.localeCompare(b.id));
+}
+
+/**
+ * The typed kills and deaths of one stats row, for matching zone events to.
+ * Null when the row has no kill reasons yet (the background scan adds them).
+ */
+function roundKinds(row) {
+  if (!Array.isArray(row?.kt) || !Array.isArray(row?.kr)) return null;
+  const deaths = new Map();
+  const kills = [];
+  eachClassifiedKill(row, ({ a, v, t, code }) => {
+    if (v && !deaths.has(v)) {
+      const d = deathAxes(code);
+      if (d) deaths.set(v, d);
+    }
+    if (a && a !== v) {
+      const k = killAxes(code);
+      if (k) kills.push({ a, t: Number(t) || 0, k, used: false });
+    }
+  });
+  return { deaths, kills };
+}
+
+/** Seconds a kill event may sit from its timeline entry (the row keeps tenths). */
+const KILL_MATCH_SECONDS = 0.6;
+
+/** The type of a zone kill event: the same player's nearest unused timeline kill. */
+function killKind(kinds, ev, record) {
+  const rate = record.r || 64;
+  const secs = (ev[2] - (record.b?.[0] || 0)) / rate;
+  let best = null;
+  for (const k of kinds.kills) {
+    if (k.used || k.a !== ev[1]) continue;
+    const gap = Math.abs(k.t - secs);
+    if (gap <= KILL_MATCH_SECONDS && (!best || gap < best.gap)) best = { k, gap };
+  }
+  if (!best) return null;
+  best.k.used = true;
+  return best.k.k;
+}
+
 function addCell(c, cell, w) {
+  for (const ax of cell.kx) bumpType(c.killTypes, ax);
+  for (const ax of cell.dx) bumpType(c.deathTypes, ax);
+  c.killsTyped += cell.kx.length;
+  c.deathsTyped += cell.dx.length;
   c.weight += w;
   if (cell.k || cell.a || cell.s || cell.t) c.kastWeight += w;
   c.kills += cell.k;
@@ -199,8 +269,9 @@ function phaseOf(tick, b) {
  * Totals per region.
  *
  * @param {object} args
- * @param {Array<{ file: string, ids: string[], at: number }>} args.rounds
- *   rounds that passed the toolbar, with the subject's players in each
+ * @param {Array<{ file: string, ids: string[], at: number, row?: object }>} args.rounds
+ *   rounds that passed the toolbar, with the subject's players in each, and
+ *   the stats row when there is one (its kill reasons type the kills and deaths)
  * @param {Map<string, object|null>} args.records  file -> record
  * @param {object} args.network  the map's position network
  * @param {string} args.mapCode
@@ -233,6 +304,7 @@ export function zoneTotals({
     counted++;
     const pos = eventPositions(record, network, mapCode);
     const ids = new Set(r.ids);
+    const kinds = roundKinds(r.row);
     /** `${region}|${player}` -> this round's cell */
     const cells = new Map();
     for (let i = 0; i < record.e.length; i++) {
@@ -247,7 +319,7 @@ export function zoneTotals({
       const key = `${region}|${ev[1]}`;
       let cell = cells.get(key);
       if (!cell) {
-        cell = { region, k: 0, d: 0, a: 0, h: 0, ok: 0, od: 0, hs: 0, s: 0, t: 0 };
+        cell = { region, k: 0, d: 0, a: 0, h: 0, ok: 0, od: 0, hs: 0, s: 0, t: 0, kx: [], dx: [] };
         cells.set(key, cell);
       }
       const n = ev[6] || 0;
@@ -255,8 +327,12 @@ export function zoneTotals({
         cell.k++;
         if (n & OPENING) cell.ok++;
         if (n & HEADSHOT) cell.hs++;
+        const ax = kinds ? killKind(kinds, ev, record) : null;
+        if (ax) cell.kx.push(ax);
       } else if (ev[0] === 'd') {
         cell.d++;
+        const ax = kinds?.deaths.get(ev[1]);
+        if (ax) cell.dx.push(ax);
         if (n & OPENING) cell.od++;
         if (n & TRADED) cell.t++;
       } else if (ev[0] === 'a') cell.a++;

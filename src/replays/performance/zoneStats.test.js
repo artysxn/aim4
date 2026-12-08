@@ -7,7 +7,9 @@
 import assert from 'node:assert/strict';
 import { FLAG_ALIVE, totalBytes, writeHeader, writeRecord } from '../shared/tickFormat.js';
 import { roundZoneEvents, ZONE_EVENT_FLAGS } from '../shared/roundZoneEvents.js';
-import { zoneColor, zoneRegions, zoneTotals, ZONE_MIN_ROUNDS } from './zoneStats.js';
+import { zoneColor, zoneRegions, zoneTotals, zoneTypeList, ZONE_MIN_ROUNDS } from './zoneStats.js';
+import { encodeKillCode } from '../shared/killMatrix.js';
+import { DEATH_REASONS } from '../shared/killReasons.js';
 
 const RATE = 64;
 const STRIDE = 100;
@@ -153,6 +155,33 @@ assert.equal(split.regions.get('west').weight, 0.5);
 assert.equal(split.regions.get('east').weight, 0.5);
 assert.equal(split.regions.get('west').rounds, 1);
 assert.ok(split.regions.get('west').rating > split.regions.get('east').rating);
+
+// Kill and death types: the stats row's kill reasons, matched by player and
+// time to the events, land in the region each event happened in.
+const reasonCode = (id, overlays = 0) =>
+  encodeKillCode({ primaryIndex: DEATH_REASONS.findIndex((r) => r.id === id), overlays });
+const typedRow = {
+  kt: [
+    { a: 'x', v: 'y', t: Math.round(((2000 - FREEZE) / RATE) * 10) / 10 },
+    { a: 'z', v: 'x', t: Math.round(((3000 - FREEZE) / RATE) * 10) / 10 }
+  ],
+  kr: [reasonCode('crossfire'), reasonCode('surprise')]
+};
+const typed = zoneTotals({
+  rounds: [{ file: 'm', ids: ['x'], at: 1, row: typedRow }],
+  records: new Map([['m', moved]]),
+  network,
+  mapCode: 'DD2'
+});
+const westTypes = zoneTypeList(typed.regions.get('west').killTypes);
+assert.deepEqual(westTypes.map((t) => [t.id, t.n, t.good]), [['crossfire', 1, 1]], 'the kill, typed, in the west');
+assert.equal(typed.regions.get('west').killsTyped, 1);
+assert.equal(typed.regions.get('west').deathTypes.size, 0);
+const eastTypes = zoneTypeList(typed.regions.get('east').deathTypes);
+assert.deepEqual(eastTypes.map((t) => [t.id, t.n, t.good]), [['surprise', 1, 0]], 'the death, untraded, in the east');
+// Without kill reasons the counts stand and nothing is typed.
+assert.equal(split.regions.get('west').killsTyped, 0);
+assert.equal(split.regions.get('west').kills, 1);
 
 // The early phase drops the later death.
 const early = zoneTotals({

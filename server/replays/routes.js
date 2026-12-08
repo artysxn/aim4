@@ -57,6 +57,7 @@ import {
   checkQuota,
   deleteDemo,
   findRounds,
+  findRoundsPage,
   listDemos,
   listNotedRounds,
   readPlaylists,
@@ -164,6 +165,70 @@ import {
   listSampleRoundNames
 } from './sampleDemos.js';
 import { collectRounds } from '../../src/replays/shared/roundFilter.js';
+import { loadPatternRecord } from './patternIndex.js';
+import {
+  PHASES as PATTERN_PHASES,
+  QUERY_FEATURES as PATTERN_QUERY_FEATURES,
+  QUERY_PLAYERS_MAX as PATTERN_QUERY_PLAYERS_MAX,
+  UTIL_KEYS as PATTERN_UTIL_KEYS,
+  compileRoundQuery,
+  evalRoundQueries
+} from '../../src/replays/analytics/patternRecord.js';
+
+/** Rounds per pattern search request. */
+const PATTERN_MATCH_MAX_FILES = 3000;
+
+/** Queries one pattern search may ask at once. */
+const PATTERN_QUERIES_MAX = 16;
+
+/**
+ * The queries of a pattern search, as the evaluator reads them. Values are
+ * kept, not normalised: the browser evaluates the same queries as they are,
+ * and the two must agree. A geometry that is neither a box nor a ring is kept
+ * as one that contains nothing, which is what the browser makes of it.
+ * null ⇒ too many to be a real search.
+ */
+function sanitizeQueries(raw) {
+  if (!Array.isArray(raw)) return [];
+  if (raw.length > PATTERN_QUERIES_MAX) return null;
+  const num = (v) => typeof v === 'number' && Number.isFinite(v);
+  return raw.map((q) => {
+    if (!q || typeof q !== 'object' || !q.geometry || typeof q.geometry !== 'object') return null;
+    const g = q.geometry;
+    let geometry = { type: 'none' };
+    if (g.type === 'rect' && [g.x, g.y, g.w, g.h].every(num)) {
+      geometry = { type: 'rect', x: g.x, y: g.y, w: g.w, h: g.h };
+    } else if (g.type === 'poly' && Array.isArray(g.ring)) {
+      const ring = g.ring
+        .slice(0, 4096)
+        .filter((pt) => Array.isArray(pt) && num(pt[0]) && num(pt[1]))
+        .map((pt) => [pt[0], pt[1]]);
+      geometry = { type: 'poly', ring };
+    }
+    const out = {
+      feature: PATTERN_QUERY_FEATURES.includes(q.feature) ? q.feature : '',
+      geometry,
+      enabled: q.enabled !== false
+    };
+    if (Array.isArray(q.players)) {
+      out.players = q.players
+        .slice(0, PATTERN_QUERY_PLAYERS_MAX)
+        .map((id) => String(id || ''))
+        .filter(Boolean);
+    }
+    if (num(q.count)) out.count = q.count;
+    if (q.duel === 'kill' || q.duel === 'death') out.duel = q.duel;
+    if (q.utility && typeof q.utility === 'object') {
+      out.utility = Object.fromEntries(
+        PATTERN_UTIL_KEYS.filter((k) => typeof q.utility[k] === 'boolean').map((k) => [k, q.utility[k]])
+      );
+    }
+    if (PATTERN_PHASES.includes(q.phase)) out.phase = q.phase;
+    if (q.window && typeof q.window === 'object') out.window = { from: Number(q.window.from), to: Number(q.window.to) };
+    if (q.alive && typeof q.alive === 'object') out.alive = { own: Number(q.alive.own) || 0, opp: Number(q.alive.opp) || 0 };
+    return out;
+  });
+}
 
 async function readRoundMetaMaybeSample(user, file) {
   return (await readRoundMeta(user, file)) || (await getSampleRoundMeta(file));
@@ -413,6 +478,55 @@ function nums(url, key) {
   return parts ? parts.map(Number).filter((n) => Number.isFinite(n)) : undefined;
 }
 
+/**
+ * Database filters added after the first set, read the same way from a query
+ * string or a POST body. Only fields the caller set are returned, so an older
+ * request builds exactly the filter it always did.
+ *
+ *   vsTeam        only rounds against this opponent (display name)
+ *   roundMin/Max  round-number window, e.g. 1-12 for a first half
+ *   roundNumbers  exact rounds, e.g. 1,13 for the pistols
+ */
+function statsDepthFilter(arg, argList, argHas) {
+  const out = {};
+  const vs = String(arg('vsTeam') || '').trim();
+  if (vs) out.vsTeam = vs;
+  for (const key of ['roundMin', 'roundMax']) {
+    if (!argHas(key)) continue;
+    const n = Number(arg(key));
+    if (Number.isFinite(n)) out[key] = n;
+  }
+  const numbers = (argList('roundNumbers') || []).map(Number).filter((n) => Number.isFinite(n));
+  if (numbers.length) out.roundNumbers = numbers;
+  return out;
+}
+
+/**
+ * Order rows by one of their fields before a page is cut, so "top 50 by ADR"
+ * is the top 50 of the whole table rather than of the first page. A field the
+ * caller's tier is not sent is not sortable either: ordering by it would leak
+ * what the gate withholds.
+ */
+function sortStatsRows(me, rows, kind, key, desc) {
+  if (!key || !Array.isArray(rows) || rows.length < 2) return rows;
+  const probe = gateStatsPayload(me, { [kind]: [rows[0]] })[kind];
+  if (!probe?.[0] || !Object.hasOwn(probe[0], key)) return rows;
+  const num = (v) => typeof v === 'number' && Number.isFinite(v);
+  return [...rows].sort((a, b) => {
+    const x = a[key];
+    const y = b[key];
+    const xn = num(x);
+    const yn = num(y);
+    if (xn && yn) return desc ? y - x : x - y;
+    // Rows without a value go last whichever way the table is sorted.
+    if (xn !== yn) return xn ? -1 : 1;
+    if (typeof x === 'string' && typeof y === 'string') {
+      return desc ? y.localeCompare(x) : x.localeCompare(y);
+    }
+    return 0;
+  });
+}
+
 function queryFromUrl(url) {
   return {
     maps: csv(url, 'maps'),
@@ -442,7 +556,15 @@ function queryFromUrl(url) {
     teamEconomyOf: url.searchParams.get('teamEconomyOf') || undefined,
     roundMin: url.searchParams.has('roundMin') ? Number(url.searchParams.get('roundMin')) : undefined,
     roundMax: url.searchParams.has('roundMax') ? Number(url.searchParams.get('roundMax')) : undefined,
-    search: url.searchParams.get('search') || undefined
+    search: url.searchParams.get('search') || undefined,
+    // Later additions, each inert when absent (see RoundQuery in roundFilter.js).
+    vs: csv(url, 'vs'),
+    excludeTeams: csv(url, 'excludeTeams'),
+    excludePlayers: csv(url, 'excludePlayers'),
+    demos: csv(url, 'demos'),
+    winnerEconomies: nums(url, 'winnerEconomies'),
+    loserEconomies: nums(url, 'loserEconomies'),
+    roundNumbers: nums(url, 'roundNumbers')
   };
 }
 
@@ -791,10 +913,10 @@ export async function handleReplayRequest(req, res, url) {
   const canOpenRound = async (file) => {
     const { records, byId, ownersLazy } = await roundLookup();
     // Modern names resolve from `byId` alone and never touch the owner index.
-    // Only a legacy name pays for it, and then once per request rather than
-    // once per call.
-    const legacy = String(file || '').lastIndexOf('~') <= 0;
-    const record = recordForRoundFile(file, records, legacy ? ownersLazy() : null, byId);
+    // A legacy name, or one whose demo record is gone, pays for it once per
+    // request rather than once per call: the getter is memoized, where the
+    // null this used to pass for modern names rebuilt it per orphaned round.
+    const record = recordForRoundFile(file, records, ownersLazy, byId);
     // No owning record: a round that predates materialization. Library default.
     if (!record) return true;
     if (!canSee(record, access, { viaLink: true })) return false;
@@ -2049,7 +2171,8 @@ export async function handleReplayRequest(req, res, url) {
         const value = rest.join(':').trim();
         if ((side !== 'T' && side !== 'CT') || !value) return null;
         return { side, value };
-      })()
+      })(),
+      ...statsDepthFilter(arg, argList, argHas)
     };
     // A `files` filter that matched nothing must return nothing, not the whole
     // library — an empty list here means "these rounds", and there are none.
@@ -2118,8 +2241,18 @@ export async function handleReplayRequest(req, res, url) {
     // response gone. Player rows only — team rows are few and their bar is a
     // different question.
     const minRounds = Math.max(0, Math.floor(Number(arg('minRounds')) || 0));
-    const rankedPlayers =
-      minRounds > 0 ? players.filter((p) => (p.rounds || 0) >= minRounds) : players;
+    // `sort` names a row field, `order` is asc or desc (the default). Without
+    // `sort` the rows keep the order they always had: rating, best first.
+    const sortKey = String(arg('sort') || '').trim();
+    const sortDesc = String(arg('order') || 'desc').toLowerCase() !== 'asc';
+    const rankedPlayers = sortStatsRows(
+      me,
+      minRounds > 0 ? players.filter((p) => (p.rounds || 0) >= minRounds) : players,
+      'players',
+      sortKey,
+      sortDesc
+    );
+    const rankedTeams = wantTeams ? sortStatsRows(me, teams, 'teams', sortKey, sortDesc) : teams;
 
     // Paged. The table shows a hundred rows; a library with thousands of
     // players should not ship all of them to render one screen.
@@ -2144,24 +2277,35 @@ export async function handleReplayRequest(req, res, url) {
     // and unlike the streamed round payload (which carries `demos` and is
     // aggregated in the browser) the trim here actually withholds the metric:
     // a client cannot show a column it was never sent.
-    await jsonBig(
-      res,
-      200,
-      gateStatsPayload(me, {
-        players: page(rankedPlayers),
-        playersTotal: rankedPlayers.length,
-        ...(wantTeams ? { teams: page(teams), teamsTotal: teams.length } : {}),
-        maps,
-        offset,
-        // The scale these ratings were measured against. Sent so the browser
-        // scores anything it aggregates itself the same way the server did,
-        // and so the Aim chapter can say what a 1.00 actually is on this
-        // library rather than quoting a constant nobody is scored on.
-        aimBenchmarks: aimBench?.anchors || undefined,
-        ...(refreshing ? { refreshing } : {})
-      }),
-      req
-    );
+    const gated = gateStatsPayload(me, {
+      players: page(rankedPlayers),
+      playersTotal: rankedPlayers.length,
+      ...(wantTeams ? { teams: page(rankedTeams), teamsTotal: rankedTeams.length } : {}),
+      maps,
+      offset,
+      // The scale these ratings were measured against. Sent so the browser
+      // scores anything it aggregates itself the same way the server did,
+      // and so the Aim chapter can say what a 1.00 actually is on this
+      // library rather than quoting a constant nobody is scored on.
+      aimBenchmarks: aimBench?.anchors || undefined,
+      ...(refreshing ? { refreshing } : {})
+    });
+    // `fields=rating,roleT`: only those columns (and the id) per row. A row is
+    // a few KB of metrics; a list that shows one figure per player should not
+    // download all of them for every player in the library. Applied after the
+    // tier trim, so it can only ever narrow what the caller already gets.
+    const fields = argList('fields');
+    if (fields?.length) {
+      const pick = (rows) =>
+        rows?.map((row) => {
+          const out = { id: row.id };
+          for (const k of fields) if (k in row) out[k] = row[k];
+          return out;
+        });
+      gated.players = pick(gated.players);
+      if (gated.teams) gated.teams = pick(gated.teams);
+    }
+    await jsonBig(res, 200, gated, req);
     return true;
   }
 
@@ -2232,7 +2376,8 @@ export async function handleReplayRequest(req, res, url) {
       rankOpp: arg('rankOpp') || '',
       dateFrom: arg('from') || '',
       dateTo: arg('to') || '',
-      files: argList('files') || []
+      files: argList('files') || [],
+      ...statsDepthFilter(arg, argList, argHas)
     };
     // Same warm-only rule as /aggregate: a cold store answers "still
     // building" instead of parking this request behind the build. The client
@@ -2846,35 +2991,93 @@ export async function handleReplayRequest(req, res, url) {
   // ---- rounds -------------------------------------------------------------
   if (req.method === 'GET' && p === '/api/replays/rounds') {
     const limit = Number(url.searchParams.get('limit') || 2000);
+    // Optional, for callers that want more than one window of a big result:
+    // `offset` (or `sort=match`) sorts EVERY match by map, round and id first
+    // and cuts the page from that, so consecutive pages line up. Without them
+    // the answer is the long-standing one.
+    const offset = Math.max(0, Math.floor(Number(url.searchParams.get('offset')) || 0));
+    const sorted = url.searchParams.get('sort') === 'match' || offset > 0;
+    const facets = url.searchParams.get('facets') === '1';
+    const query = queryFromUrl(url);
     const { allowed } = await readable();
     const { records, byId, ownersLazy } = await roundLookup();
     const seen = visibleDemoIds(allowed, access);
+    /**
+     * The demo that owns a round file: recordForRoundFile's answer, with the
+     * owner index built only when the `~<demoId>` suffix does not resolve.
+     * Passing null there for a modern name made it build a fresh owner index
+     * per call, so every round left over from a deleted demo cost a walk of
+     * the whole library's round lists, per request.
+     */
+    const recordOf = (name) => {
+      const cut = name.lastIndexOf('~');
+      if (cut > 0) {
+        const owner = byId.get(name.slice(cut + 1).replace(/\.[a-z0-9.]+$/i, ''));
+        if (owner) return owner;
+      }
+      return ownersLazy().get(name) || null;
+    };
+    // A round with no owning record predates materialization; treat the
+    // library default (public) as the answer rather than hiding history.
+    const canSeeName = (name) => {
+      const record = recordOf(String(name || ''));
+      return !record || seen.has(record.id);
+    };
+    /**
+     * Visibility as a row predicate over the round index, decided once per
+     * demo. Applied BEFORE the limit, so a caller who cannot see part of the
+     * library still gets a full page of what they can see; it used to be
+     * applied after, and hidden rounds used up the page.
+     */
+    const visible = (index) => {
+      if (!index) return (r) => canSeeName(r.file || r.name || r);
+      const memo = new Int8Array(index.demoCount());
+      return (row) => {
+        const name = index.names[row];
+        const cut = name.lastIndexOf('~');
+        if (cut > 0 && name.indexOf('~') === cut) {
+          const d = index.demoAt(row);
+          let v = memo[d];
+          if (!v) {
+            const owner = byId.get(index.demoValue(d));
+            v = owner ? (seen.has(owner.id) ? 1 : 2) : 3;
+            memo[d] = v;
+          }
+          if (v !== 3) return v === 1;
+        }
+        return canSeeName(name);
+      };
+    };
     const [found, noted] = await Promise.all([
-      findRounds(user, queryFromUrl(url), { limit }),
+      findRoundsPage(user, query, { limit, offset, sorted, facets, visible }),
       listNotedRounds(user)
     ]);
-    const rounds = found.filter((r) => {
-      const name = r.file || r.name || r;
-      // Same rule as canOpenRound: the owner index is built only if a legacy
-      // name in this result set actually needs it, and then just once.
-      const legacy = String(name || '').lastIndexOf('~') <= 0;
-      const record = recordForRoundFile(name, records, legacy ? ownersLazy() : null, byId);
-      // A round with no owning record predates materialization; treat the
-      // library default (public) as the answer rather than hiding history.
-      return !record || seen.has(record.id);
-    });
-    if (sampleLibraryOverlayEnabled()) {
+    const rounds = found.rounds;
+    if (sampleLibraryOverlayEnabled() && !sorted) {
       const extraNames = await listSampleRoundNames();
       if (extraNames.length) {
         const have = new Set(rounds.map((r) => r.file || r.name || r));
-        const extra = collectRounds(extraNames, queryFromUrl(url), { limit }).filter(
+        const extra = collectRounds(extraNames, query, { limit }).filter(
           (r) => !have.has(r.file || r.name || r)
         );
         rounds.push(...extra);
       }
     }
     // Up to 2000 round summaries; repetitive enough to be worth the gzip.
-    await jsonBig(res, 200, { rounds, total: rounds.length, noted }, req);
+    await jsonBig(
+      res,
+      200,
+      {
+        rounds,
+        total: rounds.length,
+        noted,
+        // Every match this caller may see, before the limit: "2,000 of 21,168".
+        ...(Number.isFinite(found.matched) ? { matched: found.matched } : {}),
+        ...(sorted ? { offset: found.offset } : {}),
+        ...(found.facets ? { facets: found.facets } : {})
+      },
+      req
+    );
     return true;
   }
 
@@ -3021,6 +3224,73 @@ export async function handleReplayRequest(req, res, url) {
     headers['Content-Length'] = buf.length;
     res.writeHead(200, headers);
     res.end(buf);
+    return true;
+  }
+
+  // A Pattern Finder search, answered from the pattern index: for each round
+  // file, one answer per query, the phases in which a player of team 1 did it
+  // (low three bits) and those of team 2 (the next three). Same evaluator as
+  // the browser's (patternRecord.js), so the answer is the one the round packs
+  // would give, for a few bytes a round instead of the packs themselves. The
+  // round's own conditions (won, buys, side) are the page's to apply. Access
+  // is the same canOpenRound; a round that cannot be read is left out of `hits`.
+  if (req.method === 'POST' && p === '/api/replays/patterns/rounds') {
+    let body;
+    try {
+      body = await readJson(req, 2 * 1024 * 1024);
+    } catch (err) {
+      json(res, 400, { error: err.message });
+      return true;
+    }
+    const files = (Array.isArray(body.files) ? body.files : [])
+      .map((f) => String(f || ''))
+      .filter((f) => /^[A-Za-z0-9_~-]+$/.test(f));
+    if (!files.length) {
+      json(res, 400, { error: 'Pass files: [roundFile, …].' });
+      return true;
+    }
+    if (files.length > PATTERN_MATCH_MAX_FILES) {
+      json(res, 400, { error: `At most ${PATTERN_MATCH_MAX_FILES} rounds per request.` });
+      return true;
+    }
+    const queries = sanitizeQueries(body.queries);
+    if (!queries) {
+      json(res, 400, { error: 'Too many queries.' });
+      return true;
+    }
+    const compiled = queries.map((q) => compileRoundQuery(q));
+    const t0 = performance.now();
+    await roundLookup();
+    const t1 = performance.now();
+    const hits = {};
+    let cursor = 0;
+    let lastYield = Date.now();
+    const worker = async () => {
+      while (cursor < files.length) {
+        const file = files[cursor++];
+        let rec = null;
+        try {
+          if (!(await canOpenRound(file))) continue;
+          rec = await loadPatternRecord(user, file);
+        } catch {
+          rec = null;
+        }
+        if (!rec) continue;
+        hits[file] = evalRoundQueries(compiled, rec);
+        // Cached records resolve without touching the loop, so a big warm
+        // search would otherwise run start to finish in one turn.
+        if (Date.now() - lastYield > 8) {
+          await new Promise((r) => setImmediate(r));
+          lastYield = Date.now();
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(16, files.length) }, worker));
+    const t2 = performance.now();
+    await jsonBig(res, 200, { v: 2, hits }, req, {
+      'Cache-Control': 'no-store',
+      'Server-Timing': `lookup;dur=${(t1 - t0).toFixed(1)}, match;dur=${(t2 - t1).toFixed(1)}`
+    });
     return true;
   }
 

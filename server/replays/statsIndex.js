@@ -28,6 +28,16 @@ import { cappedDamageFromMeta, playerRoundDamage } from '../../src/replays/share
 import { applyAwpHoldFields } from '../../src/replays/shared/awpHold.js';
 import { aimFromRound } from '../../src/replays/shared/aimMetrics.js';
 import { AIM_MOTION_VERSION, aimMotionFromRound } from '../../src/replays/shared/aimMotion.js';
+import { KILL_FACTS_VERSION, measureKillFacts } from '../../src/replays/shared/killFacts.js';
+import { APM_VERSION, roundApm } from '../../src/replays/shared/apm.js';
+import { extractEpisodes } from '../../src/replays/duels/episodes.js';
+import {
+  KILL_RULES_VERSION,
+  classifyKill,
+  packKillFacts,
+  unpackKillFacts
+} from '../../src/replays/shared/killReasons.js';
+import { encodeKillCode } from '../../src/replays/shared/killMatrix.js';
 import { utilityFromRound } from '../../src/replays/shared/utilityMetrics.js';
 import { phaseCombatFromMeta } from '../../src/replays/roles/phaseCombat.js';
 import {
@@ -74,6 +84,16 @@ import { coreOpeningDuels } from '../../src/replays/shared/coreOpenings.js';
 export const STATS_VERSION = 19;
 
 /**
+ * Which revision of applyDominanceField wrote every `row.dom` (`entry.domv`).
+ *
+ * Indexes built before the main build wrote dominance have none, and loading an
+ * index turns a missing `dom` into null, so the stamp is the only way to tell
+ * "never measured" from "measured, no winner". The background scan
+ * (aimScan.js) fills the gaps through refreshDominance.
+ */
+export const DOMINANCE_VERSION = 1;
+
+/**
  * Named field groups for selective library patches. Each group rewrites only
  * its columns on the stored stats index from already-parsed round meta/ticks.
  * Prefer this over bumping STATS_VERSION or "Recalculate all statistics".
@@ -94,6 +114,7 @@ export const STATS_FIELD_GROUPS = Object.freeze([
   { id: 'movement', label: 'Movement' },
   { id: 'awpHold', label: 'AWP hold' },
   { id: 'dominance', label: 'Dominance' },
+  { id: 'apm', label: 'APM' },
   { id: 'roles', label: 'Roles' }
 ]);
 
@@ -221,6 +242,67 @@ function remember(id, value) {
 const roleJobs = new Set();
 
 const statsDir = (userDir) => path.join(userDir, 'stats');
+
+// --- kill reasons -------------------------------------------------------------
+//
+// Each round row carries `kr`, one code per `kt` kill (killMatrix.js), so every
+// page reads a kill's reason off the index it already loads. The facts those
+// codes were classified from are kept beside the index in their own file,
+// `stats/killfacts/<demo>.json`: ~70 numbers a kill is too heavy to ride in
+// every stats payload, and keeping them is what makes a rule change a
+// re-classify (seconds) instead of a tick walk (the whole library overnight).
+
+const killFactsPath = (io, user, demoId) => path.join(statsDir(io.userDir(user)), 'killfacts', `${demoId}.json`);
+
+async function writeKillFacts(io, user, demoId, rounds) {
+  try {
+    const file = killFactsPath(io, user, demoId);
+    await fsp.mkdir(path.dirname(file), { recursive: true });
+    await fsp.writeFile(file, JSON.stringify({ v: KILL_FACTS_VERSION, rounds }));
+  } catch {
+    /* the codes on the rows still serve; a rule change will re-walk ticks */
+  }
+}
+
+/** The stored facts by round file, or null when absent or from another facts version. */
+async function readKillFacts(io, user, demoId) {
+  try {
+    const raw = JSON.parse(await fsp.readFile(killFactsPath(io, user, demoId), 'utf8'));
+    return raw?.v === KILL_FACTS_VERSION && raw.rounds ? raw.rounds : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Packed facts per kill -> one code per kill, under the current rules. */
+function killCodesFromFacts(packed) {
+  if (!Array.isArray(packed)) return null;
+  return packed.map((p) => {
+    if (!Array.isArray(p)) return null;
+    try {
+      return encodeKillCode(classifyKill(unpackKillFacts(p)));
+    } catch {
+      return null;
+    }
+  });
+}
+
+/**
+ * Measure one round's kills, set `row.kr`, and return the packed facts for the
+ * sidecar. `network` must be control-ready (ensureMapControl); without one the
+ * sight-line reasons come out unknown rather than wrong.
+ */
+function applyKillReasonFields(row, meta, track, network) {
+  let facts = [];
+  try {
+    facts = measureKillFacts({ meta, track, network, mapCode: meta?.map || row.m || '' });
+  } catch {
+    facts = [];
+  }
+  const packed = facts.map((f) => (f ? packKillFacts(f) : null));
+  row.kr = killCodesFromFacts(packed);
+  return packed;
+}
 
 /** Demo identity part of the index key (ignores STATS_VERSION prefix). */
 function recordFingerprint(record) {
@@ -748,11 +830,47 @@ async function applyPossessionFields(row, meta, track, network) {
 }
 
 /** Per-round duel model totals for Statistics PFW / PFO. */
+/** @returns {object[]|null} the round's duel episodes, for APM in duels */
 function applyDuelFields(row, meta, track, network) {
   row.du = null;
-  if (!network || !track || !meta) return;
+  if (!network || !track || !meta) return null;
   const mapCode = meta.map || row.m || '';
-  row.du = roundDuelBag({ meta, track, network, mapCode });
+  let episodes = null;
+  row.du = roundDuelBag({
+    meta,
+    track,
+    network,
+    mapCode,
+    onEpisodes: (eps) => {
+      episodes = eps;
+    }
+  });
+  return episodes;
+}
+
+/** A round's duel episodes on their own, when the duel bag is not being rebuilt. */
+function duelEpisodes(meta, track, network) {
+  if (!network || !track || !meta?.players?.length) return null;
+  try {
+    return extractEpisodes({ meta, track, network, mapCode: meta.map || '', roundFile: meta.id || '' }).episodes;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Actions per minute (apm.js): `row.ap`, per player. Duels come from the same
+ * episodes the duel bag was built from; without a zone network there are none,
+ * and duel APM reads as unmeasured rather than as zero.
+ */
+function applyApmFields(row, meta, tickBuffer, episodes) {
+  row.ap = null;
+  if (!tickBuffer || !meta) return;
+  try {
+    row.ap = roundApm(meta, tickBuffer, { episodes: episodes || [] });
+  } catch {
+    row.ap = null;
+  }
 }
 
 /**
@@ -800,6 +918,7 @@ async function enrichPhases(io, user, entry, { roles = true, fields = null } = {
     want('core') ||
     want('movement') ||
     want('awpHold') ||
+    want('apm') ||
     wantRoles;
 
   const rosterFallback = (entry.players || []).map((p) => ({
@@ -892,6 +1011,7 @@ async function enrichPhases(io, user, entry, { roles = true, fields = null } = {
       want('utility') ||
       want('possession') ||
       want('duels') ||
+      want('apm') ||
       wantRoles;
 
     if (tickBuffer && (needNetwork || want('core') || want('movement') || want('awpHold'))) {
@@ -905,7 +1025,10 @@ async function enrichPhases(io, user, entry, { roles = true, fields = null } = {
         });
       }
       if (want('possession')) await applyPossessionFields(row, meta, track, network);
-      if (want('duels')) applyDuelFields(row, meta, track, network);
+      const episodes = want('duels') ? applyDuelFields(row, meta, track, network) : null;
+      if (want('apm')) {
+        applyApmFields(row, meta, tickBuffer, episodes || duelEpisodes(meta, track, network));
+      }
       if (want('core')) applyCoreOpeningFields(row, meta, track, roster);
       if (want('movement')) applyMovementFields(row, meta, track, roster);
       if (want('awpHold')) applyAwpHoldFields(row, meta, track, roster);
@@ -928,6 +1051,7 @@ async function enrichPhases(io, user, entry, { roles = true, fields = null } = {
         row.pos2 = null;
       }
       if (want('duels')) row.du = null;
+      if (want('apm')) row.ap = null;
       if (want('movement')) row.mv = row.mv || {};
       if (want('awpHold')) {
         row.aw = row.aw || {};
@@ -954,6 +1078,8 @@ async function enrichPhases(io, user, entry, { roles = true, fields = null } = {
   entry.v = STATS_VERSION;
   // Only the pass that actually wrote a2 may claim it is current.
   if (want('aim')) entry.a2v = AIM_MOTION_VERSION;
+  if (want('apm')) entry.apv = APM_VERSION;
+  if (want('dominance')) entry.domv = DOMINANCE_VERSION;
   return entry;
 }
 
@@ -1130,6 +1256,8 @@ async function buildIndex(io, user, record) {
   const zoneCache = new Map();
   const utilCache = new Map();
   const roleWork = createRoleWork();
+  /** Packed kill facts by round file, for the sidecar. */
+  const killFacts = {};
 
   for (const file of files) {
     let meta = null;
@@ -1189,8 +1317,10 @@ async function buildIndex(io, user, record) {
     if (tickBuffer) {
       const network = controlNetwork;
       const track = new TickTrack(tickBuffer);
+      killFacts[file] = applyKillReasonFields(row, meta, track, network);
       await applyPossessionFields(row, meta, track, network);
-      applyDuelFields(row, meta, track, network);
+      const episodes = applyDuelFields(row, meta, track, network);
+      applyApmFields(row, meta, tickBuffer, episodes);
       applyCoreOpeningFields(row, meta, track, roster);
       applyMovementFields(row, meta, track, roster);
       applyAwpHoldFields(row, meta, track, roster);
@@ -1217,6 +1347,8 @@ async function buildIndex(io, user, record) {
       row.rl = null;
       row.cok = [];
       row.cod = [];
+      row.kr = null;
+      row.ap = null;
     }
 
     rounds.push(row);
@@ -1229,10 +1361,15 @@ async function buildIndex(io, user, record) {
     sitesByMap.set(map, { bomb, ct: bomb || hasKeyZones(net) });
   }
 
+  await writeKillFacts(io, user, record.id, killFacts);
+
   const score = record.score || { team1: 0, team2: 0 };
   return {
     id: record.id,
     v: STATS_VERSION,
+    /** Kill facts and the rules that turned them into `row.kr` (see refreshKillReasons). */
+    kxv: KILL_FACTS_VERSION,
+    krv: KILL_RULES_VERSION,
     /**
      * Which revision of the aim MOTION pass wrote every `row.a2` below.
      *
@@ -1241,6 +1378,10 @@ async function buildIndex(io, user, record) {
      * `needsPhaseEnrichment` must never see it (see aimScan.js).
      */
     a2v: AIM_MOTION_VERSION,
+    /** Which revision of apm.js wrote every `row.ap` (see refreshApm). */
+    apv: APM_VERSION,
+    /** Which revision of applyDominanceField wrote every `row.dom`. */
+    domv: DOMINANCE_VERSION,
     key: versionKey(record),
     map: record.map || rounds[0]?.m || '',
     mapName: record.mapName || '',
@@ -1324,7 +1465,9 @@ export async function loadStoredEntry(io, user, demoId) {
       return cached.entry;
     }
     const st = await fsp.stat(file).catch(() => null);
-    if (st && st.mtimeMs === cached.mtimeMs) {
+    // The size too: two writes inside the clock's tick (15 ms on Windows) share
+    // an mtime, and a reparse that changed the file almost always changed its length.
+    if (st && st.mtimeMs === cached.mtimeMs && (cached.size == null || st.size === cached.size)) {
       remember(demoId, cached);
       return cached.entry;
     }
@@ -1345,7 +1488,8 @@ export async function loadStoredEntry(io, user, demoId) {
       key: entry?.key,
       entry,
       bytes: text.length,
-      mtimeMs: st ? st.mtimeMs : 0
+      mtimeMs: st ? st.mtimeMs : 0,
+      size: st ? st.size : null
     });
     return entry;
   } catch {
@@ -1893,6 +2037,186 @@ export async function refreshAimMotion(io, user, record, { force = false } = {})
   }
 
   entry.a2v = AIM_MOTION_VERSION;
+  await persistEntry(io, user, entry.key, entry);
+  return { state: 'updated', rounds: measured };
+}
+
+/**
+ * Bring one demo's kill reasons up to date: `row.kr` on every round, the facts
+ * sidecar, `entry.kxv` / `entry.krv`.
+ *
+ * Facts current but rules changed: re-classify from the sidecar, no ticks read.
+ * Facts missing or from an older walk: walk the ticks. Run by the background
+ * scan beside the aim motion pass (aimScan.js), never on a page view.
+ */
+export async function refreshKillReasons(io, user, record, { force = false } = {}) {
+  const entry = await loadStoredEntry(io, user, record.id);
+  if (!entry?.rounds?.length) return { state: 'skipped', rounds: 0, reason: 'no stats index' };
+  if (!keyMatchesRecord(entry.key, record)) {
+    return { state: 'skipped', rounds: 0, reason: 'index is for different demo bytes' };
+  }
+  const factsCurrent = entry.kxv === KILL_FACTS_VERSION;
+  if (!force && factsCurrent && entry.krv === KILL_RULES_VERSION) {
+    return { state: 'current', rounds: entry.rounds.length };
+  }
+
+  if (!force && factsCurrent) {
+    const stored = await readKillFacts(io, user, record.id);
+    if (stored) {
+      for (const row of entry.rounds) row.kr = killCodesFromFacts(stored[row.f]);
+      entry.krv = KILL_RULES_VERSION;
+      await persistEntry(io, user, entry.key, entry);
+      return { state: 'updated', rounds: entry.rounds.length };
+    }
+  }
+
+  if (typeof io.readRoundTicks !== 'function') {
+    return { state: 'skipped', rounds: 0, reason: 'no tick storage' };
+  }
+  const controlCache = new Map();
+  const facts = {};
+  let measured = 0;
+  for (const row of entry.rounds) {
+    let meta = null;
+    try {
+      meta = await io.readRoundMeta(user, row.f);
+    } catch {
+      meta = null;
+    }
+    let tickBuffer = null;
+    if (meta) {
+      try {
+        tickBuffer = await io.readRoundTicks(user, row.f, 1);
+      } catch {
+        tickBuffer = null;
+      }
+    }
+    let track = null;
+    try {
+      track = tickBuffer ? new TickTrack(tickBuffer) : null;
+    } catch {
+      track = null;
+    }
+    if (!meta || !track) {
+      // Terminal, like the aim pass: a round that cannot be read is stamped
+      // with nothing, or the demo would be revisited forever.
+      row.kr = null;
+      continue;
+    }
+    meta.map = meta.map || row.m || entry.map || '';
+    let network = null;
+    try {
+      network = await ensureMapControl(io, meta.map, controlCache);
+    } catch {
+      network = null;
+    }
+    facts[row.f] = applyKillReasonFields(row, meta, track, network);
+    measured += 1;
+    await yieldEventLoop();
+  }
+  await writeKillFacts(io, user, record.id, facts);
+  entry.kxv = KILL_FACTS_VERSION;
+  entry.krv = KILL_RULES_VERSION;
+  await persistEntry(io, user, entry.key, entry);
+  return { state: 'updated', rounds: measured };
+}
+
+/**
+ * Bring one demo's APM up to date: `row.ap` on every round, `entry.apv`.
+ *
+ * Run by the background scan beside the aim motion and kill reasons passes
+ * (aimScan.js), never on a page view: it reads every tick of every round and
+ * re-finds the duels, which is the expensive half of a stats build.
+ */
+export async function refreshApm(io, user, record, { force = false } = {}) {
+  const entry = await loadStoredEntry(io, user, record.id);
+  if (!entry?.rounds?.length) return { state: 'skipped', rounds: 0, reason: 'no stats index' };
+  if (!keyMatchesRecord(entry.key, record)) {
+    return { state: 'skipped', rounds: 0, reason: 'index is for different demo bytes' };
+  }
+  if (!force && entry.apv === APM_VERSION) return { state: 'current', rounds: entry.rounds.length };
+  if (typeof io.readRoundTicks !== 'function') {
+    return { state: 'skipped', rounds: 0, reason: 'no tick storage' };
+  }
+  const controlCache = new Map();
+  let measured = 0;
+  for (const row of entry.rounds) {
+    let meta = null;
+    try {
+      meta = await io.readRoundMeta(user, row.f);
+    } catch {
+      meta = null;
+    }
+    let tickBuffer = null;
+    if (meta) {
+      try {
+        tickBuffer = await io.readRoundTicks(user, row.f, 1);
+      } catch {
+        tickBuffer = null;
+      }
+    }
+    let track = null;
+    try {
+      track = tickBuffer ? new TickTrack(tickBuffer) : null;
+    } catch {
+      track = null;
+    }
+    if (!meta || !track) {
+      // Terminal, like the other passes: an unreadable round is stamped with
+      // nothing, or the demo would be revisited forever.
+      row.ap = null;
+      continue;
+    }
+    meta.map = meta.map || row.m || entry.map || '';
+    let network = null;
+    try {
+      network = await ensureMapControl(io, meta.map, controlCache);
+    } catch {
+      network = null;
+    }
+    applyApmFields(row, meta, tickBuffer, duelEpisodes(meta, track, network));
+    measured += 1;
+    await yieldEventLoop();
+  }
+  entry.apv = APM_VERSION;
+  await persistEntry(io, user, entry.key, entry);
+  return { state: 'updated', rounds: measured };
+}
+
+/**
+ * Bring one demo's dominance up to date: `row.dom` on every round,
+ * `entry.domv`. Before this the admin "Patch selected fields" pass was the only
+ * way an older demo got one, so most of a library sat at "-". Coarse ticks
+ * only (SCAN_STRIDE), a small part of what the APM pass reads.
+ */
+export async function refreshDominance(io, user, record, { force = false } = {}) {
+  const entry = await loadStoredEntry(io, user, record.id);
+  if (!entry?.rounds?.length) return { state: 'skipped', rounds: 0, reason: 'no stats index' };
+  if (!keyMatchesRecord(entry.key, record)) {
+    return { state: 'skipped', rounds: 0, reason: 'index is for different demo bytes' };
+  }
+  if (!force && entry.domv === DOMINANCE_VERSION) return { state: 'current', rounds: entry.rounds.length };
+  if (typeof io.readRoundTicks !== 'function') {
+    return { state: 'skipped', rounds: 0, reason: 'no tick storage' };
+  }
+  let measured = 0;
+  for (const row of entry.rounds) {
+    let meta = null;
+    try {
+      meta = await io.readRoundMeta(user, row.f);
+    } catch {
+      meta = null;
+    }
+    if (!meta) {
+      row.dom = null;
+      continue;
+    }
+    meta.map = meta.map || row.m || entry.map || '';
+    await applyDominanceField(io, user, row, meta);
+    measured += 1;
+    await yieldEventLoop();
+  }
+  entry.domv = DOMINANCE_VERSION;
   await persistEntry(io, user, entry.key, entry);
   return { state: 'updated', rounds: measured };
 }

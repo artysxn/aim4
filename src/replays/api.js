@@ -473,11 +473,20 @@ export async function fetchAggregate(filter = {}, opts = {}) {
   if (filter.rankOpp) params.set('rankOpp', String(filter.rankOpp));
   if (filter.dateFrom) params.set('from', filter.dateFrom);
   if (filter.dateTo) params.set('to', filter.dateTo);
+  if (filter.vsTeam) params.set('vsTeam', filter.vsTeam);
+  if (Number.isFinite(filter.roundMin)) params.set('roundMin', String(filter.roundMin));
+  if (Number.isFinite(filter.roundMax)) params.set('roundMax', String(filter.roundMax));
+  const roundNumbers = roundNumberList(filter.roundNumbers);
+  if (roundNumbers.length) params.set('roundNumbers', roundNumbers.join(','));
   if (Array.isArray(filter.files) && filter.files.length) params.set('files', filter.files.join(','));
   if (opts.demos?.length) params.set('demos', opts.demos.join(','));
   if (opts.tables) params.set('tables', opts.tables);
+  // Only these row fields (and the id); an older server ignores it.
+  if (opts.fields) params.set('fields', opts.fields);
   if (Number.isFinite(opts.limit)) params.set('limit', String(opts.limit));
   if (Number.isFinite(opts.offset) && opts.offset > 0) params.set('offset', String(opts.offset));
+  if (opts.sort) params.set('sort', String(opts.sort));
+  if (opts.order === 'asc' || opts.order === 'desc') params.set('order', opts.order);
   const q = params.toString();
   return adoptAimBenchmarks(
     await asJson(
@@ -546,11 +555,23 @@ function aggregateBody(filter = {}, opts = {}) {
   if (filter.rankOpp) body.rankOpp = filter.rankOpp;
   if (filter.dateFrom) body.from = filter.dateFrom;
   if (filter.dateTo) body.to = filter.dateTo;
+  if (filter.vsTeam) body.vsTeam = filter.vsTeam;
+  if (Number.isFinite(filter.roundMin)) body.roundMin = filter.roundMin;
+  if (Number.isFinite(filter.roundMax)) body.roundMax = filter.roundMax;
+  const roundNumbers = roundNumberList(filter.roundNumbers);
+  if (roundNumbers.length) body.roundNumbers = roundNumbers;
   if (opts.demos?.length) body.demos = opts.demos;
   if (opts.tables) body.tables = opts.tables;
   if (Number.isFinite(opts.limit)) body.limit = opts.limit;
   if (Number.isFinite(opts.offset) && opts.offset > 0) body.offset = opts.offset;
+  if (opts.sort) body.sort = String(opts.sort);
+  if (opts.order === 'asc' || opts.order === 'desc') body.order = opts.order;
   return body;
+}
+
+/** Round numbers from a filter field: finite numbers only, in the order given. */
+function roundNumberList(v) {
+  return Array.isArray(v) ? v.map(Number).filter((n) => Number.isFinite(n)) : [];
 }
 
 /**
@@ -953,9 +974,17 @@ export async function uploadImport(file, onProgress, visibility = 'private') {
  * The collector. Filters run against round names on the backend, so this
  * returns quickly even over a full library.
  *
+ * The reply's `matched` is every match you may see before `limit` cuts it
+ * (absent from servers that predate it). For more than one window, pass
+ * `opts.offset` (or `opts.sort: 'match'`): every match is sorted by map, round
+ * and id first and the page is cut from that order, so pages line up.
+ * `opts.facets` adds summarize()-shaped counts over every match, not just the page.
+ *
  * @param {import('./shared/roundFilter.js').RoundQuery} query
+ * @param {number} [limit]
+ * @param {{ offset?: number, sort?: 'match', facets?: boolean }} [opts]
  */
-export async function findRounds(query = {}, limit = 2000) {
+export async function findRounds(query = {}, limit = 2000, opts = {}) {
   const params = new URLSearchParams();
   const put = (k, v) => {
     if (v === undefined || v === null || v === '' || (Array.isArray(v) && !v.length)) return;
@@ -979,7 +1008,17 @@ export async function findRounds(query = {}, limit = 2000) {
   put('roundMin', query.roundMin);
   put('roundMax', query.roundMax);
   put('search', query.search);
+  put('vs', query.vs);
+  put('excludeTeams', query.excludeTeams);
+  put('excludePlayers', query.excludePlayers);
+  put('demos', query.demos);
+  put('winnerEconomies', query.winnerEconomies);
+  put('loserEconomies', query.loserEconomies);
+  put('roundNumbers', query.roundNumbers);
   put('limit', limit);
+  if (Number.isFinite(opts.offset) && opts.offset > 0) put('offset', Math.floor(opts.offset));
+  if (opts.sort === 'match') put('sort', 'match');
+  if (opts.facets) put('facets', '1');
   return asJson(
     await safeFetch(`${API_BASE}/api/replays/rounds?${params}`, { headers: await headers() })
   );
@@ -1037,6 +1076,28 @@ export async function fetchRoundPacks(files, { stride = 100, ticks = true, meta 
   const out = new Map();
   for (const p of packs) out.set(p.file, { meta: p.meta, ticks: p.ticks });
   return out;
+}
+
+/**
+ * A Pattern Finder search answered by the server's pattern index, without
+ * downloading a single round: for each file, one answer per query, the phases
+ * (early 1, mid 2, late 4) in which a player of team 1 did it, and those of
+ * team 2 shifted left by 3. A file missing from `hits` could not be read and
+ * matches nothing. Throws on an older server, with `status`, so the caller
+ * can fall back to the round packs.
+ *
+ * @param {{ files: string[], queries: object[] }} body
+ * @param {{ signal?: AbortSignal }} [opts]
+ * @returns {Promise<{ v: number, hits: Record<string, number[]> }>}
+ */
+export async function fetchPatternRounds(body, { signal } = {}) {
+  const res = await safeFetch(`${API_BASE}/api/replays/patterns/rounds`, {
+    method: 'POST',
+    headers: await headers({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(body),
+    signal
+  });
+  return asJson(res);
 }
 
 /**

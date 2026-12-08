@@ -156,4 +156,21 @@ const swapped = swap.takePickup('m4a1', { clip: 7, reserve: 90 }, { replace: tru
 assert(swapped.ok && swapped.displaced?.name === 'ak47', 'E replaces and returns the old rifle');
 assert(swap.state.primary === 'm4a1' && swap.ammoOf('m4a1').clip === 7, 'E pickup keeps dropped ammo');
 
+// Duels V2: a fixed loadout with armour, and armour lost to hits.
+const duelist = createPracticeMatch({ side: 'T' });
+duelist.setSide('CT');
+duelist.setLoadout({ primary: 'weapon_m4a1_silencer', pistol: defaultPistol('CT'), armor: 100, helmet: true });
+assert(duelist.held === 'm4a1_silencer', 'duel holds its rifle');
+assert(duelist.state.pistol === 'usp_silencer' && duelist.state.nades.length === 0, 'side pistol, no utility');
+assert(duelist.ammoOf('m4a1_silencer').clip > 0, 'loaded');
+assert(duelist.state.armor === 100 && duelist.state.helmet === true, 'kevlar and helmet');
+duelist.loseArmor(30);
+assert(duelist.state.armor === 70 && duelist.state.helmet, 'armour soaks');
+duelist.loseArmor(500);
+assert(duelist.state.armor === 0 && !duelist.state.helmet, 'no kevlar, no helmet');
+duelist.hurt(150);
+assert(duelist.dead, 'dead');
+duelist.setLoadout({ primary: 'awp', pistol: 'glock' });
+assert(!duelist.dead && duelist.state.hp === 100 && duelist.held === 'awp' && duelist.state.armor === 0, 'the next duel starts fresh');
+
 console.log('practiceMatch.test.js: ok');

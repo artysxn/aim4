@@ -20,7 +20,8 @@ import { raiseGpuLimits } from './gpuLimits.js';
 import { Player } from './player.js';
 import { Controls } from './controls.js';
 import { Hud } from './hud.js';
-import { createPracticeMatch } from './practiceMatch.js';
+import { createPracticeMatch, defaultPistol } from './practiceMatch.js';
+import { DuelMode, isDuelId } from './duelMode.js';
 import { createMatchHud } from './matchHud.js';
 import { practiceRadarFrame } from './practiceRadarFrame.js';
 import { FpsView } from './fpsView.js';
@@ -68,7 +69,7 @@ import {
   bulletDirection,
   resetAccuracy
 } from '../../shared/sim3d/inaccuracy.js';
-import { sharedSettings, VIEWMODEL_FOV_MIN, VIEWMODEL_FOV_MAX } from '../core/SettingsManager.js';
+import { sharedSettings, volumeFor, VIEWMODEL_FOV_MIN, VIEWMODEL_FOV_MAX } from '../core/SettingsManager.js';
 import { SmokeVolumePass } from './smokeVolumes.js';
 import { AmbientOcclusionPass } from './ambientOcclusion.js';
 import { DynamicLights, muzzleFlash } from './dynamicLights.js';
@@ -85,6 +86,10 @@ import { nextCamMode, cycleLive, spectateTargetId, parseSpectateTarget } from '.
 import { fetchDemos, fetchDemoPackage, fetchDemo, fetchRoundMeta, fetchRoundTicks } from '../replays/api.js';
 import { createXrayPass, xrayIconList } from './xray.js';
 import { createShaderWarmup } from './shaderWarmup.js';
+import { PracticeAudio, occlusionShare } from './practiceAudio.js';
+import { accuracyMode, createScope, cycleScope, dropScope, lensBlur, lensUp, scopeAfterShot, scopeLookScale, scopedHFov, scopedSpeed, stepScope } from './practiceScope.js';
+import { createRayWorld } from './rayWorld.js';
+import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { viewModelWeaponName } from '../replays/viewer/equipmentIcons.js';
 import { EntitlementManager } from '../lib/entitlements.js';
 import { CAP } from '../../shared/entitlements/keys.js';
@@ -219,6 +224,23 @@ scene.add(camera);
 
 const player = new Player(camera);
 
+// ---- scope and sound -----------------------------------------------------------
+// The held weapon's zoom (practiceScope.js): FOV, lens, the bolt rifle dropping
+// out for its bolt, and the scoped speed, look speed and accuracy table.
+const scope = createScope();
+/** The player's own horizontal FOV at the hip, from the trainer's setting. */
+let hipHFov = 90;
+// The game's own sounds, from the replay viewer's engine (practiceAudio.js),
+// at the trainer's game volume. Browsers start audio only from a gesture: the
+// click that takes the mouse, or any key.
+const sound = new PracticeAudio({ volume: () => volumeFor(vmSettings.data, 'game') });
+for (const type of ['pointerdown', 'keydown']) {
+  window.addEventListener(type, () => sound.wake(), { capture: true, passive: true });
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) sound.pause();
+});
+
 // ---- recoil ------------------------------------------------------------------
 // The spray pattern, the aim punch and the cone, all out of shared/sim3d — the
 // same generator CS2 runs, seeded from the same per-weapon numbers the pack
@@ -263,6 +285,59 @@ let packLoaded = false;
 /** Whether the warm-up has drawn its one whole frame yet (see stepWarm). */
 let warmPreviewed = false;
 
+// ---- weapon warm-up ----------------------------------------------------------
+// A weapon's materials are built the first time anything draws them: shader
+// generation on the main thread, then the GPU's compile, and no frame until
+// both are done. Left to play, that was a hitch the first time each grenade
+// came out (and the first time each one flew, in its world model). So every
+// weapon in hand without a buy is drawn once ahead of time, behind both
+// cameras, through the same materials the real ones get (playerModels
+// `viewMaterial` for the first-person gun, `dressProp` for a thrown or dropped
+// one), in the one whole frame the boot screen hides (stepWarm). The replay
+// viewer does the same per round (view3d warmRoundWeapons).
+//
+// Bought guns are not in it: that would download every weapon model on load.
+
+/** The grenades, the knife, the bomb and both sides' starting pistols. */
+const WARM_KIT = ['hegrenade', 'flashbang', 'smokegrenade', 'molotov', 'incgrenade', 'decoy', 'knife', 'c4', 'glock', 'usp_silencer', 'hkp2000'];
+/** Weapons already drawn once. */
+const warmedWeapons = new Set();
+/** Copies waiting for the next frame, `{ world, view }`; renderPasses puts them in and takes them out. */
+let pendingDecoys = null;
+/** The copies in the frame being drawn, or null. */
+let liveDecoys = null;
+/** The first-person copies are in their pass this frame: it draws even with the hands hidden. */
+let viewDecoys = false;
+/** The kit's copies are queued (or could not be): the boot's whole frame may go. */
+let weaponWarmQueued = false;
+
+async function warmWeapons(names) {
+  const fresh = [...new Set(names)].filter((n) => n && !warmedWeapons.has(n) && vmAssets.stats?.(n)?.file);
+  if (!fresh.length) return;
+  for (const n of fresh) warmedWeapons.add(n);
+  await vmAssets.preload(fresh);
+  const world = new THREE.Group();
+  const view = new THREE.Group();
+  world.name = view.name = 'weapon-warmup';
+  for (const name of fresh) {
+    const template = vmAssets.models.get(name);
+    if (!template) continue;
+    const prop = cloneSkinned(template);
+    playerModels.dressProp(prop);
+    world.add(prop);
+    const fp = cloneSkinned(template);
+    fp.traverse((o) => {
+      if (o.isMesh && o.material && !Array.isArray(o.material)) o.material = playerModels.viewMaterial(o.material) || o.material;
+    });
+    view.add(fp);
+  }
+  // Behind both cameras. Nothing in a weapon is frustum culled (the pack
+  // turns it off), so every mesh is drawn and no pixel of one lands.
+  world.position.set(0, 0, 4096);
+  view.position.set(0, 0, 1000);
+  pendingDecoys = { world, view };
+}
+
 function warmPasses() {
   if (mapRenderer) mapRenderer.warm(camera);
   else renderer.render(scene, camera);
@@ -295,13 +370,17 @@ function stepWarm(now) {
   // map's shaders are still being built. Left to the frame that lifts the
   // screen, they compiled in place and froze the first second of play (1.4 s
   // on Cache); in place here, they froze the warm-up instead.
-  if (!warmPreviewed && viewModel.ready && viewModel.weaponModel) {
+  if (!warmPreviewed && viewModel.ready && viewModel.weaponModel && weaponWarmQueued) {
     warmPreviewed = true;
     const pipes = renderer._cs3dAsyncPipelines;
     if (pipes) pipes.everything = true;
     try {
       lighting?.markShadowDirty();
       renderFrame();
+      // The weapon warm-up's copies sit out a frame until the sun's shadow has
+      // been drawn once (renderPasses); that was the frame just now, so they
+      // go in a second one here and compile off-thread with the rest.
+      if (pendingDecoys) renderFrame();
     } finally {
       if (pipes) pipes.everything = false;
     }
@@ -469,6 +548,13 @@ const controls = new Controls(canvas, player, {
 });
 let thirdPerson = false;
 const match = createPracticeMatch({ side: 'T' });
+// A jump's take-off is a footstep; a landing is as loud as the fall was fast.
+player.onJump = () => {
+  if (!match.dead) sound.jump(lastSide);
+};
+player.onLand = (fallSpeed) => {
+  if (!match.dead) sound.land(fallSpeed);
+};
 let _chatRelock = false;
 let _respawnAt = 0;
 let _deathDropped = false;
@@ -669,7 +755,8 @@ function applyPracticeDisplay() {
   canvas.style.width = `${displayW}px`;
   canvas.style.height = `${displayH}px`;
   camera.aspect = w / Math.max(1, h);
-  camera.fov = sourceVFovFromHFov(s.hFov ?? 90);
+  hipHFov = Number(s.hFov) || 90;
+  camera.fov = sourceVFovFromHFov(scopedHFov(hipHFov, scope));
   camera.updateProjectionMatrix();
   mapRenderer?.resize();
   xray?.resize();
@@ -733,6 +820,7 @@ applyPracticeDisplay();
 vmSettings.onChange(() => {
   applyVmSettings();
   applyPracticeDisplay();
+  sound.setVolume();
 });
 const xhair = mountCrosshair(uiRoot, { settings: vmSettings, scaleToResolution: true });
 // U opens the same settings as live sliders (src/cs3d/vmTuner.js).
@@ -758,6 +846,15 @@ pauseMenu = createPauseMenu({
     hud.setPanelOpen(open || buyMenu.open || matchHud.chatOpen);
   },
   onResume: () => controls.requestLock(),
+  getDuel: () => duel,
+  onDuels: (act, size) => {
+    if (act === 'start') duel.start(size);
+    else if (act === 'next') duel.skip();
+    else if (act === 'stop') duel.stop();
+    if (act === 'stop') return;
+    pauseMenu.close();
+    controls.requestLock();
+  },
   onImportMount: mountImport,
   // Controls read the same store, so there is nothing to copy across; only
   // the sensitivity box in the corner has to be told.
@@ -821,7 +918,8 @@ const shooting = new Shooting({
   // diagnostic, not part of the picture, and it does not belong on screen
   // beside a real tracer. `?traces=1` puts it back.
   traces: params.get('traces') === '1',
-  hitTargets: (from, to) => practiceBots.hitTargets(from, to),
+  // A practice dummy or a duel bot, whichever the round reaches first.
+  hitTargets: (from, to) => nearestTarget(practiceBots.hitTargets(from, to), duel.hitTargets(from, to)),
   // Every surface the round touched, in order, so the wall gets a hole and the
   // streak knows where it ended.
   onImpact: ({ point, normal, surface, dir }) => decals.add({ point, normal, surface, dir }),
@@ -829,6 +927,10 @@ const shooting = new Shooting({
     hud.setShot(shot);
     _shotClearAt = performance.now() + 2500;
     for (const h of shot.hits || []) {
+      if (isDuelId(h.id)) {
+        duel.takeHit({ id: h.id, damage: h.damage, armor: h.armor || 0, group: h.group, point: h.point, dir: shot.dir });
+        continue;
+      }
       practiceBots.takeHit({
         id: h.id,
         damage: h.damage,
@@ -846,8 +948,14 @@ const projectiles = new Projectiles({
   assets: vmAssets,
   // A grenade that hits a window, a vent or a pane of glass smashes it and
   // carries on through at a fraction of its speed instead of bouncing off.
-  onBounce: ({ pos, vel }) => interactives.grenadeHit(pos, vel)?.vel || null,
+  onBounce: ({ type, pos, vel, sim }) => {
+    const through = interactives.grenadeHit(pos, vel)?.vel || null;
+    // A pane it went through is glass breaking, not a bounce.
+    if (!through) sound.bounce(sim, type, sceneAt(pos), Math.hypot(vel.x, vel.y, vel.z), performance.now() / 1000);
+    return through;
+  },
   onDetonate: ({ type, pos, normal, vel }) => {
+    sound.blast(type, sceneAt(pos));
     nadeEffects.spawn({ type, pos, normal, vel, side: lastSide });
     // An HE breaks the vents and glass in its radius and shoves the doors —
     // the same detonation, two behaviours, because a door has no prop_data to
@@ -891,6 +999,36 @@ const projectiles = new Projectiles({
   }
 });
 const dropped = new DroppedWeapons({ assets: vmAssets });
+// Duels V2 (src/cs3d/duelMode.js): you against 1, 2 or 3 bots, set up from a
+// clean duel in a real round. Esc > Duels, or `?duels=1` (2, 3) to start one.
+const duel = new DuelMode({
+  map,
+  player,
+  match,
+  playerModels,
+  getRoot: () => pack?.world || null,
+  nadeEffects,
+  interactives,
+  decals,
+  tracers,
+  sound,
+  blood,
+  uiRoot,
+  muzzleFlash: (at, weapon, eye) => muzzleFlash(dynamicLights, at, weapon, eye),
+  weaponStats: (name) => vmAssets.stats?.(name) || null,
+  ready: () => packLoaded && !!pack?.collider && !!vmAssets.ready,
+  clearWorld: () => {
+    decals.clear();
+    tracers.clear();
+    nadeEffects.clear();
+    dropped.clear();
+  },
+  placePlayer: (you) => placeDuelPlayer(you),
+  hurtPlayer: (hit) => hurtByDuelBot(hit),
+  heldWeapon: () => held,
+  onBotDied: (bot) => dropBotGear(bot),
+  onChange: () => pauseMenu?.syncDuels?.()
+});
 const _flashDir = new THREE.Vector3();
 const _useDir = new THREE.Vector3();
 const _useEye = new THREE.Vector3();
@@ -915,6 +1053,7 @@ const throwControl = new ThrowControl({
       velocity: latch ? latch.velocity : live,
       strength
     });
+    sound.thrown(type);
     // It has left the hand. The next one is drawn a moment later.
     viewModel.showWeapon(false);
     match.consumeNade(type);
@@ -923,7 +1062,10 @@ const throwControl = new ThrowControl({
     if (!viewModel.ready) return;
     if (action === 'draw') {
       if (match.held && match.held !== held) equipWeapon(match.held);
-      else viewModel.redraw();
+      else {
+        viewModel.redraw();
+        sound.startDraw(held);
+      }
     } else viewModel.playThrow(action);
   }
 });
@@ -990,9 +1132,14 @@ function equipWeapon(name, { draw = true } = {}) {
   recoilState.index = 0;
   recoilState.shotsFired = 0;
   resetAccuracy(accuracyState);
+  // A weapon comes out at the hip, whatever the last one was doing.
+  dropScope(scope, name);
   if (vmAssets.ready) viewModel.setWeapon(name, { draw });
+  sound.preload([name]);
+  if (draw) sound.startDraw(name);
   // The body's speed cap follows what it is holding, as it does in the game.
   player.setWeapon(name);
+  applyScope();
   // A grenade puts the mouse under the throw state machine instead of the
   // trigger; anything else stands it down (and drops a pulled pin).
   throwControl.setWeapon(name);
@@ -1056,7 +1203,74 @@ function onLocalDeath() {
   const { items } = match.dropDeath();
   if (items.length) dropped.spawnMany(items, dropOrigin());
   if (match.held) equipWeapon(match.held, { draw: false });
-  _respawnAt = performance.now() + 2000;
+  // A duel moves on to the next one by itself.
+  _respawnAt = duel.active ? 0 : performance.now() + 2000;
+}
+
+/** The nearer of two hitTargets answers. */
+function nearestTarget(a, b) {
+  if (!a) return b || null;
+  if (!b) return a;
+  return a.distance <= b.distance ? a : b;
+}
+
+/**
+ * A duel starts: you where your side's player stood, with their rifle, full
+ * armour and the side's pistol, nothing else. Source frame in `you`.
+ */
+function placeDuelPlayer(you) {
+  if (demoView.povSlot !== null) demoView.followSlot(null);
+  if (match.dead) match.respawn();
+  _respawnAt = 0;
+  _deathDropped = false;
+  resetRecoil(recoilState);
+  resetAccuracy(accuracyState);
+  dropScope(scope, held);
+  lastSide = you.side;
+  if (camMode !== you.side) {
+    camMode = you.side;
+    matchHud.setCamMode(camMode);
+    syncSpectateHud();
+  }
+  match.setSide(you.side);
+  match.setLoadout({ primary: you.weapon, pistol: defaultPistol(you.side), armor: 100, helmet: true });
+  buyMenu.refresh();
+  equipWeapon(match.held);
+  if (player.mode !== 'walk') {
+    player.setMode('walk');
+    hud.setMode(player.mode, thirdPerson);
+  }
+  const [x, y, z] = sourceToScene(you.x, you.y, you.z);
+  player.teleport(new THREE.Vector3(x, y + 0.5, z), cameraYawFromSource(you.yaw || 0), -(you.pitch || 0) * (Math.PI / 180));
+  player.sim.velocityModifier = 1;
+}
+
+/**
+ * A duel bot's bullet reached you: the punch, the tag, the blood, the armour,
+ * then the health; a ragdoll and the kill feed if it was the last one.
+ */
+function hurtByDuelBot({ damage = 0, armor = 0, group = 'chest', point = null, dir = null, by = null }) {
+  if (match.god || match.dead) return;
+  const st = match.state;
+  const hadArmor = st.armor || 0;
+  const punch = flinchPunch({ hitgroup: group, damage, armor: hadArmor, helmet: !!st.helmet });
+  applyHitFlinch(recoilState, punch);
+  liveBody.applyFlinch(punch);
+  // Tagging: a hit takes half your speed away, and the sim gives it back.
+  player.sim.velocityModifier = Math.min(player.sim.velocityModifier ?? 1, 0.5);
+  if (point) {
+    blood.spawn({ point, dir, magnitude: bloodMagnitude({ damage, armor: hadArmor, hitgroup: group, helmet: !!st.helmet }), damage });
+  }
+  match.loseArmor(armor);
+  if (match.hurt(damage) > 0) return;
+  if (dir) {
+    const impulse = ragdollImpulse(dir, damage, { headshot: group === 'head' });
+    const [fx, fy, fz] = sourceToScene(impulse.x, impulse.y, impulse.z);
+    const hit = point ? sceneAt(point) : null;
+    liveBody.startRagdoll({ force: { x: fx, y: fy, z: fz }, hitPos: hit });
+  }
+  match.addKill({ killer: by?.name || 'BOT', victim: st.name, weapon: by?.weapon, killerSide: by?.side, victimSide: match.side });
+  onLocalDeath();
 }
 
 function dropBotGear(bot) {
@@ -1089,16 +1303,28 @@ function dropBotGear(bot) {
  * The kick is applied AFTER the bullet leaves, which is what makes the first
  * round of every spray land exactly on the crosshair.
  */
-function tryAttack(button) {
-  if (!controls.locked || player.mode !== 'walk' || thirdPerson || match.dead) return;
-  if (button === 'primary' && !match.canFire(held)) return;
+function tryAttack(button, { held: holding = false } = {}) {
+  if (!controls.locked || player.mode !== 'walk' || thirdPerson || match.dead || duel.frozen) return;
+  if (button === 'secondary') {
+    trySecondary();
+    return;
+  }
+  if (!match.canFire(held)) return;
   const now = performance.now() / 1000;
-  const fired = viewModel.attack(button, now);
+  // `held` (the trigger stayed down): timed from when the shot was due, so a
+  // held rifle fires at its own rate rather than the frame rate's.
+  const fired = viewModel.attack('primary', now, { held: holding });
   // The viewmodel owns the timing, so a shot only leaves the barrel when it
   // says one did — a click during the deploy lockout traces nothing.
-  if (fired === false || button !== 'primary') return;
+  if (fired === false) return;
   match.consumeAmmo(held);
+  sound.shot(held);
+  // Every duel bot hears a shot, wherever it is.
+  duel.notePlayerShot();
   const weapon = vmAssets.stats?.(held) || null;
+  // Zoomed, a shot reads the weapon's other accuracy table (and its movement
+  // term the scoped run speed): an AWP is a laser in the scope and not out of it.
+  const mode = accuracyMode(scope);
   const eye = player.eye(_shotEye);
   const src = { x: eye.x, y: -eye.z, z: eye.y };
 
@@ -1111,8 +1337,8 @@ function tryAttack(button) {
   const cone = weapon
     ? sampleCone({
         seed: shotSeed++,
-        inaccuracy: getInaccuracy(accuracyState, weapon, playerAccuracyState()),
-        spread: getSpread(weapon),
+        inaccuracy: getInaccuracy(accuracyState, accuracyWeapon(weapon), playerAccuracyState(), mode),
+        spread: getSpread(weapon, mode),
         // The shotguns carry a fixed pellet seed; everything else is 0 and the
         // pellets ride the shot's own stream (shared/sim3d/inaccuracy.js).
         spreadSeed: getSpreadSeed(weapon),
@@ -1128,7 +1354,7 @@ function tryAttack(button) {
   if (weapon) {
     // The order the game uses: the bullet has already gone, so this shot's
     // penalty and this shot's kick both belong to the NEXT one.
-    addFireInaccuracy(accuracyState, weapon);
+    addFireInaccuracy(accuracyState, weapon, mode);
     fireRecoil(recoilState, weapon, { now });
     // The streak, from about where the muzzle is to wherever the round
     // stopped. Every third bullet on a rifle, every one on a pistol — the
@@ -1137,7 +1363,73 @@ function tryAttack(button) {
     if (last?.end) tracers.fire({ from: muzzle, to: last.end, weapon });
     muzzleFlash(dynamicLights, muzzle, held, src);
   }
+  // A bolt-action rifle comes off the eye for the bolt and goes back up when
+  // the next round is chambered (stepScope brings it back).
+  if (scopeAfterShot(scope, weapon, viewModel.nextAttack)) applyScope(weapon);
   if (!match.canFire(held)) tryReload();
+}
+
+/**
+ * The right button. A knife's heavy stab; a sniper's or a sighted rifle's
+ * next zoom level; on every other gun nothing at all (it used to run the
+ * fire animation and lock the trigger for a cycle).
+ */
+function trySecondary() {
+  const weapon = vmAssets.stats?.(held) || null;
+  if (!weapon || throwControl.active) return;
+  const now = performance.now() / 1000;
+  if (weapon.melee) {
+    viewModel.attack('secondary', now);
+    return;
+  }
+  if (match.reloading) return;
+  const change = cycleScope(scope, weapon, now, viewModel.nextAttack);
+  if (!change) return;
+  applyScope(weapon);
+  sound.zoom(held, change.to > 0);
+}
+
+/** The pack's row as the accuracy model should see it: zoomed, with the scoped run speed. */
+const _scopedRows = new WeakMap();
+function accuracyWeapon(weapon) {
+  const speed = weapon ? scopedSpeed(scope, weapon.name || held) : null;
+  if (speed == null) return weapon;
+  let row = _scopedRows.get(weapon);
+  if (!row || row.maxSpeed !== speed) {
+    row = { ...weapon, maxSpeed: speed };
+    _scopedRows.set(weapon, row);
+  }
+  return row;
+}
+
+/**
+ * Push the scope into everything it changes: the camera's FOV, the mouse's
+ * turn rate, the run speed (and the HUD that shows it), and the lens over the
+ * screen with its hairlines blurred by how accurate the next shot would be.
+ */
+function applyScope(weapon = vmAssets.stats?.(held) || null) {
+  const vFov = sourceVFovFromHFov(scopedHFov(hipHFov, scope));
+  if (Math.abs(camera.fov - vFov) > 1e-4) {
+    camera.fov = vFov;
+    camera.updateProjectionMatrix();
+  }
+  player.lookScale = scopeLookScale(scope, weapon);
+  const speed = scopedSpeed(scope, held);
+  if (speed !== player.speedOverride) {
+    player.speedOverride = speed;
+    hud.setWeapon(player.weapon, player.maxSpeed);
+  }
+  const lens = lensUp(scope, weapon);
+  const blur = lens
+    ? lensBlur(getInaccuracy(accuracyState, accuracyWeapon(weapon), playerAccuracyState(), 1) + getSpread(weapon, 1))
+    : 0;
+  xhair.crosshair.setScope(lens ? scope.level : 0, blur);
+}
+
+/** A Source point as the scene-space object the sound engine takes. */
+function sceneAt(p) {
+  const [x, y, z] = sourceToScene(p.x, p.y, p.z);
+  return { x, y, z };
 }
 
 function playReloadAnim() {
@@ -1149,6 +1441,11 @@ function tryReload() {
   if (!controls.locked || player.mode !== 'walk' || thirdPerson || match.dead) return;
   if (throwControl.active) return;
   if (!match.beginReload(held)) return;
+  // A reload takes the rifle off the eye, and a pending re-zoom with it.
+  if (scope.level > 0 || scope.resumeAt > 0) {
+    dropScope(scope, held);
+    applyScope();
+  }
   playReloadAnim();
 }
 const _shotEye = new THREE.Vector3();
@@ -1301,6 +1598,7 @@ function combinedMovers() {
     emit: (minX, minY, minZ, maxX, maxY, maxZ, visit) => {
       interactives.movers.emit(minX, minY, minZ, maxX, maxY, maxZ, visit);
       practiceBots.emitWalk(minX, minY, minZ, maxX, maxY, maxZ, visit);
+      duel.emitWalk(minX, minY, minZ, maxX, maxY, maxZ, visit);
     },
     rayHit: (from, to) => interactives.movers.rayHit(from, to)
   };
@@ -1552,6 +1850,11 @@ async function boot() {
       // ...and a bullet a third set again: through the clips, stopped by the
       // drawn world, free through `passbullets` brushes (src/cs3d/rayWorld.js).
       shooting.setCollider(collider, interactives.movers);
+      // The duel bots walk, see and shoot through the same three sets.
+      duel.setCollider(collider, interactives.movers);
+      // ...and sound a fourth: walls muffle what is behind them, by the light
+      // band a flashbang's line of sight uses (as in the replay viewer).
+      sound.setOcclusionTest(occlusionShare(createRayWorld(collider, interactives.movers, { flash: true, Ray: THREE.Ray })));
     },
     onWorldChanged: () => {
       lighting?.markShadowDirty();
@@ -1671,10 +1974,16 @@ async function boot() {
           xray.render(camera, _xraySubjects);
           drew = true;
         }
-        if (viewModel.visible && viewModel.ready) {
+        const vmShown = viewModel.visible && viewModel.ready;
+        // Also when the weapon warm-up's copies are in the pass, with the real
+        // hands hidden for it if they are not meant to be on screen.
+        if (vmShown || viewDecoys) {
+          const handsWere = viewModel.group.visible;
+          viewModel.group.visible = vmShown;
           // The sun's map was redrawn inside the world's render just now.
           sunLookup?.update(lighting?.sun);
           vmPass.render();
+          viewModel.group.visible = handsWere;
           drew = true;
         }
         return drew;
@@ -1799,16 +2108,25 @@ async function boot() {
     projectiles.props = dropped.props = demoNades.props = playerModels;
     // ...and so do the player's own hands and gun.
     viewModel.materialFor = (src) => playerModels.viewMaterial(src);
-    playerModels.load().then((ok) => ok && console.log('cs3d: player models ready'));
+    const modelsIn = playerModels.load();
+    modelsIn.then((ok) => ok && console.log('cs3d: player models ready'));
     // The hands, alongside the tiles. Once they land the body is armed with
     // whatever slot is selected, so the first frame after the pack arrives has
     // a weapon in it rather than waiting for a keypress.
-    vmAssets.load().then((ok) => {
-      if (ok === false) return;
+    const handsIn = vmAssets.load().then((ok) => {
+      if (ok === false) return false;
       viewModel.setSide(lastSide);
       equipWeapon(held);
       console.log('cs3d: viewmodel ready');
+      return true;
     });
+    // Everything in hand without a buy, drawn once behind the boot screen.
+    Promise.all([handsIn, modelsIn])
+      .then(([hands, models]) => (hands && models ? warmWeapons(WARM_KIT) : null))
+      .catch((e) => console.warn('cs3d: weapon warm-up failed', e))
+      .finally(() => {
+        weaponWarmQueued = true;
+      });
     await pack.load(manifest);
     packLoaded = true;
     spawnAt('T');
@@ -1816,15 +2134,9 @@ async function boot() {
     // nothing to write to. Same call, same order as the timeline's 3D view.
     look.applyAll();
     applyPerf();
-    // The smoke's pipelines, built by running the pass once with a decoy cloud
-    // buried under the map (see SmokePass.warm). Synchronous and on the load
-    // path on purpose: this is the cost the first grenade used to pay, and the
-    // place to pay it is behind the progress bar.
-    //
-    // It replaced two `compileAsync` prewarms that each spent most of a second
-    // compiling pipelines the real pass then did not use — a hand-written copy
-    // of the pass's scene and render state that had drifted out of sync with
-    // it. Measured on Nuke: first grenade 1.3 s before, ~20 ms after.
+    // The volumetric smoke pass (smokeVolumes.js) is not warmed here: it has no
+    // warm-up of its own, so the first smoke to go off builds its pipelines.
+    // The grenades themselves, in the hand and in flight, are (warmWeapons).
   } catch (e) {
     console.error(e);
     hud.showError(e.message || String(e));
@@ -2031,7 +2343,10 @@ function updateViewModel(dt, inThird) {
   if (!viewModel.ready) return;
   const pov = demoView.active && demoView.povSlot !== null ? demoView.povState() : null;
   const show = !cleanView && (pov ? true : player.mode === 'walk' && !inThird);
-  viewModel.visible = show;
+  // A sniper's lens replaces the gun on screen; the gun still animates under
+  // it, so the bolt is where it should be when the scope comes down.
+  const lens = !pov && lensUp(scope, vmAssets.stats?.(held) || null);
+  viewModel.visible = show && !lens;
   if (!show) return;
   if (pov) {
     // A recorded POV: the weapon, the speed and the view are the demo's, and
@@ -2120,7 +2435,48 @@ function renderFrame() {
   else renderPasses();
 }
 
+/**
+ * Whether the map's sun has drawn its shadow at least once. three makes the
+ * shadow map's depth texture without a size and sizes it on the first shadow
+ * render; a material that receives the shadow and is bound before then fails
+ * to create it on the GPU.
+ */
+function sunShadowDrawn() {
+  const sun = lighting?.sun;
+  if (!sun?.castShadow) return true;
+  return sun.shadow?.map?.depthTexture?.image?.width > 0;
+}
+
+/**
+ * Every pass of a frame, with the weapon warm-up's copies in it for the one
+ * frame they are queued for.
+ *
+ * The world copies hang off the camera, so the sky pass draws them too, and
+ * that pass holds the sun's shadow update back (look.js drawSkyWorld). They
+ * receive the shadow, so they wait for a frame after the shadow's first draw.
+ */
 function renderPasses() {
+  const decoys = pendingDecoys && sunShadowDrawn() ? pendingDecoys : null;
+  if (decoys) {
+    pendingDecoys = null;
+    camera.add(decoys.world);
+    vmPass.camera.add(decoys.view);
+    liveDecoys = decoys;
+    viewDecoys = true;
+  }
+  try {
+    drawPasses();
+  } finally {
+    if (decoys) {
+      decoys.world.removeFromParent();
+      decoys.view.removeFromParent();
+      liveDecoys = null;
+      viewDecoys = false;
+    }
+  }
+}
+
+function drawPasses() {
   passStamp.sky = 0;
   passStamp.world = 0;
   passStamp.bloom = 0;
@@ -2130,7 +2486,7 @@ function renderPasses() {
     renderer.setRenderTarget(null);
     renderer.render(scene, camera);
     passStamp.world = performance.now() - t;
-    if (viewModel.visible && viewModel.ready) {
+    if ((viewModel.visible && viewModel.ready) || viewDecoys) {
       const t2 = performance.now();
       // The sun's map was redrawn inside the world's render just now.
       sunLookup?.update(lighting?.sun);
@@ -2153,6 +2509,8 @@ function renderPasses() {
       // A gun on the ground with no shadow under it floats.
       for (const d of dropped.live) if (!d.proxy) _shadowCasters.push(d.group);
     }
+    // The warm-up's copies cast too, so the gun's shadow variant is built with it.
+    if (liveDecoys) _shadowCasters.push(liveDecoys.world);
     bodyShadows.update(scene, camera, _shadowCasters);
     passStamp.bodies = performance.now() - t;
   }
@@ -2294,8 +2652,33 @@ function frame(now) {
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
   const lockEyes = camMode === 'spectate' && spectateEyes && spectateKey;
-  if (!lockEyes) player.update(dt);
-  else player.flyVel.set(0, 0, 0);
+  if (!lockEyes) {
+    // A duel's opening second: look around, nobody moves.
+    const keys = duel.frozen ? { ...player.input } : null;
+    if (keys) {
+      player.input.fwd = 0;
+      player.input.side = 0;
+      player.input.up = 0;
+      player.input.jump = false;
+    }
+    player.update(dt);
+    if (keys) Object.assign(player.input, keys);
+  } else player.flyVel.set(0, 0, 0);
+  // Footfalls, paced by the walking sim; silent walking, crouched, on a ladder
+  // or in the air, as in the game. Jumps and landings come from the sim itself.
+  sound.steps({
+    speed: Math.hypot(player.vel.x, player.vel.z),
+    dt,
+    quiet:
+      lockEyes ||
+      player.mode !== 'walk' ||
+      match.dead ||
+      !player.onGround ||
+      player.crouched ||
+      !!player.onLadder ||
+      !!player.input.walk,
+    side: lastSide
+  });
   // Recoil, after the body and before anything reads the camera.
   //
   // The punch is NOT fed back into the player's own yaw and pitch: it is a
@@ -2305,9 +2688,19 @@ function frame(now) {
   {
     const weapon = vmAssets.stats?.(held) || null;
     const cycle = weapon ? (Array.isArray(weapon.cycleTime) ? weapon.cycleTime[0] : weapon.cycleTime) || 0.1 : 0.1;
+    // The scope: down whenever there is no first-person player to look
+    // through it, back up when a bolt is home, eased toward its level.
+    if (
+      (scope.level > 0 || scope.resumeAt > 0) &&
+      (player.mode !== 'walk' || thirdPerson || match.dead || camMode === 'spectate' || demoView.povSlot !== null)
+    ) {
+      dropScope(scope, held);
+    }
+    stepScope(scope, weapon, dt, now / 1000);
+    applyScope(weapon);
     updateRecoil(recoilState, dt);
     updateRecoilIndex(recoilState, dt, cycle, now / 1000);
-    if (weapon) updateAccuracy(accuracyState, weapon, playerAccuracyState(), dt);
+    if (weapon) updateAccuracy(accuracyState, accuracyWeapon(weapon), playerAccuracyState(), dt, accuracyMode(scope));
     // Holding an automatic weapon's trigger keeps firing at its cycle time, and
     // it has to happen HERE — before the camera and the viewmodel read the
     // punch, and after the decay. A shot moves the view punch instantly (it is
@@ -2320,7 +2713,7 @@ function frame(now) {
       viewModel.isAuto &&
       !(demoView.active && demoView.povSlot !== null)
     ) {
-      tryAttack('primary');
+      tryAttack('primary', { held: true });
     }
     // The camera takes its share of the punch. `povSlot`, not `active`: a demo
     // is `active` from the moment it is dropped, but it only OWNS the camera
@@ -2349,8 +2742,12 @@ function frame(now) {
     shadow: player.mode === 'walk' && camMode !== 'spectate'
   });
   practiceBots.update(dt);
+  // The duel holds still while you are out of the game (menu up, mouse free).
+  duel.update(controls.locked && !pauseMenu?.open ? dt : 0);
   if (inThird) placeThirdPersonCamera(camera, player.world);
   updateViewModel(dt, inThird);
+  // The pull-out's own sounds, as its clip passes them.
+  sound.drawFrame(viewModel, dt);
   // Utility. The throw state machine first (it is what spawns projectiles),
   // then the projectiles themselves at a fixed 64 Hz, then whatever they left
   // behind. All three are no-ops when nothing has been thrown.
@@ -2426,6 +2823,8 @@ function frame(now) {
     if (renderer.backend && presented) renderFrame();
   }
   updateInspector(now);
+  // The ears go where the camera just drew from.
+  sound.listener(camera);
   if (perf?.flags.profile && presented) updateProfile(now, presentMs);
   // HUD read-outs are cheap; positions shown in Source coordinates.
   // The walking body reports its feet (the camera may be behind it in third
@@ -2453,6 +2852,7 @@ function frame(now) {
   for (const b of practiceBots.alive()) {
     marks.push({ x: b.origin.x, y: b.origin.y, z: b.origin.z, yaw: b.yaw, side: b.side });
   }
+  for (const m of duel.marks()) marks.push(m);
   let ctAlive;
   let tAlive;
   if (demoView.active) {
@@ -2499,11 +2899,13 @@ void mapPracticeAllowed().then((allowed) => {
   }
   boot();
   requestAnimationFrame(frame);
+  const duelSize = Number(params.get('duels'));
+  if (duelSize === 1 || duelSize === 2 || duelSize === 3) duel.start(duelSize);
 });
 
 if (import.meta.env.DEV || params.get('bench') === '1') {
   // `frame` too: a hidden tab gets no rAF, so driving it by hand is the only
   // way to render (and screenshot) the real path from a headless session.
   // `?bench=1` hands the same handle to scripts/cs3d-bench.mjs on a real build.
-  window.__cs3d = { THREE, scene, camera, hud, player, nadeEffects, demoNades, projectiles, dropped, throwControl, get pack() { return pack; }, renderer, lighting: () => lighting, fpsView, demoView, playerModels, practiceBots, viewModel, vmPass, vmTuner, buyMenu, pauseMenu, match, matchHud, frame, renderFrame, sunTracker, get mapRenderer() { return mapRenderer; }, get aoPass() { return aoPass; }, dynamicLights, get bodyShadows() { return bodyShadows; }, get sunLookup() { return sunLookup; }, get smokeVolumes() { return smokeVolumes; }, get perf() { return perf; } };
+  window.__cs3d = { THREE, scene, camera, hud, player, nadeEffects, demoNades, projectiles, dropped, throwControl, get pack() { return pack; }, renderer, lighting: () => lighting, fpsView, demoView, playerModels, practiceBots, duel, viewModel, vmPass, vmTuner, buyMenu, pauseMenu, match, matchHud, frame, renderFrame, sunTracker, get mapRenderer() { return mapRenderer; }, get aoPass() { return aoPass; }, dynamicLights, get bodyShadows() { return bodyShadows; }, get sunLookup() { return sunLookup; }, get smokeVolumes() { return smokeVolumes; }, get perf() { return perf; } };
 }

@@ -509,9 +509,10 @@ setTimeout(async () => {
     console.warn('[stats] boot snapshot load skipped:', err?.message || err);
   }
 }, 5 * 1000);
-// Wire the aim rescan to the shared library. Wiring only: nothing starts here.
-// It is begun either from the admin tools or by a reader opening Performance,
-// and it never builds anything at boot for the reason set out immediately below.
+// Wire the aim rescan to the shared library, then let it work through whatever
+// the library still lacks (aim motion, kill reasons, APM, dominance). It runs
+// one demo at a time beside traffic and only starts a minute after boot, out
+// of the way of the boot scramble. It builds no aggregate store (see below).
 setTimeout(async () => {
   try {
     const { listDemos, readRoundMeta, readRoundTicks, userDir } = await import(
@@ -519,7 +520,9 @@ setTimeout(async () => {
     );
     const { SHARED_LIBRARY } = await import('./replays/auth.js');
     const { getZones } = await import('./zonesStore.js');
-    const { initAimScan, ensureAimScanLedger } = await import('./replays/aimScan.js');
+    const { initAimScan, ensureAimScanLedger, autoStartAimScan } = await import(
+      './replays/aimScan.js'
+    );
     await initAimScan({
       io: { userDir, readRoundMeta, readRoundTicks, getZones },
       user: SHARED_LIBRARY,
@@ -527,6 +530,12 @@ setTimeout(async () => {
     });
     // One small JSON file, so the first reader is answered from memory.
     await ensureAimScanLedger();
+    const autoStart = setTimeout(() => {
+      autoStartAimScan().catch((err) =>
+        console.warn('[aim] library scan did not start:', err?.message || err)
+      );
+    }, 60 * 1000);
+    autoStart.unref?.();
   } catch (err) {
     console.warn('[aim] rescan wiring skipped:', err?.message || err);
   }

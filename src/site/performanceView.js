@@ -92,21 +92,24 @@ import { mbIcon, mbSummary, mbWrap } from '../icons/menubuttons.js';
 import { buyMenuHtml, mapCountHtml, mapEmptyClass, placeFixedMenu } from '../ui/controls.js';
 import { placeRankMenu, rankFilterHtml, syncRankSummary } from '../replays/shared/vrsRanks.js';
 import { createZonesChapter } from './performanceZones.js';
+import { kdMatrixHtml, kdMatrixModel, readPick, samePick } from '../replays/performance/kdMatrix.js';
 import './performance.css';
 
 const CHAPTERS = [
   { key: 'summary', label: 'Summary' },
   { key: 'aim', label: 'Aim' },
+  { key: 'kd', label: 'KD Matrix' },
   { key: 'guns', label: 'Guns' },
   { key: 'maps', label: 'Maps' },
   { key: 'zones', label: 'Zones' }
 ];
 
 /**
- * A team has no held-gun table, and no aim: both are questions about one pair
- * of hands. Five people's flicks averaged together is not a statistic.
+ * A team has no held-gun table, no aim and no KD Matrix: all are questions
+ * about one pair of hands. Five people's flicks averaged together is not a
+ * statistic.
  */
-const TEAM_ONLY_CHAPTERS = new Set(['guns', 'aim']);
+const TEAM_ONLY_CHAPTERS = new Set(['guns', 'aim', 'kd']);
 const TEAM_CHAPTERS = CHAPTERS.filter((c) => !TEAM_ONLY_CHAPTERS.has(c.key));
 
 /**
@@ -117,7 +120,7 @@ const TEAM_CHAPTERS = CHAPTERS.filter((c) => !TEAM_ONLY_CHAPTERS.has(c.key));
  * is shown. So the page has no route gate, and the two paid chapters carry the
  * gate themselves.
  */
-const GATED_CHAPTERS = new Set(['aim', 'guns', 'maps', 'zones']);
+const GATED_CHAPTERS = new Set(['aim', 'kd', 'guns', 'maps', 'zones']);
 
 const PHASES = [
   { key: 'early', label: 'Early' },
@@ -256,6 +259,8 @@ export function initPerformanceView({ auth, escapeHtml }) {
   let searchOpen = false;
   let searchQuery = '';
   let matchSort = { key: 'date', dir: 'desc' };
+  /** KD Matrix: which side is drawn, and the category whose kills or deaths are listed. */
+  const kd = { side: 'deaths', pick: null };
   let gunSort = { key: 'used', dir: 'desc' };
   const ui = {
     last: 0,
@@ -1210,7 +1215,7 @@ export function initPerformanceView({ auth, escapeHtml }) {
         if (res.pending > 0) {
           // Only the table slot, not the whole page: this runs every few
           // seconds for as long as the reader watches the count come down.
-          if (chapter === 'aim') refreshStats();
+          if (chapter === 'aim' || chapter === 'kd') refreshStats();
           // If the scan is not actually running (boot wiring lag, or a
           // previous promote that landed before the scanner existed), keep
           // asking it to start. Polls after it is running only want the count.
@@ -1225,7 +1230,9 @@ export function initPerformanceView({ auth, escapeHtml }) {
         // Everything this player has is measured. The payload in hand was
         // fetched before that was true, so it still carries the outcome-only
         // rating; nothing short of refetching it will show the new one.
-        if (!aimStats()?.aimHasMotion) {
+        // The same scan classifies kills for the KD Matrix: rounds still without
+        // a classification also mean the payload predates it.
+        if (!aimStats()?.aimHasMotion || kdUnscanned() > 0) {
           // Clearing the SCOPE stamp, not the payload: ensurePayload overwrites
           // `payload` only once the new one has landed, so a failed refetch
           // leaves the page showing the numbers it already had rather than
@@ -1246,7 +1253,7 @@ export function initPerformanceView({ auth, escapeHtml }) {
         aimPollBusy = false;
         aimChecking = false;
         stopAimPoll();
-        if (playerId === who && visible && chapter === 'aim') render();
+        if (playerId === who && visible && (chapter === 'aim' || chapter === 'kd')) render();
       });
   }
 
@@ -1288,6 +1295,37 @@ export function initPerformanceView({ auth, escapeHtml }) {
     const rows = playerRows(payload, playerId, ui, players, demos);
     const guns = aggregateGuns(rows, playerId, players, demos, gunByFile);
     return `${filtersHtml()}<div id="pf-stats">${dd('guns', 'Weapons', gunsHtml(guns), { open: true })}</div>`;
+  }
+
+  // ---- KD Matrix ---------------------------------------------------------------
+
+  function kdModel() {
+    const { players, demos } = maps();
+    return kdMatrixModel(playerRows(payload, playerId, ui, players, demos), playerId);
+  }
+
+  /** Rounds of this player the scan has not classified yet (under the filters). */
+  function kdUnscanned() {
+    return playerId && payload ? kdModel().unscanned : 0;
+  }
+
+  function kdStatsHtml() {
+    const { players, demos } = maps();
+    return kdMatrixHtml(kdModel(), kd, { playerId, playerName, demos, players, escapeHtml, scan: aimProgress });
+  }
+
+  /**
+   * Called when the KD Matrix becomes the visible chapter. Kills are
+   * classified by the same per-player scan the Aim chapter starts, so a
+   * player whose matches predate it gets them measured on the first visit.
+   */
+  function enterKdChapter() {
+    if (!playerId || chapterLocked('kd')) return;
+    if (kdUnscanned() > 0) ensureAimScanForPlayer();
+  }
+
+  function kdBodyHtml() {
+    return `${filtersHtml()}<div id="pf-stats">${kdStatsHtml()}</div>`;
   }
 
   function mapsBodyHtml() {
@@ -1360,7 +1398,7 @@ export function initPerformanceView({ auth, escapeHtml }) {
         const here = ids.filter((id) => row.p?.[id]);
         if (!here.length) continue;
         jobs.push({ file, ids: here });
-        if (passes && rowPasses(row, filter, team, players, demos)) rounds.push({ file, ids: here, at });
+        if (passes && rowPasses(row, filter, team, players, demos)) rounds.push({ file, ids: here, at, row });
       }
     }
     return {
@@ -1394,6 +1432,7 @@ export function initPerformanceView({ auth, escapeHtml }) {
     if (chapter === 'maps') return mapsBodyHtml();
     if (chapter === 'guns') return gunsBodyHtml();
     if (chapter === 'aim') return aimBodyHtml();
+    if (chapter === 'kd') return kdBodyHtml();
     return summaryHtml();
   }
 
@@ -1459,6 +1498,8 @@ export function initPerformanceView({ auth, escapeHtml }) {
       });
     } else if (chapter === 'maps') {
       slot.innerHTML = mapsStatsHtml();
+    } else if (chapter === 'kd') {
+      slot.innerHTML = kdStatsHtml();
     } else if (chapter === 'aim') {
       const stats = aimStats();
       slot.innerHTML = aimWaiting(stats)
@@ -1540,6 +1581,7 @@ export function initPerformanceView({ auth, escapeHtml }) {
     playerName = p?.name || id;
     teamKey = '';
     chapter = 'summary';
+    kd.pick = null;
     searchQuery = '';
     searchOpen = false;
     // A different subject: the previous one's scan progress is not this one's.
@@ -1588,6 +1630,27 @@ export function initPerformanceView({ auth, escapeHtml }) {
       chapter = chapterBtn.dataset.pfChapter || 'summary';
       render();
       if (chapter === 'aim') enterAimChapter();
+      if (chapter === 'kd') enterKdChapter();
+      return;
+    }
+    const kdSide = e.target.closest('[data-pf-kd-side]');
+    if (kdSide) {
+      kd.side = kdSide.dataset.pfKdSide === 'kills' ? 'kills' : 'deaths';
+      refreshStats();
+      return;
+    }
+    const kdPick = e.target.closest('[data-pf-kd-pick]');
+    if (kdPick) {
+      const next = readPick(kdPick.dataset.pfKdPick);
+      // The lit category again closes its list.
+      kd.pick = samePick(kd.pick, next) ? null : next;
+      refreshStats();
+      if (kd.pick) host.querySelector('.pf-kd-list')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      return;
+    }
+    if (e.target.closest('[data-pf-kd-clear]')) {
+      kd.pick = null;
+      refreshStats();
       return;
     }
     const pick = e.target.closest('[data-pf-pick]');
@@ -1798,6 +1861,7 @@ export function initPerformanceView({ auth, escapeHtml }) {
       chapter = chapterBtn.dataset.pfChapter || 'summary';
       render();
       if (chapter === 'aim') enterAimChapter();
+      if (chapter === 'kd') enterKdChapter();
       return;
     }
     const pick = e.target.closest('[data-pf-pick]');
@@ -1819,7 +1883,9 @@ export function initPerformanceView({ auth, escapeHtml }) {
       host.innerHTML = `<p class="view-empty">${escapeHtml(formatApiError(err).message || 'Could not load stats.')}</p>`;
       return;
     }
+    const before = playerId;
     playerId = String(params.player || playerId || '').trim();
+    if (playerId !== before) kd.pick = null;
     playerName = String(params.name || playerName || '').trim();
     teamKey = String(params.team || teamKey || '').trim();
     const ch = String(params.chapter || chapter || 'summary');
@@ -1828,6 +1894,7 @@ export function initPerformanceView({ auth, escapeHtml }) {
     resolveDefault();
     await renderScoped();
     if (chapter === 'aim') enterAimChapter();
+    if (chapter === 'kd') enterKdChapter();
     // The gate may have been painted against the pre-/api/me answer.
     void getEntitlements()
       ?.ready()

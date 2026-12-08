@@ -1780,3 +1780,78 @@ html.cs3d-page body {
   border-radius: 16px;
   background: #050505;
 }
+
+/* Duels V2 (duelMode.js): the score and which round it is, under the clock. */
+.c3-duel {
+  position: absolute;
+  top: 74px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  pointer-events: none;
+  font-family: 'aim4 Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+  color: rgba(242, 242, 242, 0.92);
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.75);
+  z-index: 6;
+}
+.c3-duel[hidden] {
+  display: none;
+}
+.c3-duel-score {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1;
+}
+.c3-duel-score b:first-child {
+  color: #6fd08c;
+}
+.c3-duel-score b:last-child {
+  color: #ff5a62;
+}
+.c3-duel-score i {
+  font-style: normal;
+  opacity: 0.6;
+}
+.c3-duel-label {
+  font-size: 12px;
+  font-weight: 500;
+  opacity: 0.8;
+  white-space: nowrap;
+}
+.c3-duel-label:empty,
+.c3-duel-status:empty {
+  display: none;
+}
+.c3-duel-status {
+  font-size: 15px;
+  font-weight: 600;
+}
+.c3-duel[data-result='won'] .c3-duel-status {
+  color: #6fd08c;
+}
+.c3-duel[data-result='lost'] .c3-duel-status {
+  color: #ff5a62;
+}
+.c3-pause-duels .c3-pause-seg {
+  margin-bottom: 12px;
+}
+.c3-pause-duel-status {
+  margin: 0 4px 12px;
+  color: var(--pm-text-2);
+  font: 500 13px/1.4 var(--pm-font);
+}
+.c3-pause-duels > .c3-pause-btn {
+  margin-top: 12px;
+  justify-content: center;
+  background: var(--pm-fill);
+  color: var(--pm-text);
+}
+.c3-pause-duels > .c3-pause-btn:hover {
+  background: var(--pm-fill-2);
+}

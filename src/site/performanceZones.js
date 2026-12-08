@@ -19,8 +19,10 @@ import {
   loadZoneRecords,
   zoneColor,
   zoneRegions,
-  zoneTotals
+  zoneTotals,
+  zoneTypeList
 } from '../replays/performance/zoneStats.js';
+import { reasonLabel } from '../replays/performance/kdMatrix.js';
 import { LINK_FILES_MAX } from '../replays/performance/mapRoundStats.js';
 import { roundsHref } from '../replays/performance/mapRoundTables.js';
 import { f2, pct } from '../replays/performance/performanceMath.js';
@@ -32,6 +34,10 @@ const PLAY_ICON =
 
 /** How many regions the Best / Worst lists name. */
 const HIGHLIGHTS = 3;
+/** Kill or death types the hover names per side; the rest are summed. */
+const TIP_TYPES = 5;
+
+const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 function hexA(hex, a) {
   const n = parseInt(String(hex).slice(1), 16);
@@ -172,6 +178,47 @@ export function createZonesChapter({ host, escapeHtml, ddOpen }) {
     return view?.regions.find((r) => r.id === id)?.name || '';
   }
 
+  /** "2 kills · 3 deaths · 1 assist · 1 survived": what happened here, in words. */
+  function countsLine(c) {
+    const parts = [plural(c.kills, 'kill'), plural(c.deaths, 'death')];
+    if (c.assists) parts.push(plural(c.assists, 'assist'));
+    if (c.survived) parts.push(`${c.survived} survived`);
+    return parts.join(' · ');
+  }
+
+  /**
+   * One side's types (kdMatrix.js reasons): each with its count and share.
+   * `max` cuts the list and sums what is left.
+   */
+  function typeSideHtml(side, total, typed, map, max) {
+    const list = zoneTypeList(map);
+    const good = list.reduce((s, t) => s + t.good, 0);
+    const head = `<div class="pf-ztypes-head"><span>${side === 'kills' ? 'Kills' : 'Deaths'} ${total}</span>${
+      typed ? `<span class="pf-ztypes-good">${good} good</span>` : ''
+    }</div>`;
+    if (!total) return `<div class="pf-ztypes-col">${head}</div>`;
+    const shown = max ? list.slice(0, max) : list;
+    const rest = list.slice(shown.length).reduce((s, t) => s + t.n, 0);
+    const row = (label, n, cls = '') =>
+      `<div class="pf-ztypes-row${cls}"><span>${esc(label)}</span><b>${n}</b><i>${Math.round((n / total) * 100)}%</i></div>`;
+    return `<div class="pf-ztypes-col">${head}${shown
+      .map((t) => row(reasonLabel(t.id, side), t.n, t.good === t.n ? ' is-good' : t.good ? '' : ' is-bad'))
+      .join('')}${rest ? row(`${list.length - shown.length} more`, rest) : ''}${
+      total > typed ? row('Not typed yet', total - typed, ' is-muted') : ''
+    }</div>`;
+  }
+
+  function typesHtml(c, max = 0) {
+    if (!c || !(c.kills || c.deaths)) return '';
+    return `<div class="pf-ztypes">${typeSideHtml('kills', c.kills, c.killsTyped, c.killTypes, max)}${typeSideHtml(
+      'deaths',
+      c.deaths,
+      c.deathsTyped,
+      c.deathTypes,
+      max
+    )}</div>`;
+  }
+
   function cardHtml() {
     const id = state.selected;
     const c = id ? view.totals.regions.get(id) : null;
@@ -187,7 +234,7 @@ export function createZonesChapter({ host, escapeHtml, ddOpen }) {
         <h3 class="pf-zcard-name">${esc(regionName(id))}</h3>
         <button type="button" class="pf-zcard-close" data-pf-zsel="" aria-label="Close">×</button>
       </div>
-      <div class="pf-zcard-rating">${ratingHtml(c)}</div>
+      <div class="pf-zcard-rating">${ratingHtml(c)}<span class="pf-zcard-rating-label">Rating</span></div>
       <dl class="pf-zcard-stats">
         ${statLine('Rounds', String(c.rounds))}
         ${statLine('K-D', `${c.kills}-${c.deaths}`)}
@@ -195,6 +242,7 @@ export function createZonesChapter({ host, escapeHtml, ddOpen }) {
         ${statLine('KAST', pct(c.kastPct))}
         ${statLine('Opening', opening(c))}
       </dl>
+      ${typesHtml(c)}
       ${
         players.length
           ? `<table class="st-table pf-zcard-players">
@@ -245,6 +293,7 @@ export function createZonesChapter({ host, escapeHtml, ddOpen }) {
       ${ZONE_BANDS.map(
         (b) => `<span class="pf-zlegend-item"><i style="background:${b.color}"></i>${esc(b.label)}</span>`
       ).join('')}
+      <p class="pf-zlegend-note">The number is Rating 3.0 over the kills, deaths, assists, damage and round ends in each spot. A round split between spots counts a share in each. Coloured from ${ZONE_MIN_ROUNDS} rounds.</p>
     </div>`;
   }
 
@@ -466,17 +515,30 @@ export function createZonesChapter({ host, escapeHtml, ddOpen }) {
     }
     tip.innerHTML = `<strong>${esc(regionName(id))}</strong>${
       c
-        ? `<span>${ratingHtml(c)} · ${c.rounds} round${c.rounds === 1 ? '' : 's'} · ${c.kills}-${c.deaths}</span>`
+        ? `<span class="pf-ztip-rating">Rating ${ratingHtml(c)} <span class="an-muted">in ${plural(c.rounds, 'round')}${
+            c.rounds < ZONE_MIN_ROUNDS ? `, coloured from ${ZONE_MIN_ROUNDS}` : ''
+          }</span></span>
+          <span>${countsLine(c)}</span>
+          ${typesHtml(c, TIP_TYPES)}`
         : '<span class="an-muted">No rounds</span>'
     }`;
     tip.hidden = false;
     const wrap = tip.parentElement.getBoundingClientRect();
+    // Kills and deaths sit side by side when the map has the room, else one
+    // above the other, so no type name is cut short.
+    tip.classList.remove('is-narrow');
+    if (tip.offsetWidth > wrap.width - 16) tip.classList.add('is-narrow');
     const x = e.clientX - wrap.left;
     const y = e.clientY - wrap.top;
-    const flip = x > wrap.width - 180;
-    tip.style.left = `${flip ? x - 12 : x + 14}px`;
-    tip.style.top = `${y + 14}px`;
-    tip.style.transform = flip ? 'translateX(-100%)' : '';
+    // The card is wide (kills and deaths side by side) and can be tall: put
+    // it on whichever side of the pointer has the room.
+    const w = tip.offsetWidth || 180;
+    const h = tip.offsetHeight || 60;
+    const flip = x + 14 + w > wrap.width;
+    const up = y + 14 + h > wrap.height && y - 14 - h >= 0;
+    tip.style.left = `${flip ? Math.max(0, x - 12 - w) : x + 14}px`;
+    tip.style.top = `${up ? y - 14 - h : y + 14}px`;
+    tip.style.transform = '';
   }
 
   function bindCanvas() {

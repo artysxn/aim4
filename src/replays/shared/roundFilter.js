@@ -32,6 +32,17 @@ import { buyBucket, econHasAwp, isEqualBuyRound, parseRoundId } from './roundId.
  * @property {number} [roundMin=1]
  * @property {number} [roundMax=99]
  * @property {string} [search]        free text over the raw name
+ *
+ * Added later, each one inert unless set, so every older query means what it
+ * always meant:
+ * @property {string[]} [vs]          opponent team ids. With `teams`, one side must be a
+ *   selected team and the other side one of these; alone, either side may be one.
+ * @property {string[]} [excludeTeams]   drop rounds either of these teams played
+ * @property {string[]} [excludePlayers] drop rounds any of these players played
+ * @property {string[]} [demos]       only rounds from these demos (the `~<demoId>` suffix)
+ * @property {number[]} [winnerEconomies] buy buckets the round's winner had (5→4)
+ * @property {number[]} [loserEconomies]  buy buckets the round's loser had (5→4)
+ * @property {number[]} [roundNumbers] exact round numbers, e.g. [1, 13] for pistols
  */
 
 function awpOk(econCode, wantAwp) {
@@ -135,14 +146,48 @@ export function compileQuery(query = {}) {
   const playerMode = query.playerMode === 'any' ? 'any' : 'all';
   const search = query.search ? String(query.search).trim().toLowerCase() : '';
 
-  return (meta) => {
+  const vs = asSet(query.vs);
+  const excludeTeams = asSet(query.excludeTeams);
+  const excludePlayers = asSet(query.excludePlayers);
+  const demos = asSet(query.demos);
+  const numbers = (v) => {
+    const list = Array.isArray(v) ? v.map(Number).filter((n) => Number.isFinite(n)) : [];
+    return list.length ? new Set(list) : null;
+  };
+  const winnerEconomies = numbers(query.winnerEconomies);
+  const loserEconomies = numbers(query.loserEconomies);
+  const roundNumbers = numbers(query.roundNumbers);
+
+  const match = (meta) => {
     if (!meta) return false;
 
     if (maps && !maps.has(meta.map)) return false;
     if (meta.round < roundMin || meta.round > roundMax) return false;
+    if (roundNumbers && !roundNumbers.has(meta.round)) return false;
     if (teams && !teams.has(meta.team1) && !teams.has(meta.team2)) return false;
+    if (excludeTeams && (excludeTeams.has(meta.team1) || excludeTeams.has(meta.team2))) {
+      return false;
+    }
+    if (vs) {
+      if (teams) {
+        const ok =
+          (teams.has(meta.team1) && vs.has(meta.team2)) ||
+          (teams.has(meta.team2) && vs.has(meta.team1));
+        if (!ok) return false;
+      } else if (!vs.has(meta.team1) && !vs.has(meta.team2)) {
+        return false;
+      }
+    }
+    if (demos && !demos.has(meta.demoId)) return false;
 
     const winner = meta.winner === 1 ? meta.team1 : meta.team2;
+
+    if (winnerEconomies || loserEconomies) {
+      const wonE = buyBucket(meta.winner === 1 ? meta.econ1 : meta.econ2);
+      const lostE = buyBucket(meta.winner === 1 ? meta.econ2 : meta.econ1);
+      if (winnerEconomies && !winnerEconomies.has(wonE)) return false;
+      if (loserEconomies && !loserEconomies.has(lostE)) return false;
+    }
 
     // Relative winner: "selected team" vs "opponent", keyed off the teams
     // filter. If both sides are selected (e.g. Vitality vs G2), either choice
@@ -200,10 +245,22 @@ export function compileQuery(query = {}) {
       if (playerMode === 'all' ? hits !== players.length : hits === 0) return false;
     }
 
+    if (excludePlayers) {
+      for (const p of meta.players || []) if (excludePlayers.has(p)) return false;
+    }
+
     if (search && !meta.id.toLowerCase().includes(search)) return false;
 
     return true;
   };
+  // Which fields this query reads beyond the scalar ones. The round index
+  // fills a reusable view per row and skips building what nothing will read.
+  match.reads = {
+    players: Boolean(players || excludePlayers),
+    id: Boolean(search),
+    demoId: Boolean(demos)
+  };
+  return match;
 }
 
 /** Does one parsed round meet the query? One-shot form of compileQuery. */
@@ -227,7 +284,11 @@ export function collectRounds(names, query = {}, opts = {}) {
     if (out.length >= limit) break;
     const { stem, demoId, file } = splitStoredName(raw);
     const meta = parseRoundId(stem);
-    if (meta && matches(meta)) out.push({ ...meta, demoId, file });
+    if (!meta) continue;
+    // Set before matching so a `demos` scope can read it. The spread below
+    // writes the same value in the same key position, so rows are unchanged.
+    meta.demoId = demoId;
+    if (matches(meta)) out.push({ ...meta, demoId, file });
   }
   return out;
 }

@@ -8,7 +8,7 @@
 // the numbers on screen are wrong no matter how well the fit scored.
 
 import { BUCKET_IDS, bucketize } from './buckets.js';
-import { contextLogit, predictDuel, sigmoid, threatScore } from './duelModel.js';
+import { contextLogit, predictDuel, sigmoid, threatScore, threatTerms } from './duelModel.js';
 import { initialVector } from './paramSpec.js';
 import { examPoints, logLoss, brier } from './scoring.js';
 
@@ -251,6 +251,23 @@ function mirror(c) {
   assert(sigmoid(800) === 1 || sigmoid(800) > 0.999999, 'no overflow going up');
   assert(sigmoid(-800) >= 0 && sigmoid(-800) < 1e-6, 'no overflow going down');
   assert(Number.isFinite(sigmoid(-800)), 'still finite at the bottom');
+}
+
+// threatTerms is threatScore, grouped. If a term lands in one and not the
+// other, kill reasons start blaming the wrong thing for a lost fight.
+{
+  const cases = [
+    [player(), player(), 4, 900],
+    [player({ weapon: 'mp9', category: 'smg', price: 1250, oneTap: false, speed: 180 }), player({ helmet: false }), 31, 2200],
+    [player({ weapon: 'awp', category: 'sniper', price: 4750, scoped: true, hp: 37, armor: 0 }), player(), 0.5, 3400],
+    [player({ flash: 1.8, reloading: true, magFraction: 0.1, sinceShot: 0.02, ducking: true, airborne: true }), player(), 70, 150],
+    [player({ weapon: 'knife', category: 'knife', price: 0, oneTap: false }), player(), 12, 60]
+  ];
+  for (const [me, foe, off, dist] of cases) {
+    const parts = threatTerms(me, foe, off, dist, v);
+    const sum = Object.values(parts).reduce((s, x) => s + x, 0);
+    assert(close(sum, threatScore(me, foe, off, dist, v), 1e-12), `threatTerms sums to threatScore (${me.weapon} at ${dist})`);
+  }
 }
 
 console.log('duelModel.test.js: ok');

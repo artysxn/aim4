@@ -16,27 +16,43 @@
 //                  first fifth of its flight. A bullet does not flash in your
 //                  own face; it appears once it is away from you. Same op
 //                  fades it out over the last 5%.
-//   0.8 → 1.2      `C_OP_DistanceToTransform` scales the radius with how far
-//                  the particle is from the camera, out to 8400 units, so a
-//                  tracer down a long sightline does not shrink to nothing.
+//   0.8 → 1.2      `C_OP_DistanceToTransform`. It scales field 10, the TRAIL
+//                  LENGTH, not the radius; the renderer's 1200 cap is shorter
+//                  than any length it produces, so it changes nothing drawn.
+//   0.75 → 2 ‰     `C_OP_RenderTrails.m_flMinSize` / `m_flMaxSize`: the
+//                  ribbon's half-width is clamped to that share of the screen,
+//                  at each end. That is why a CS2 tracer is a thin line of a
+//                  few pixels however close it passes: your own, leaving the
+//                  gun a hand's width from the eye, never fans out.
+//   0.63 → 0.69    `C_INIT_InitFloat` into field 7: each tracer's alpha.
+//   colour         The texture is grey; `SPRITECARD_TEXTURE_1D_COLOR_LOOKUP`
+//                  maps its value through a gradient (red-orange up to 0.38,
+//                  orange at 0.47, white at 1) and the value is also the alpha,
+//                  so the core is white-hot and the edges a faint orange.
 //   every Nth      `m_nTracerFrequency` on the weapon — 3 on the rifles, 1 on
 //                  the pistols and the AWP, 0 on the silenced weapons, which is
-//                  why an MP5-SD leaves none at all. CS2 then overrides it: see
-//                  FREQUENCY_OVERRIDE.
+//                  why an MP5-SD leaves none at all. The M4A1-S and USP-S have
+//                  two values, [3, 0] and [1, 0], the second with the silencer
+//                  on, which is how they are played. CS2 then overrides the
+//                  period: see FREQUENCY_OVERRIDE.
 //
 // The ribbon is built on the CPU, once a frame, for every live tracer: at most
 // a few dozen quads, camera-facing, into one buffer and one draw. Doing it in
 // a shader would need a per-instance path and buy nothing at this count.
 //
-// The one number with no source behind it is the ribbon's WIDTH. The particle
-// system's `m_flMinSize` / `m_flMaxSize` (0.00075 / 0.002) are the renderer's
-// screen-space clamp rather than a world size, and the radius the particle
-// carries is set by an operator chain this does not evaluate. `RADIUS` below
-// is dialled to the streak CS2 draws and marked `[verify]`.
+// The one number with no source behind it is the ribbon's world WIDTH between
+// the two screen clamps: the radius the particle carries is not set anywhere
+// in the system, so it is the definition's default, which VRF does not print.
+// `RADIUS` below is dialled to the streak CS2 draws and marked `[verify]`;
+// within about 400 units the max clamp decides and it does not matter.
+//
+// Time: a streak's clock is whatever `update(dt)` is given. The replay viewer
+// gives it the DEMO's step, so pausing holds a tracer in the air and slow
+// motion slows it, as the game's own demo playback does.
 // ---------------------------------------------------------------------------
 
 import * as THREE from 'three/webgpu';
-import { attribute, texture, uv } from 'three/webgpu';
+import { attribute, float, mix, pow, texture, uv, vec3 } from 'three/webgpu';
 import { sourceToScene } from '../../shared/sim3d/units.js';
 
 /** How many streaks may be in the air at once. */
@@ -57,16 +73,32 @@ const FREQUENCY_OVERRIDE = 1;
 const RADIUS = 1.2;
 
 /**
- * Floor on that width, as a fraction of the frame's HEIGHT at the tracer's own
- * distance — `C_OP_RenderTrails.m_flMinSize`. Without it a streak 3000 units
- * out is thinner than a pixel and strobes as it moves.
+ * The clamp on that width, as a fraction of the frame's HEIGHT at each end's
+ * own distance — `C_OP_RenderTrails.m_flMinSize` / `m_flMaxSize` (the bullets
+ * manifest carries both; these are the fallbacks). The floor keeps a streak
+ * 3000 units out from going thinner than a pixel and strobing; the ceiling
+ * keeps one passing close to the eye a line instead of a fan.
  *
  * A fraction of the frame rather than a pixel count, so it needs the field of
  * view and the distance but not the resolution: the same streak covers the
  * same share of the screen at 1080p and at 4K, which is what the particle
  * system's own units mean.
  */
-const MIN_SCREEN = 0.0009;
+const MIN_SCREEN = 0.00075;
+const MAX_SCREEN = 0.002;
+
+/** `C_INIT_InitFloat` → field 7: a tracer's alpha, uniform in this range. */
+const ALPHA_RANGE = [0.627451, 0.686275];
+
+/**
+ * The colour lookup, sRGB 0..1: [texture value, colour]. Below the first stop
+ * the first colour holds.
+ */
+const GRADIENT = [
+  [0.377261, [255 / 255, 68 / 255, 21 / 255]],
+  [0.470284, [255 / 255, 165 / 255, 0]],
+  [1, [1, 1, 1]]
+];
 
 const _camPos = new THREE.Vector3();
 const _side = new THREE.Vector3();
@@ -137,9 +169,20 @@ export class Tracers {
     // The per-vertex value is the streak's fade, and it multiplies the colour
     // rather than the alpha: under additive blending that is what makes a
     // fading tracer go dim instead of going grey.
+    //
+    // The colour is the game's lookup: the grey texture's value (as authored,
+    // so the sampled linear value is taken back through the display curve)
+    // picks a colour off GRADIENT, and the same value is the alpha
+    // (SPRITECARD_TEXTURE_CHANNEL_MIX_RGBA_RGBALPHA). Additive, so alpha is a
+    // multiplier on the light added.
     const tex = texture(this.assets.tracer, uv());
-    mat.colorNode = tex.rgb.mul(attribute('color', 'vec3'));
-    mat.opacityNode = tex.a;
+    const v = pow(tex.r.max(0), float(1 / 2.2));
+    const [[p0, c0], [p1, c1], [p2, c2]] = GRADIENT;
+    const low = mix(vec3(...c0), vec3(...c1), v.sub(p0).div(p1 - p0).clamp(0, 1));
+    const srgb = mix(low, vec3(...c2), v.sub(p1).div(p2 - p1).clamp(0, 1));
+    const linear = pow(srgb, vec3(2.2));
+    mat.colorNode = linear.mul(v).mul(attribute('color', 'vec3'));
+    mat.opacityNode = float(1);
     this._geo = g;
     this.mesh = new THREE.Mesh(g, mat);
     this.mesh.frustumCulled = false;
@@ -160,6 +203,9 @@ export class Tracers {
     // A weapon with no tracer at all still has none: the override changes the
     // PERIOD, not whether the weapon draws one.
     if (!(weapon?.tracerFrequency ?? 0)) return false;
+    // Nor does a silenced M4A1-S or USP-S: the pack keeps the first of their
+    // two values (silencer off), and both are played silenced.
+    if (/_silencer$/.test(weapon?.name || '')) return false;
     const freq = FREQUENCY_OVERRIDE >= 0 ? FREQUENCY_OVERRIDE : weapon.tracerFrequency;
     if (!freq) return false;
     const name = weapon.name || '?';
@@ -176,8 +222,11 @@ export class Tracers {
    * @param {{x,y,z}} o.to     where the bullet stopped, SOURCE frame
    * @param {object} [o.weapon] the weapons-pack row, for its tracer frequency
    * @param {boolean} [o.force] draw regardless of frequency
+   * @param {number} [o.age]   seconds of flight already behind it when the next
+   *   `update` runs, before that update's own `dt` is added. Negative is fine:
+   *   the replay viewer launches a shot fired part-way into a frame this way.
    */
-  fire({ from, to, weapon = null, force = false }) {
+  fire({ from, to, weapon = null, force = false, age = 0 }) {
     if (!this.enabled) return false;
     if (!this._build()) return false;
     if (!force && weapon && !this.wants(weapon)) return false;
@@ -195,12 +244,15 @@ export class Tracers {
       start,
       dir: end.clone().sub(start).multiplyScalar(1 / dist),
       dist,
-      t: 0,
+      t: Number.isFinite(age) ? age : 0,
       speed: t.speed || 20500,
       len: t.maxLength || 1200,
       fadeIn: [t.fadeInAt ?? 0.2, (t.fadeInAt ?? 0.2) + 0.1],
       fadeOut: t.fadeOutAt ?? 0.95,
-      nearFade: t.nearFade ?? 0
+      nearFade: t.nearFade ?? 0,
+      alpha: ALPHA_RANGE[0] + (ALPHA_RANGE[1] - ALPHA_RANGE[0]) * Math.random(),
+      minSize: Number(t.minSize) > 0 ? Number(t.minSize) : MIN_SCREEN,
+      maxSize: Number(t.maxSize) > 0 ? Number(t.maxSize) : MAX_SCREEN
     });
     return true;
   }
@@ -227,8 +279,8 @@ export class Tracers {
     const C = g.getAttribute('color').array;
     this.camera.getWorldPosition(_camPos);
     const fov = (this.camera.fov || 90) * (Math.PI / 180);
-    // World units per screen fraction, at a given distance: the ribbon's
-    // minimum width in the world is whatever MIN_SCREEN works out to there.
+    // World units per screen fraction, per unit of distance: the ribbon's
+    // width clamp in the world is whatever minSize / maxSize work out to there.
     const perFraction = 2 * Math.tan(fov / 2);
 
     let v = 0;
@@ -242,7 +294,7 @@ export class Tracers {
       // `C_OP_FadeAndKillForTracers`, in the units it counts in (fraction of
       // the way there).
       const u = headAt / s.dist;
-      let alpha = smoothstep(s.fadeIn[0], s.fadeIn[1], u);
+      let alpha = s.alpha * smoothstep(s.fadeIn[0], s.fadeIn[1], u);
       if (u > s.fadeOut) alpha *= 1 - (u - s.fadeOut) / (1 - s.fadeOut);
       if (alpha <= 0.001) continue;
 
@@ -264,26 +316,30 @@ export class Tracers {
       if (_side.lengthSq() < 1e-8) continue;
       _side.normalize();
 
-      // `C_OP_DistanceToTransform`: 0.8 at the muzzle up to 1.2 at 8400 units.
-      const grow = 0.8 + 0.4 * Math.min(1, camDist / 8400);
-      const floorW = MIN_SCREEN * perFraction * camDist;
-      const w = Math.max(RADIUS * grow, floorW);
-      _side.multiplyScalar(w);
+      // The world width, clamped to the renderer's screen share at EACH end's
+      // own distance: a streak from your own gun is a line at the muzzle a
+      // hand's width away and still a line where it lands.
+      const widthAt = (p) => {
+        const d = p.distanceTo(_camPos);
+        return Math.min(Math.max(RADIUS, s.minSize * perFraction * d), s.maxSize * perFraction * d);
+      };
+      const wTail = widthAt(_tail);
+      const wHead = widthAt(_head);
 
       // v runs 0 at the tail to 1 at the head — the spark texture tapers at
       // one end and that end is the bullet.
       const quad = [
-        [_tail, -1, 0],
-        [_tail, 1, 0],
-        [_head, 1, 1],
-        [_tail, -1, 0],
-        [_head, 1, 1],
-        [_head, -1, 1]
+        [_tail, wTail, -1, 0],
+        [_tail, wTail, 1, 0],
+        [_head, wHead, 1, 1],
+        [_tail, wTail, -1, 0],
+        [_head, wHead, 1, 1],
+        [_head, wHead, -1, 1]
       ];
-      for (const [p, sideSign, vv] of quad) {
-        P[v * 3] = p.x + _side.x * sideSign;
-        P[v * 3 + 1] = p.y + _side.y * sideSign;
-        P[v * 3 + 2] = p.z + _side.z * sideSign;
+      for (const [p, w, sideSign, vv] of quad) {
+        P[v * 3] = p.x + _side.x * w * sideSign;
+        P[v * 3 + 1] = p.y + _side.y * w * sideSign;
+        P[v * 3 + 2] = p.z + _side.z * w * sideSign;
         U[v * 2] = sideSign > 0 ? 1 : 0;
         U[v * 2 + 1] = vv;
         C[v * 3] = alpha;

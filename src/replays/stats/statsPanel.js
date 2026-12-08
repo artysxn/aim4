@@ -81,8 +81,11 @@ import { CAP } from '../../../shared/entitlements/keys.js';
 import { PLAN_NAMES, requiredPlanFor } from '../../../shared/entitlements/catalogue.js';
 import { POSITION_MAPS } from '../roles/teamPositions.js';
 import {
+  COLUMN_FAMILIES,
   PLAYER_COLUMN_INFO,
   TEAM_COLUMN_INFO,
+  columnEntry,
+  columnOn,
   columnPrefId,
   databaseColumnGroups,
   dropHiddenColumns,
@@ -791,7 +794,8 @@ export function createStatsPanel({
   }
 
   // ---- the Columns picker ---------------------------------------------------
-  // Every metric column, on by default, each with a plain-language line on
+  // Every metric column, on by default (the kill and death types start off:
+  // forty of them, picked one at a time), each with a plain-language line on
   // what it measures. Switching one off hides it from every table on this
   // page AND drops its data from the raw-library download (the identity
   // columns and the filters keep working regardless, see columnCatalog.js).
@@ -816,7 +820,7 @@ export function createStatsPanel({
         ${infos
           .map((info) => {
             const id = columnPrefId(table, info.key);
-            const on = !off.has(id);
+            const on = columnOn(id, off);
             return `<label class="st-columns-row${on ? '' : ' is-off'}">
               <input type="checkbox" data-st-column="${escapeHtml(id)}" ${on ? 'checked' : ''} />
               <span class="st-columns-name">${escapeHtml(info.label)}</span>
@@ -828,9 +832,20 @@ export function createStatsPanel({
     columnsEl.innerHTML = `
       <div class="st-columns-head">
         <span class="st-columns-note">Columns you switch off are hidden from the tables and their data is not downloaded. Saved to your account.</span>
-        <button type="button" class="btn btn-sm" data-st-columns-reset ${off.size ? '' : 'disabled'}>Enable all</button>
+        <button type="button" class="btn btn-sm" data-st-columns-reset ${off.size ? '' : 'disabled'}>Reset</button>
       </div>
-      ${section('Players', 'players', PLAYER_COLUMN_INFO)}
+      ${section(
+        'Players',
+        'players',
+        PLAYER_COLUMN_INFO.filter((info) => !info.family)
+      )}
+      ${COLUMN_FAMILIES.map((f) =>
+        section(
+          f.title,
+          'players',
+          PLAYER_COLUMN_INFO.filter((info) => info.family === f.id)
+        )
+      ).join('')}
       ${section('Teams', 'teams', TEAM_COLUMN_INFO)}`;
     columnsEl.querySelector('[data-st-columns-reset]')?.addEventListener('click', () => {
       setDisabledStatsColumns([]);
@@ -839,7 +854,9 @@ export function createStatsPanel({
       box.addEventListener('change', () => {
         const id = box.dataset.stColumn;
         const next = new Set(disabledStatsColumns());
-        if (box.checked) next.delete(id);
+        // Stored: the ids switched away from their default (columnOn).
+        const byDefault = !columnEntry(id)?.optIn;
+        if (box.checked === byDefault) next.delete(id);
         else next.add(id);
         setDisabledStatsColumns([...next]);
       });
@@ -859,7 +876,7 @@ export function createStatsPanel({
     }
     const off = new Set(disabledStatsColumns());
     columnsEl.querySelectorAll('[data-st-column]').forEach((box) => {
-      const on = !off.has(box.dataset.stColumn);
+      const on = columnOn(box.dataset.stColumn, off);
       box.checked = on;
       box.closest('.st-columns-row')?.classList.toggle('is-off', !on);
     });
@@ -2674,6 +2691,20 @@ export function createStatsPanel({
       akpr: null,
       akprKills: 0,
       akprRounds: 0,
+      killRating: null,
+      deathRating: null,
+      kqN: 0,
+      dqN: 0,
+      apm: null,
+      apmKill: null,
+      apmDeath: null,
+      apmDuel: null,
+      apmKey: null,
+      apmMouse: null,
+      apmT: 0,
+      apmKillT: 0,
+      apmDeathT: 0,
+      apmDuelT: 0,
       absent: true
     };
   }

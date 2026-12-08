@@ -964,6 +964,86 @@ details.pf-map-block {
   font-weight: 600;
 }
 
+.pf-ztip-rating {
+  color: var(--text);
+}
+
+/* Kill and death types in a region (kdMatrix.js reasons), side by side. */
+.pf-ztypes {
+  display: grid;
+  grid-template-columns: repeat(2, max-content);
+  gap: 12px;
+  margin-top: 6px;
+  white-space: nowrap;
+}
+
+.pf-ztypes-col {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.pf-ztypes-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 2px;
+  color: var(--ds-text, var(--text));
+  font-weight: 600;
+}
+
+.pf-ztypes-good {
+  color: var(--ds-up, #34c77b);
+  font-weight: 500;
+}
+
+.pf-zones-tip.is-narrow .pf-ztypes {
+  grid-template-columns: max-content;
+}
+
+.pf-ztypes-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto 34px;
+  gap: 8px;
+  align-items: baseline;
+}
+
+.pf-ztypes-row span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pf-ztypes-row b {
+  color: var(--ds-text, var(--text));
+  font-weight: 600;
+  text-align: right;
+}
+
+.pf-ztypes-row i {
+  font-style: normal;
+  text-align: right;
+}
+
+.pf-ztypes-row.is-good span {
+  color: var(--ds-up, #34c77b);
+}
+
+.pf-ztypes-row.is-bad span {
+  color: var(--ds-down, #ff453a);
+}
+
+.pf-ztypes-row.is-muted {
+  opacity: 0.6;
+}
+
+.pf-zcard .pf-ztypes {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  font-size: 12px;
+  color: var(--muted);
+  white-space: normal;
+}
+
 .pf-zones-status {
   position: absolute;
   inset: 0;
@@ -1034,9 +1114,18 @@ details.pf-map-block {
 }
 
 .pf-zcard-rating {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
   color: var(--text);
   font: 600 40px/1 var(--font-body);
   letter-spacing: -0.02em;
+}
+
+.pf-zcard-rating-label {
+  color: var(--muted);
+  font: 500 12px var(--font-body);
+  letter-spacing: 0;
 }
 
 .pf-zcard-stats {
@@ -1139,6 +1228,12 @@ details.pf-map-block {
   gap: 5px;
 }
 
+.pf-zlegend-note {
+  flex-basis: 100%;
+  margin: 2px 0 0;
+  line-height: 1.4;
+}
+
 .pf-zlegend-item i {
   display: inline-block;
   width: 10px;
@@ -1194,4 +1289,318 @@ details.pf-map-block {
   .pf-zones {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+/* ---------------------------------------------------------------------------
+   KD Matrix: the two ratings, kills or deaths by value and cause (one hue,
+   stronger with the count), by reason, and the picked category's list.
+   Every count is a button: red text marks the category that is listed.
+   --------------------------------------------------------------------------- */
+
+.pf-kd-hero {
+  display: flex;
+  align-items: flex-end;
+  gap: 40px;
+  flex-wrap: wrap;
+  padding: 4px 2px 14px;
+}
+
+.pf-kd-score {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.pf-kd-score-value {
+  font: 600 48px/0.95 var(--font-body);
+  letter-spacing: -0.03em;
+  color: var(--text);
+}
+
+.pf-kd-score-label {
+  color: var(--text);
+  font: 500 13px var(--font-body);
+}
+
+.pf-kd-score-n,
+.pf-kd-pending {
+  color: var(--muted);
+  font: 400 12px var(--font-body);
+}
+
+.pf-kd-pending {
+  margin: 0 0 4px auto;
+}
+
+.pf-kd-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0 0 14px;
+}
+
+/* Side by side only where the grid gets the width its five columns need. */
+.pf-kd-charts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 460px), 1fr));
+  gap: 28px;
+  align-items: start;
+}
+
+.pf-kd-bar .pf-kd-side {
+  display: inline-flex;
+  flex: 0 0 auto;
+  width: auto;
+}
+
+.pf-kd-block {
+  min-width: 0;
+}
+
+.pf-kd-title {
+  margin: 0 0 10px;
+  color: var(--text);
+  font: 600 13px var(--font-body);
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+}
+
+/* The grid ------------------------------------------------------------------ */
+
+.pf-kd-grid {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 2px;
+  table-layout: fixed;
+}
+
+.pf-kd-grid th,
+.pf-kd-grid td {
+  padding: 0;
+  text-align: center;
+  vertical-align: middle;
+}
+
+.pf-kd-grid thead th,
+.pf-kd-grid tfoot th {
+  padding-bottom: 4px;
+}
+
+.pf-kd-grid tbody th {
+  width: 104px;
+  text-align: left;
+}
+
+.pf-kd-axis {
+  padding: 4px 2px;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font: 500 12px var(--font-body);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.pf-kd-axis:hover {
+  color: var(--text);
+}
+
+.pf-kd-axis.active {
+  color: var(--accent);
+}
+
+.pf-kd-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  width: 100%;
+  height: 58px;
+  border: 0;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--accent) calc(var(--kd-a, 0) * 62%), #121212);
+  color: var(--text);
+  font: 600 16px var(--font-body);
+  cursor: pointer;
+}
+
+.pf-kd-cell:hover:not(:disabled) {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.35);
+}
+
+.pf-kd-cell.active {
+  box-shadow: inset 0 0 0 2px var(--text);
+}
+
+.pf-kd-cell.empty {
+  color: #4a4a50;
+  cursor: default;
+}
+
+.pf-kd-cell-share {
+  color: rgba(242, 242, 242, 0.62);
+  font: 400 11px var(--font-body);
+}
+
+.pf-kd-total {
+  color: var(--muted);
+  font: 500 13px var(--font-body);
+}
+
+.pf-kd-total .pf-kd-cell-share {
+  display: block;
+  color: var(--muted);
+}
+
+/* Reasons ---------------------------------------------------------------------- */
+
+.pf-kd-reasons {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.pf-kd-reason {
+  display: grid;
+  grid-template-columns: minmax(120px, 1.2fr) minmax(60px, 1fr) 34px 38px;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 6px 0;
+  border: 0;
+  border-top: 1px solid var(--border);
+  background: none;
+  color: var(--text);
+  font: 500 13px var(--font-body);
+  text-align: left;
+  cursor: pointer;
+}
+
+.pf-kd-reasons li:first-child .pf-kd-reason {
+  border-top: 0;
+}
+
+.pf-kd-reason:hover .pf-kd-reason-name {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.pf-kd-reason.active .pf-kd-reason-name {
+  color: var(--accent);
+}
+
+.pf-kd-reason-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pf-kd-reason-bar {
+  display: block;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.07);
+  overflow: hidden;
+}
+
+.pf-kd-reason-bar span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+}
+
+.pf-kd-reason-n {
+  font-weight: 600;
+  text-align: right;
+}
+
+.pf-kd-reason-share {
+  color: var(--muted);
+  font: 400 12px var(--font-body);
+  text-align: right;
+}
+
+/* The picked category ------------------------------------------------------------- */
+
+.pf-kd-list {
+  margin-top: 26px;
+  scroll-margin-top: 80px;
+}
+
+.pf-kd-list-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin: 0 0 10px;
+}
+
+.pf-kd-list-head .pf-kd-title {
+  margin: 0;
+}
+
+.pf-kd-list-n {
+  color: var(--muted);
+  font: 400 12px var(--font-body);
+}
+
+.pf-kd-watch {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  color: var(--text);
+  font: 500 13px var(--font-body);
+  text-decoration: none;
+}
+
+.pf-kd-watch:hover {
+  color: var(--accent);
+}
+
+.pf-kd-close {
+  display: inline-flex;
+  padding: 2px;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.pf-kd-close:hover {
+  color: var(--text);
+}
+
+.pf-kd-table-wrap {
+  overflow-x: auto;
+}
+
+.pf-kd-table td {
+  white-space: nowrap;
+}
+
+.pf-kd-gun .pf-gun-icon {
+  vertical-align: middle;
+}
+
+.pf-kd-hs {
+  margin-left: 6px;
+  color: var(--muted);
+  font: 500 10px var(--font-body);
+}
+
+.pf-kd-play {
+  display: inline-flex;
+  color: var(--muted);
+}
+
+.pf-kd-play:hover {
+  color: var(--accent);
+}
+
+.pf-kd-more {
+  margin: 8px 0 0;
+  color: var(--muted);
+  font: 400 12px var(--font-body);
 }

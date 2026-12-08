@@ -116,6 +116,7 @@ export function addRoundDuels(stats, { meta, track, network, mapCode }) {
       addSample(eb, 1 - p, !aWon, w);
     }
   }
+  return episodes;
 }
 
 /**
@@ -197,10 +198,13 @@ export function teamDuelStats(summary, roster) {
  *
  * @returns {Record<string, { w: number, p: number, n: number, b: number[][] }> | null}
  */
-export function roundDuelBag({ meta, track, network, mapCode }) {
+export function roundDuelBag({ meta, track, network, mapCode, onEpisodes = null }) {
   if (!meta?.players?.length || !track || !network || !mapCode) return null;
   const stats = createDuelStats();
-  addRoundDuels(stats, { meta, track, network, mapCode });
+  const episodes = addRoundDuels(stats, { meta, track, network, mapCode });
+  // The same walk's fights, for a caller that also needs where they happened
+  // (APM in duels): extracting them twice is the expensive half of a round.
+  if (typeof onEpisodes === 'function') onEpisodes(episodes);
   if (!stats.duels) return {};
   /** @type {Record<string, { w: number, p: number, n: number, b: number[][] }>} */
   const bag = {};

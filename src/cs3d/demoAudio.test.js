@@ -154,4 +154,43 @@ function playMany(a, n, level, dt = 0) {
   assert.ok(!a._active.includes(stolen) && !a._active.includes(live));
 }
 
+// Bullet impacts: the surface's own event, at the hit, with the event's block
+// window (Concrete.BulletImpact: 0.1 s, 20 units).
+{
+  const a = setup();
+  a.ctx.state = 'running';
+  a.state = 'ready';
+  const impact = (files) => ({ files, children: [], volume: 1, pitch: 1, mixgroup: 'BulletImpacts', block: [0.1, 20], curve: [[40, 1], [219.4, 0.332], [600, 0]] });
+  a.manifest = {
+    mix: { BulletImpacts: 0.3 },
+    impacts: { default: 'Default.BulletImpact', concrete: 'Concrete.BulletImpact', audioblocker: '' },
+    events: {
+      'Default.BulletImpact': impact(['physics/default.m4a']),
+      'Concrete.BulletImpact': impact(['physics/concrete.m4a'])
+    }
+  };
+  a.buffers.set('physics/default.m4a', BUF);
+  a.buffers.set('physics/concrete.m4a', BUF);
+  const near = { x: 100, y: 0, z: 0 };
+
+  a.impact('concrete', near);
+  assert.equal(a.ctx.started.length, 1, 'an impact 100 units off is heard');
+  a.impact('concrete', { x: 110, y: 0, z: 0 });
+  assert.equal(a.ctx.started.length, 1, 'a second crack 10 units away inside 0.1 s is blocked');
+  a.impact('concrete', { x: 160, y: 0, z: 0 });
+  assert.equal(a.ctx.started.length, 2, 'one 60 units away is its own sound');
+  a.impact('wood_crate_unknown', { x: 110, y: 0, z: 0 });
+  assert.equal(a.ctx.started.length, 3, 'a different event is not blocked, and an unknown surface plays the default');
+  a.ctx.currentTime += 0.11;
+  a.impact('concrete', near);
+  assert.equal(a.ctx.started.length, 4, 'after the block window the same spot plays again');
+  a.impact('audioblocker', near);
+  assert.equal(a.ctx.started.length, 4, 'a surface the game leaves silent stays silent');
+  a.impact('concrete', { x: 700, y: 0, z: 0 });
+  assert.equal(a.ctx.started.length, 4, 'past 600 units the curve is at zero');
+  a.manifest.impacts = undefined;
+  a.impact('concrete', { x: 300, y: 0, z: 0 });
+  assert.equal(a.ctx.started.length, 4, 'an older pack has no impacts and plays nothing');
+}
+
 console.log('demoAudio: ok');

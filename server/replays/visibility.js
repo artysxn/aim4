@@ -120,7 +120,8 @@ export function roundOwnerIndex(records) {
  *
  * @param {string} file
  * @param {object[]} records
- * @param {Map<string, object>} [index]  from roundOwnerIndex, if already built
+ * @param {Map<string, object>|(() => Map<string, object>)} [index]  from
+ *   roundOwnerIndex, if already built, or a memoized getter for it
  * @param {Map<string, object>} [byId]   id → record, if already built. Without
  *   it every modern `~<demoId>` name pays a linear scan of the whole record
  *   list — per round, per request, which on a large library was most of the
@@ -134,7 +135,10 @@ export function recordForRoundFile(file, records, index = null, byId = null) {
     const owner = byId ? byId.get(demoId) : (records || []).find((r) => r.id === demoId);
     if (owner) return owner;
   }
-  return (index || roundOwnerIndex(records)).get(name) || null;
+  // `index` may be a function returning the index, so a caller that memoizes
+  // it pays for the build only when a name actually falls through to here.
+  const owners = typeof index === 'function' ? index() : index;
+  return (owners || roundOwnerIndex(records)).get(name) || null;
 }
 
 /** id → record, the companion lookup to roundOwnerIndex. */

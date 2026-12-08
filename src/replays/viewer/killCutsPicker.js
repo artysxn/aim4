@@ -1,6 +1,7 @@
 // ---------------------------------------------------------------------------
 // replays/viewer/killCutsPicker.js
-// The skull button's picker: kills or deaths, then a player of the match.
+// The skull button's picker: kills, deaths or all duels (either), then a
+// player of the match.
 // Shared by the Demo Manager's match row and the viewer's side panel.
 // ---------------------------------------------------------------------------
 
@@ -30,7 +31,7 @@ export function cutsTeams(players, team1Name = '', team2Name = '') {
 /**
  * @param {object} o
  * @param {Array<{ name: string, players: object[] }>} o.teams
- * @param {'kills'|'deaths'} o.kind
+ * @param {'kills'|'deaths'|'duels'} o.kind
  * @param {string} [o.picked]  id of the player whose cuts are playing
  * @param {(s: string) => string} o.escapeHtml
  */
@@ -50,11 +51,11 @@ export function cutsPickerHtml({ teams, kind, picked = '', escapeHtml }) {
       .map(player)
       .join('')}</div>`;
   return `<div class="kc-pick">
-      <div class="ds-seg is-pill kc-kind" role="group" aria-label="Kills or deaths">${seg('kills', 'training', 'Kills')}${seg(
-        'deaths',
-        'lost',
-        'Deaths'
-      )}</div>
+      <div class="ds-seg is-pill kc-kind" role="group" aria-label="Kills, deaths or all duels">${seg(
+        'kills',
+        'training',
+        'Kills'
+      )}${seg('deaths', 'lost', 'Deaths')}${seg('duels', 'opening', 'All duels')}</div>
       <div class="kc-teams">${teams.map(team).join('')}</div>
     </div>`;
 }

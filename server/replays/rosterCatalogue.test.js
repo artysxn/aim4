@@ -12,7 +12,7 @@ import {
 
 const records = [
   {
-    id: 'a', map: 'de_nuke', uploadedAt: 300,
+    id: 'a', map: 'de_nuke', uploadedAt: 300, score: { team1: 13, team2: 9 },
     team1: { id: 't1', name: 'MASQ' }, team2: { id: 't2', name: 'State' },
     players: [{ id: 'p1', name: 'donk', team: 1 }, { id: 'p2', name: 'zont1x', team: 2 }]
   },
@@ -44,6 +44,16 @@ const cat = await buildRoster({}, 'u', records, { readEntry });
 
 // Only records missing a roster or a map cost a read.
 assert.equal(reads, 2, 'records carrying both a roster and a map must not open an index');
+
+// The final score rides along for the Teams / Players win rates; a record
+// without one carries none rather than a made-up 0-0.
+{
+  const a = cat.demos.find((d) => d.id === 'a');
+  const b = cat.demos.find((d) => d.id === 'b');
+  assert.equal(a.s1, 13);
+  assert.equal(a.s2, 9);
+  assert.ok(!('s1' in b) && !('s2' in b), 'no score on the record: none in the catalogue');
+}
 
 // --- map scoping ------------------------------------------------------------
 // Pattern Finder fetches one map's demos, so a demo whose map cannot be

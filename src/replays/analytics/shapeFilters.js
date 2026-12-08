@@ -1,73 +1,56 @@
 // ---------------------------------------------------------------------------
-// Analytics geography: user-drawn shapes + feature predicates (localStorage).
+// Pattern Finder queries: what the sidebar stores (localStorage, per map), and
+// how a search gets them answered, by the server's pattern index or, failing
+// that, off the round packs in the browser. The evaluator itself is
+// patternRecord.js, shared with the server, so the two paths cannot disagree.
 // ---------------------------------------------------------------------------
 
-import { fetchRoundMeta, fetchRoundPacks, fetchRoundTicks } from '../api.js';
+import { fetchPatternRounds, fetchRoundMeta, fetchRoundPacks, fetchRoundTicks } from '../api.js';
 import { COARSE_STRIDE } from '../tickStore.js';
-import { phaseAtTick, phaseBounds } from '../coach/roundPhases.js';
-import { readHeader, readRecord } from '../shared/tickFormat.js';
-import { P } from '../shared/statsMath.js';
 import { pointInPiece } from '../zones/zoneGeom.js';
+import {
+  PHASES,
+  QUERY_PLAYERS_MAX,
+  SHAPE_WINDOW_MAX_SECONDS,
+  UTIL_KEYS,
+  compileRoundQuery,
+  evalRoundQueries,
+  queriesNeedTicks,
+  recordFromRound,
+  sanitizeShapeUtility,
+  sanitizeWindow,
+  utilKeyForType,
+  utilityIsNarrow
+} from './patternRecord.js';
+
+export { SHAPE_WINDOW_MAX_SECONDS, UTIL_KEYS, utilKeyForType };
 
 /**
- * @typedef {'player_in'|'kill_from'|'death_from'|'first_duel_in'|'grenade_in'
- *   |'map_control'} ShapeFeature
+ * @typedef {'player_in'|'duel_in'|'first_duel_in'|'grenade_in'|'map_control'} ShapeFeature
  */
 
+/** What a query can ask, in the order the New query menu offers them. */
 export const SHAPE_FEATURES = [
   { key: 'player_in', label: 'Player in' },
-  { key: 'kill_from', label: 'Kill from' },
-  { key: 'death_from', label: 'Died in' },
+  { key: 'duel_in', label: 'Duel in' },
   { key: 'first_duel_in', label: 'First duel in' },
-  { key: 'grenade_in', label: 'Grenade in' },
+  { key: 'grenade_in', label: 'Utility in' },
   // The odd one out, and deliberately so: it keeps every round it is given and
   // reports how they split by who held the ground. See analytics/zoneControl.js.
   { key: 'map_control', label: 'Map control in' }
 ];
 
-/** The live round on the clock: 1:55. Shape windows are elapsed seconds. */
-export const SHAPE_WINDOW_MAX_SECONDS = 115;
-
-/** Utility toggles used by Pattern Finder (and grenade_in matching). */
-export const UTIL_KEYS = ['smoke', 'molotov', 'flash', 'he'];
-
-const UTIL_KEY = {
-  smokegrenade: 'smoke',
-  molotov: 'molotov',
-  incgrenade: 'molotov',
-  firebomb: 'molotov',
-  inferno: 'molotov',
-  flashbang: 'flash',
-  hegrenade: 'he'
+/** Areas drawn before duels were one question: a kill or a death in them. */
+const LEGACY_FEATURES = {
+  kill_from: { feature: 'duel_in', duel: 'kill' },
+  death_from: { feature: 'duel_in', duel: 'death' }
 };
 
 const STORAGE_PREFIX = 'aim4.an.shapes.';
 
-/** ≥1 sample at ~1 Hz inside the shape during the phase window. */
-const PLAYER_IN_MIN_SAMPLES = 1;
-
-/** @param {string|undefined} type */
-export function utilKeyForType(type) {
-  const t = String(type || '')
-    .toLowerCase()
-    .replace(/^weapon_/, '');
-  return UTIL_KEY[t] || null;
-}
-
-/** Optional global / per-shape clock window. Full span ⇒ null. */
+/** Optional clock window. Full span ⇒ null. */
 export function sanitizeTimeWindow(raw) {
   return sanitizeWindow(raw);
-}
-
-export function hasNarrowTimeWindow(filter) {
-  return Boolean(sanitizeWindow(filter?.timeWindow));
-}
-
-/** True when at least one util type is turned off. */
-export function hasNarrowUtility(filter) {
-  const u = filter?.utility;
-  if (!u || typeof u !== 'object') return false;
-  return UTIL_KEYS.some((k) => u[k] === false);
 }
 
 function storageKey(map) {
@@ -89,10 +72,7 @@ export function loadShapes(map) {
     if (!raw) return [];
     const list = JSON.parse(raw);
     if (!Array.isArray(list)) return [];
-    return list
-      .map(sanitizeShape)
-      .filter(Boolean)
-      .map((s) => ({ ...s, map: String(map).toUpperCase() }));
+    return list.map((q) => sanitizeQuery(q)).filter(Boolean);
   } catch {
     return [];
   }
@@ -102,7 +82,7 @@ export function loadShapes(map) {
 export function saveShapes(map, shapes) {
   if (!map || typeof localStorage === 'undefined') return;
   try {
-    const list = (shapes || []).map(sanitizeShape).filter(Boolean);
+    const list = (shapes || []).map((q) => sanitizeQuery(q)).filter(Boolean);
     localStorage.setItem(storageKey(map), JSON.stringify(list));
   } catch {
     /* quota / private mode */
@@ -110,53 +90,8 @@ export function saveShapes(map, shapes) {
 }
 
 /**
- * Optional per-shape time window, in seconds since the round went live.
- * Absent means the whole round; a full-span window is stored as absent so
- * "cleared the slider" and "never touched it" are the same shape.
- */
-function sanitizeWindow(raw) {
-  if (!raw || typeof raw !== 'object') return null;
-  const from = Number(raw.from);
-  const to = Number(raw.to);
-  if (!Number.isFinite(from) || !Number.isFinite(to)) return null;
-  const lo = Math.max(0, Math.min(SHAPE_WINDOW_MAX_SECONDS, Math.min(from, to)));
-  const hi = Math.max(0, Math.min(SHAPE_WINDOW_MAX_SECONDS, Math.max(from, to)));
-  if (hi <= lo) return null;
-  if (lo === 0 && hi === SHAPE_WINDOW_MAX_SECONDS) return null;
-  return { from: lo, to: hi };
-}
-
-/**
- * The utility types one grenade selection is about.
- *
- * The four utility buttons used to be a single global switch that every
- * grenade selection read at search time, so two boxes could not ask different
- * questions — turning smokes off to draw a molotov box retroactively changed
- * the smoke box drawn a minute earlier. They are now a snapshot: whatever is
- * enabled when the box is drawn is what that box means, forever, and the
- * buttons go back to being what you arm the next box with.
- *
- * All four on means "any grenade", and it is stored that way rather than as an
- * absent field: absent is reserved for a selection drawn before this existed,
- * which is the only kind that should still follow the live switches. None on
- * is coerced to all on — a selection that can never match is a footgun, not a
- * query.
- *
- * @returns {Record<string, boolean>|null} null ⇒ this selection has no
- *   utility of its own (not a grenade selection, or drawn before snapshots).
- */
-function sanitizeShapeUtility(raw, feature) {
-  if (feature !== 'grenade_in' || !raw || typeof raw !== 'object') return null;
-  let on = UTIL_KEYS.filter((k) => raw[k] === true);
-  if (!on.length) on = [...UTIL_KEYS];
-  const out = {};
-  for (const k of UTIL_KEYS) out[k] = on.includes(k);
-  return out;
-}
-
-/**
- * The utility keys a grenade selection names, or null when it names none in
- * particular — all four, or a selection drawn before selections carried them.
+ * The utility keys a grenade query names, or null when it names none in
+ * particular (any type).
  * @returns {string[]|null}
  */
 export function shapeUtilityKeys(shape) {
@@ -166,25 +101,83 @@ export function shapeUtilityKeys(shape) {
   return on.length === UTIL_KEYS.length ? null : on;
 }
 
-function sanitizeShape(raw) {
+const ECON_OK = (v) => typeof v === 'number' && Number.isFinite(v);
+const strList = (v, max) =>
+  Array.isArray(v) ? [...new Set(v.map((s) => String(s || '').trim()).filter(Boolean))].slice(0, max) : [];
+
+/**
+ * One query in its one spelling: every field at its default is left out, so a
+ * filter switched on and off again compares equal to never touched (which is
+ * what tells the Search button nothing changed), and a shared link stays short.
+ *
+ *   what   feature, duel (kill | death), utility (types), count (2+ players)
+ *   who    players (ids), team (a team key), side (T | CT)
+ *   when   phase, window (clock), alive { own, opp }
+ *   round  result, opening (won = 5v4), econ / oppEcon (+ AWP), roundOwn / roundOpp
+ *   where  geometry
+ *
+ * `geometry` may be omitted only with `allowDraft` (a query still being made).
+ */
+export function sanitizeQuery(raw, { allowDraft = false } = {}) {
   if (!raw || typeof raw !== 'object') return null;
-  const id = String(raw.id || '').trim() || newShapeId();
-  const feature = SHAPE_FEATURES.some((f) => f.key === raw.feature)
-    ? raw.feature
-    : 'player_in';
-  const geom = sanitizeGeometry(raw.geometry);
-  if (!geom) return null;
-  const window = sanitizeWindow(raw.window);
-  const utility = sanitizeShapeUtility(raw.utility, feature);
-  return {
-    id,
-    name: String(raw.name || '').trim(),
-    feature,
-    geometry: geom,
-    ...(window ? { window } : {}),
-    ...(utility ? { utility } : {}),
-    enabled: raw.enabled !== false
+  const legacy = LEGACY_FEATURES[raw.feature];
+  const feature = legacy
+    ? legacy.feature
+    : SHAPE_FEATURES.some((f) => f.key === raw.feature)
+      ? raw.feature
+      : 'player_in';
+  const geometry = sanitizeGeometry(raw.geometry);
+  if (!geometry && !allowDraft) return null;
+  const out = {
+    id: String(raw.id || '').trim() || newShapeId(),
+    feature
   };
+  const name = String(raw.name || '').trim();
+  if (name) out.name = name;
+  if (geometry) out.geometry = geometry;
+  out.enabled = raw.enabled !== false;
+
+  const window = sanitizeWindow(raw.window);
+  if (window) out.window = window;
+  // Map control asks one thing: who held the ground over a stretch of clock.
+  if (feature === 'map_control') return out;
+
+  const duel = legacy?.duel || raw.duel;
+  if ((feature === 'duel_in' || feature === 'first_duel_in') && (duel === 'kill' || duel === 'death')) out.duel = duel;
+  // Any type is stored as nothing: none lit reads as all four, so neither is kept.
+  const utility = feature === 'grenade_in' ? sanitizeShapeUtility(raw.utility, feature) : null;
+  if (utility && utilityIsNarrow(utility)) out.utility = utility;
+  const count = Math.round(Number(raw.count));
+  if (feature === 'player_in' && count >= 2 && count <= 5) out.count = count;
+
+  const players = strList(raw.players, QUERY_PLAYERS_MAX);
+  if (players.length) out.players = players;
+  const team = String(raw.team || '').trim();
+  if (team) out.team = team;
+  if (raw.side === 'T' || raw.side === 'CT') out.side = raw.side;
+
+  if (PHASES.includes(raw.phase)) out.phase = raw.phase;
+  const own = Math.round(Number(raw.alive?.own));
+  const opp = Math.round(Number(raw.alive?.opp));
+  const alive = {};
+  if (own >= 1 && own <= 5) alive.own = own;
+  if (opp >= 1 && opp <= 5) alive.opp = opp;
+  if (alive.own || alive.opp) out.alive = alive;
+
+  if (raw.result === 'won' || raw.result === 'lost') out.result = raw.result;
+  if (raw.opening === 'won' || raw.opening === 'lost') out.opening = raw.opening;
+  if (ECON_OK(raw.econ)) out.econ = raw.econ;
+  if (ECON_OK(raw.oppEcon)) out.oppEcon = raw.oppEcon;
+  if (raw.hasAwp) out.hasAwp = true;
+  if (raw.oppHasAwp) out.oppHasAwp = true;
+  // Round calls are named per side, so they only mean something with one.
+  if (out.side) {
+    const roundOwn = strList(raw.roundOwn, 32);
+    const roundOpp = strList(raw.roundOpp, 32);
+    if (roundOwn.length) out.roundOwn = roundOwn;
+    if (roundOpp.length) out.roundOpp = roundOpp;
+  }
+  return out;
 }
 
 function sanitizeGeometry(g) {
@@ -218,309 +211,45 @@ export function pointInShape(x, y, geometry) {
   return pointInPiece(x, y, geometry);
 }
 
-function asView(buffer) {
-  if (buffer instanceof DataView) return buffer;
-  if (buffer instanceof ArrayBuffer) return new DataView(buffer);
-  return new DataView(buffer.buffer, buffer.byteOffset, buffer.byteLength);
-}
-
-function samplePlayerAt(view, header, slot, tick, scratch) {
-  if (slot == null || slot < 0) return null;
-  const raw = (tick - header.firstTick) / Math.max(1, header.stride);
-  const row = Math.max(0, Math.min(header.tickCount - 1, Math.floor(raw)));
-  readRecord(view, row, slot, scratch);
-  if (!scratch.alive) return null;
-  return { x: scratch.x, y: scratch.y };
-}
-
-function slotOf(meta, playerId) {
-  const p = (meta.players || []).find((x) => x.id === playerId);
-  return p?.slot;
-}
-
-function openingKill(meta, teamOf) {
-  const kills = [...(meta.events?.kills || [])].sort((a, b) => (a.tick || 0) - (b.tick || 0));
-  for (const k of kills) {
-    const at = teamOf.get(k.attacker);
-    const vt = teamOf.get(k.victim);
-    if (!at || !vt || at === vt) continue;
-    return k;
+/**
+ * What the evaluator reads of a query, and all the server is sent: the round's
+ * own conditions (team, side, won, buys) are the page's to apply.
+ */
+export function wireQuery(q) {
+  const out = { feature: q.feature, geometry: q.geometry, enabled: q.enabled !== false };
+  for (const k of ['players', 'count', 'duel', 'utility', 'phase', 'window', 'alive']) {
+    if (q[k] !== undefined) out[k] = q[k];
   }
-  return null;
-}
-
-function phaseTickRange(bounds, phase) {
-  const from =
-    phase === 'early'
-      ? bounds.freezeEndTick
-      : phase === 'mid'
-        ? bounds.midStartTick
-        : bounds.lateStartTick;
-  const to =
-    phase === 'early'
-      ? bounds.midStartTick
-      : phase === 'mid'
-        ? bounds.lateStartTick
-        : bounds.endTick;
-  return { from, to };
-}
-
-/** Does the phase's elapsed span overlap a global clock window? */
-function phaseOverlapsTime(meta, phase, timeWin) {
-  if (!timeWin) return true;
-  const bounds = phaseBounds(meta);
-  const tickRate = Math.max(1, meta.tickRate || 64);
-  const { from, to } = phaseTickRange(bounds, phase);
-  const fromE = (from - bounds.freezeEndTick) / tickRate;
-  const toE = (to - bounds.freezeEndTick) / tickRate;
-  return fromE < timeWin.to && toE > timeWin.from;
-}
-
-/** Player threw an allowed util type in this phase (and optional clock window). */
-function playerThrewUtil(meta, playerId, phase, utility, timeWin) {
-  if (!utility) return true;
-  const bounds = phaseBounds(meta);
-  const tickRate = Math.max(1, meta.tickRate || 64);
-  for (const g of meta.events?.grenades || []) {
-    if (g.player !== playerId) continue;
-    const key = utilKeyForType(g.type);
-    if (!key || utility[key] === false) continue;
-    const tick = Number(g.detonateTick ?? g.throwTick);
-    if (!Number.isFinite(tick)) continue;
-    if (phaseAtTick(tick, bounds) !== phase) continue;
-    if (timeWin) {
-      const elapsed = (tick - bounds.freezeEndTick) / tickRate;
-      if (elapsed < timeWin.from || elapsed > timeWin.to) continue;
-    }
-    return true;
-  }
-  return false;
+  return out;
 }
 
 /**
- * Does this phase window satisfy one shape selection?
- * @param {{
- *   meta: object,
- *   tickBuffer: ArrayBuffer|null,
- *   playerId: string,
- *   phase: string,
- *   shape: object,
- *   timeWindow?: { from: number, to: number }|null,
- *   utility?: Record<string, boolean>|null
- * }} args
+ * A pack's record, built once and kept on the pack until its ticks change
+ * (released for the memory budget, or reloaded).
  */
-export function shapePassesWindow({
-  meta,
-  tickBuffer,
-  playerId,
-  phase,
-  shape,
-  timeWindow = null,
-  utility = null
-}) {
-  if (!meta || !playerId || !shape?.geometry || shape.enabled === false) return true;
-  const feature = shape.feature || 'player_in';
-  // Map control asks a question about the round, not about a player, and it
-  // answers it beside the search rather than inside it. Every round passes.
-  if (feature === 'map_control') return true;
-  const bounds = phaseBounds(meta);
-  const teamOf = new Map((meta.players || []).map((p) => [p.id, p.team]));
-  const scratch = {};
-  const globalWin = sanitizeWindow(timeWindow);
-
-  // Shape window AND the finder's global clock window. Phases pick the coarse
-  // stretch; these narrow within it.
-  const tickRateOf = () => meta.tickRate || 64;
-  const inClockWindow = (tick) => {
-    const elapsed = ((tick || 0) - bounds.freezeEndTick) / Math.max(1, tickRateOf());
-    if (shape.window && (elapsed < shape.window.from || elapsed > shape.window.to)) return false;
-    if (globalWin && (elapsed < globalWin.from || elapsed > globalWin.to)) return false;
-    return true;
-  };
-  const eventTickPasses = (tick) =>
-    phaseAtTick(tick || 0, bounds) === phase && inClockWindow(tick);
-
-  if (feature === 'player_in') {
-    if (!tickBuffer) return false;
-    let header;
-    try {
-      header = readHeader(tickBuffer);
-    } catch {
-      return false;
-    }
-    const view = asView(tickBuffer);
-    const slot = slotOf(meta, playerId);
-    if (slot == null) return false;
-    const tickRate = header.tickRate || meta.tickRate || 64;
-    const step = Math.max(1, tickRate);
-    let { from, to } = phaseTickRange(bounds, phase);
-    const clampWin = (win) => {
-      if (!win) return;
-      from = Math.max(from, bounds.freezeEndTick + Math.round(win.from * tickRate));
-      to = Math.min(to, bounds.freezeEndTick + Math.round(win.to * tickRate));
-    };
-    clampWin(shape.window);
-    clampWin(globalWin);
-    if (to <= from) return false;
-    let hits = 0;
-    for (let tick = from; tick < to; tick += step) {
-      const pos = samplePlayerAt(view, header, slot, tick, scratch);
-      if (pos && pointInShape(pos.x, pos.y, shape.geometry)) {
-        hits++;
-        if (hits >= PLAYER_IN_MIN_SAMPLES) return true;
-      }
-    }
-    return false;
+function packRecord(pack) {
+  if (!pack.rec || pack.recTicks !== pack.ticks) {
+    pack.rec = recordFromRound(pack.meta, pack.ticks);
+    pack.recTicks = pack.ticks;
   }
-
-  if (feature === 'grenade_in') {
-    // A grenade this player threw that landed inside the shape during the
-    // window. Landing point and detonation tick come off the event, so no
-    // tick buffer is needed.
-    // This selection's own types when it has them, the global switches only
-    // for one drawn before selections carried their own.
-    const want = sanitizeShapeUtility(shape.utility, feature) || utility;
-    for (const g of meta.events?.grenades || []) {
-      if (g.player !== playerId) continue;
-      const key = utilKeyForType(g.type);
-      if (want && key && want[key] === false) continue;
-      const x = Number(g.at?.x);
-      const y = Number(g.at?.y);
-      if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
-      const tick = Number(g.detonateTick ?? g.throwTick);
-      if (!Number.isFinite(tick)) continue;
-      if (!eventTickPasses(tick)) continue;
-      if (pointInShape(x, y, shape.geometry)) return true;
-    }
-    return false;
-  }
-
-  const kills = meta.events?.kills || [];
-
-  if (feature === 'kill_from' || feature === 'death_from') {
-    const wantAttacker = feature === 'kill_from';
-    const relevant = kills.filter((k) => {
-      if (!eventTickPasses(k.tick)) return false;
-      return wantAttacker ? k.attacker === playerId : k.victim === playerId;
-    });
-    if (!relevant.length) return false;
-
-    // Prefer death position on the kill event when present (victim).
-    for (const k of relevant) {
-      if (
-        !wantAttacker &&
-        Number.isFinite(k.x) &&
-        Number.isFinite(k.y) &&
-        pointInShape(k.x, k.y, shape.geometry)
-      ) {
-        return true;
-      }
-    }
-
-    if (!tickBuffer) return false;
-    let header;
-    try {
-      header = readHeader(tickBuffer);
-    } catch {
-      return false;
-    }
-    const view = asView(tickBuffer);
-    const slot = slotOf(meta, playerId);
-    if (slot == null) return false;
-    for (const k of relevant) {
-      const pos = samplePlayerAt(view, header, slot, k.tick || 0, scratch);
-      if (pos && pointInShape(pos.x, pos.y, shape.geometry)) return true;
-    }
-    return false;
-  }
-
-  if (feature === 'first_duel_in') {
-    const open = openingKill(meta, teamOf);
-    if (!open) return false;
-    if (open.attacker !== playerId && open.victim !== playerId) return false;
-    if (!eventTickPasses(open.tick)) return false;
-
-    if (
-      open.victim === playerId &&
-      Number.isFinite(open.x) &&
-      Number.isFinite(open.y) &&
-      pointInShape(open.x, open.y, shape.geometry)
-    ) {
-      return true;
-    }
-
-    if (!tickBuffer) return false;
-    let header;
-    try {
-      header = readHeader(tickBuffer);
-    } catch {
-      return false;
-    }
-    const view = asView(tickBuffer);
-    const slot = slotOf(meta, playerId);
-    if (slot == null) return false;
-    const pos = samplePlayerAt(view, header, slot, open.tick || 0, scratch);
-    return Boolean(pos && pointInShape(pos.x, pos.y, shape.geometry));
-  }
-
-  return true;
+  return pack.rec;
 }
 
-/**
- * Could this window satisfy this shape, judging only by what is already in
- * memory? `false` is a promise; `true` only means "the round has to be read".
- *
- * This is the cheap half of the search, and it runs before a single request.
- * A `kill_from` selection can only ever match a player who got a kill in that
- * phase, and the per-phase kill count is sitting in the round row the page
- * already downloaded — `row.ph[player][phase].p`, filled by the same
- * `phaseCombatFromMeta` off the same events that `shapePassesWindow` will
- * re-read. Same for a death, and `first_duel_in` can only be the two players
- * the row already names in `ok` / `od`.
- *
- * So the filters on the left compose into the scan instead of running after
- * it: pick a side and a phase and the search stops fetching the rounds where
- * nobody on that side did anything in that phase, which is most of them.
- *
- * `grenade_in` has no counterpart here — the index carries no per-round
- * grenade tally, so a grenade search still has to open every round. It at
- * least opens them cheaply: `searchNeedsTicks` keeps it to the meta.
- */
-export function windowCanMatchShape(w, shape) {
-  if (!shape || shape.enabled === false || !shape.geometry) return true;
-  const feature = shape.feature || 'player_in';
-  const line = w?.window?.p;
-
-  if (feature === 'kill_from') return !line || (Number(line[P.KILLS]) || 0) > 0;
-  if (feature === 'death_from') return !line || (Number(line[P.DEATHS]) || 0) > 0;
-  if (feature === 'first_duel_in') {
-    const row = w?.row;
-    // An old payload without the opening columns: no opinion, read the round.
-    if (!row || (row.ok === undefined && row.od === undefined)) return true;
-    // A round whose opening duel is nobody's (no cross-team kill) has none.
-    return w.playerId === row.ok || w.playerId === row.od;
-  }
-  return true;
-}
-
-/** Shape features that read positions out of the tick buffer. */
+/** Query features that read positions out of the tick buffer. */
 const TICK_FEATURES = new Set([
   'player_in',
+  'duel_in',
+  'first_duel_in',
+  // As stored before duels were one question.
   'kill_from',
   'death_from',
-  'first_duel_in',
   // Possession is walked from the same buffer, one sample a second.
   'map_control'
 ]);
 
 /**
- * Does this search need tick buffers at all?
- *
- * `grenade_in` answers off the round's own grenade events and says so in as
- * many words; a clock-only or utility-only filter never calls
- * `shapePassesWindow`. Both used to pay for a tick buffer per round regardless
- * — and ticks are the expensive half, a second request per round for a body
- * the meta already answered without.
+ * Does this search need tick buffers at all? A utility query answers off the
+ * round's own grenade events, so it never pays for one.
  */
 export function searchNeedsTicks(activeShapes) {
   return (activeShapes || []).some((s) => TICK_FEATURES.has(s?.feature || 'player_in'));
@@ -673,7 +402,7 @@ export async function loadRoundPacks(
           // request queues behind them. This asked for 64 and paid that on
           // every round of every position search.
           //
-          // Nothing above needs the finer grid: `shapePassesWindow` samples
+          // Nothing above needs the finer grid: the evaluator samples
           // `player_in` once a second, and the event features read one row at
           // a kill tick. `samplePlayerAt` divides by the buffer's own header
           // stride, so the coarser buffer is read correctly without a change.
@@ -732,113 +461,129 @@ export function releaseTicks(cache, budget = TICK_CACHE_BYTES) {
     held -= pack.ticks.byteLength || 0;
     pack.ticks = null;
     pack.ticksReleased = true;
+    // Its record holds a copy of the positions; it goes with them.
+    pack.rec = null;
     if (held <= budget) break;
   }
   return held;
 }
 
+
 /**
- * Filter phase windows by drawn shapes and/or global clock / utility filters.
- * `matchMode`: `'all'` (AND, default) or `'any'` (OR). Empty shapes + open
- * clock + all util types on ⇒ pass-through.
+ * A server that answered the pattern route with 404 is older than it: stop
+ * asking for the rest of the session and use the round packs.
+ */
+let serverRoundsUnavailable = false;
+
+/**
+ * Rounds per pattern-index request, and how many such requests run at once.
+ * The server already reads a request's rounds sixteen at a time, so a split
+ * buys no parallelism on its own; it is there to keep a whole-library search
+ * reporting progress, and each request pays the library lookup again.
+ */
+const SERVER_MATCH_FILES = 1500;
+const SERVER_MATCH_CONCURRENCY = 3;
+
+/**
+ * Answer the queries from the server's pattern index: no round is downloaded,
+ * each request carries a few bytes per round back. Fills `out`; false when the
+ * server could not answer (an older server, or an error), with `out` left
+ * empty so the caller can fall back to the packs.
+ */
+async function answerOnServer(files, queries, opts, out) {
+  const body = { queries: queries.map(wireQuery) };
+  const chunks = [];
+  for (let i = 0; i < files.length; i += SERVER_MATCH_FILES) chunks.push(files.slice(i, i + SERVER_MATCH_FILES));
+  const fetcher = opts.fetchRounds || fetchPatternRounds;
+  const total = files.length;
+  let done = 0;
+  let next = 0;
+  let failed = false;
+  opts.onProgress?.({ done: 0, total });
+
+  const worker = async () => {
+    while (!failed && next < chunks.length) {
+      if (opts.isStale?.()) return;
+      const chunk = chunks[next++];
+      let got;
+      try {
+        got = await fetcher({ ...body, files: chunk });
+      } catch (err) {
+        if (err?.status === 404) serverRoundsUnavailable = true;
+        failed = true;
+        return;
+      }
+      const hits = got?.hits && typeof got.hits === 'object' ? got.hits : {};
+      for (const file of chunk) {
+        const h = hits[file];
+        // Not answered: the round could not be read, so it matches nothing,
+        // exactly as a pack whose meta failed to load.
+        if (Array.isArray(h) && h.length === queries.length) out.set(file, h.map((m) => m | 0));
+      }
+      done += chunk.length;
+      opts.onProgress?.({ done, total });
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(SERVER_MATCH_CONCURRENCY, chunks.length) }, worker));
+  if (failed) {
+    out.clear();
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Answer a search's queries for a set of round files: file → one answer per
+ * query (evalRoundQuery's team/phase bits), in query order. A round that could
+ * not be read is left out.
  *
- * Round packs are fetched for the DISTINCT files the windows name — there are
- * typically thirty windows per file (a player per phase), and the old loop
- * walked windows rather than files — in batches of `PACK_CHUNK_FILES`, each
- * batch evaluated before the next is fetched.
+ * The server's pattern index answers when it can. Map control needs the
+ * rounds themselves (`onPack`), and an older server has no index; both take
+ * the round packs, in batches of PACK_CHUNK_FILES, each answered before the
+ * next is fetched.
  *
- * @param {Array<{ file: string, phase: string, playerId: string, [k: string]: any }>} windows
- * @param {Array<object>} shapes
- * @param {Map<string, { meta: object|null, ticks: ArrayBuffer|null }>} [cache]
- * @param {'all'|'any'} [matchMode]
- * @param {{ timeWindow?: object, utility?: Record<string, boolean> }|null} [filter]
+ * @param {string[]} files
+ * @param {Array<object>} queries stored queries (sanitizeQuery), switched on
+ * @param {Map<string, object>} [cache] round packs, kept between searches
  * @param {{
  *   onProgress?: (p: { done: number, total: number }) => void,
  *   onPack?: (file: string, pack: object) => void,
+ *   needTicks?: boolean,
+ *   isStale?: () => boolean,
+ *   server?: boolean,
+ *   fetchRounds?: Function,
  *   concurrency?: number,
  *   chunk?: number,
  *   tickBudget?: number,
  *   fetchMeta?: Function,
  *   fetchTicks?: Function
  * }} [opts]
+ * @returns {Promise<Map<string, number[]>>}
  */
-export async function filterWindowsByShapes(
-  windows,
-  shapes,
-  cache = new Map(),
-  matchMode = 'all',
-  filter = null,
-  opts = {}
-) {
-  const active = (shapes || []).filter((s) => s && s.enabled !== false && s.geometry);
-  const timeWin = sanitizeWindow(filter?.timeWindow);
-  const utilNarrow = hasNarrowUtility(filter);
-  const utility = utilNarrow ? filter.utility : null;
-  if (!active.length && !timeWin && !utilNarrow) return windows;
-  const requireAll = matchMode !== 'any';
-  const needTicks = searchNeedsTicks(active);
+export async function answerRoundQueries(files, queries, cache = new Map(), opts = {}) {
+  /** @type {Map<string, number[]>} */
+  const out = new Map();
+  const list = [...new Set((files || []).filter(Boolean))];
+  if (!list.length) return out;
 
-  /** Does one window survive the active shapes / clock / utility filters? */
-  const windowPasses = (w, pack) => {
-    if (active.length) {
-      for (const shape of active) {
-        const pass = shapePassesWindow({
-          meta: pack.meta,
-          tickBuffer: pack.ticks,
-          playerId: w.playerId,
-          phase: w.phase,
-          shape,
-          timeWindow: timeWin,
-          utility
-        });
-        if (requireAll) {
-          if (!pass) return false;
-        } else if (pass) {
-          return true;
-        }
-      }
-      // AND ran out of shapes to fail on; OR ran out of shapes to pass on.
-      return requireAll;
-    }
-    if (timeWin && !phaseOverlapsTime(pack.meta, w.phase, timeWin)) return false;
-    if (utilNarrow && !playerThrewUtil(pack.meta, w.playerId, w.phase, utility, timeWin)) {
-      return false;
-    }
-    return true;
-  };
+  const useServer =
+    queries.length > 0 &&
+    opts.server !== false &&
+    !serverRoundsUnavailable &&
+    !opts.onPack &&
+    // Tests that inject the round fetchers mean the packs path, unless they
+    // inject a pattern server too.
+    (opts.fetchRounds || (!opts.fetchMeta && !opts.fetchTicks));
+  if (useServer && (await answerOnServer(list, queries, opts, out))) return out;
 
-  // What the payload can already rule out, ruled out before anything is
-  // fetched. AND needs every shape to still be possible; OR needs one.
-  const canMatch = (w) => {
-    if (!active.length) return true;
-    return requireAll
-      ? active.every((shape) => windowCanMatchShape(w, shape))
-      : active.some((shape) => windowCanMatchShape(w, shape));
-  };
-
-  // Windows grouped by the file they need, so a batch can be evaluated the
-  // moment it lands and its buffers let go of. A file none of whose windows
-  // survived the precondition is never opened at all — that is the difference
-  // between "matching 6,881 rounds" and matching the ones that could match.
-  /** @type {Map<string, Array<object>>} */
-  const byFile = new Map();
-  for (const w of windows) {
-    if (!w?.file || !canMatch(w)) continue;
-    const list = byFile.get(w.file);
-    if (list) list.push(w);
-    else byFile.set(w.file, [w]);
-  }
-  const files = [...byFile.keys()];
+  const compiled = queries.map((q) => compileRoundQuery(q));
+  const needTicks = Boolean(opts.needTicks) || queriesNeedTicks(compiled);
   const chunk = Math.max(1, opts.chunk || PACK_CHUNK_FILES);
   const budget = Number.isFinite(opts.tickBudget) ? opts.tickBudget : TICK_CACHE_BYTES;
-
-  /** @type {Set<object>} */
-  const passed = new Set();
-  for (let i = 0; i < files.length; i += chunk) {
-    const slice = files.slice(i, i + chunk);
-    // Progress counts files over the WHOLE search, not within a batch: the
-    // batching is an implementation detail and a counter that restarted at
-    // zero every 300 rounds would read as the loop it is not.
+  for (let i = 0; i < list.length; i += chunk) {
+    if (opts.isStale?.()) break;
+    const slice = list.slice(i, i + chunk);
+    // Progress counts files over the WHOLE search, not within a batch.
     const cached = slice.filter((f) => {
       const pack = cache.get(f);
       return pack && !(needTicks && pack.ticksReleased);
@@ -849,10 +594,10 @@ export async function filterWindowsByShapes(
       fetchMeta: opts.fetchMeta,
       fetchTicks: opts.fetchTicks,
       onProgress: opts.onProgress
-        ? ({ done }) => opts.onProgress({ done: i + cached + done, total: files.length })
+        ? ({ done }) => opts.onProgress({ done: i + cached + done, total: list.length })
         : null
     });
-    opts.onProgress?.({ done: Math.min(i + slice.length, files.length), total: files.length });
+    opts.onProgress?.({ done: Math.min(i + slice.length, list.length), total: list.length });
 
     for (const file of slice) {
       const pack = cache.get(file);
@@ -860,15 +605,9 @@ export async function filterWindowsByShapes(
       // Handed out while the pack is still whole: anything a caller wants to
       // measure per round has to happen before the batch's ticks are let go.
       opts.onPack?.(file, pack);
-      for (const w of byFile.get(file) || []) {
-        if (windowPasses(w, pack)) passed.add(w);
-      }
+      out.set(file, evalRoundQueries(compiled, packRecord(pack)));
     }
     if (needTicks) releaseTicks(cache, budget);
   }
-
-  // Returned in window order, not file order: this is grouped by file only so
-  // a batch can be let go of, and a caller that pairs windows with rows must
-  // not see the same search come back reshuffled.
-  return windows.filter((w) => passed.has(w));
+  return out;
 }

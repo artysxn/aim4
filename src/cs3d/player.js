@@ -73,6 +73,14 @@ export class Player {
     /** Source-frame eye at takeoff: perfect jumpthrows latch 6 ticks past this. */
     this.jumpEye = { x: 0, y: 0, z: 64 };
     this.weaponName = EXPLORER_WEAPONS[0];
+    /** A zoomed sniper's run speed (practiceScope.js), or null for the weapon table's. */
+    this.speedOverride = null;
+    /** Mouse turn rate multiplier: below 1 while scoped (zoom_sensitivity_ratio 1). */
+    this.lookScale = 1;
+    /** Called on a jump's take-off, once per jump. */
+    this.onJump = null;
+    /** Called on touching down from the air, with the fall speed (units/s, positive down). */
+    this.onLand = null;
     this._flat = flatWorld(0);
   }
 
@@ -105,6 +113,7 @@ export class Player {
   }
 
   get maxSpeed() {
+    if (Number.isFinite(this.speedOverride)) return this.speedOverride;
     return WEAPON_SPEED[this.weapon] ?? DEFAULT_WEAPON_SPEED;
   }
 
@@ -182,8 +191,9 @@ export class Player {
 
   /** InputManager._onMouseMove: counts × radians-per-count, written now. */
   look(dx, dy, radiansPerCount) {
-    this.yaw -= dx * radiansPerCount;
-    this.pitch -= dy * radiansPerCount;
+    const k = radiansPerCount * (this.lookScale > 0 ? this.lookScale : 1);
+    this.yaw -= dx * k;
+    this.pitch -= dy * k;
     this.pitch = clamp(this.pitch, -degToRad(89), degToRad(89));
     this.camera.rotation.y = this.yaw;
     this.camera.rotation.x = this.pitch;
@@ -251,6 +261,8 @@ export class Player {
     inp.maxSpeed = this.maxSpeed;
     inp.jump = !!keys.jump;
     const wasGround = this.sim.onGround;
+    // Downward speed going into the tick: what a landing in it hits the floor at.
+    const fallIn = -this.sim.vel.z;
     const preJumpEye = {
       x: this.sim.pos.x,
       y: this.sim.pos.y,
@@ -264,7 +276,9 @@ export class Player {
       this.jumpAge = 0;
       this.jumpVel = { x: s.vel.x, y: s.vel.y, z: s.vel.z };
       this.jumpEye = preJumpEye;
+      this.onJump?.();
     } else if (s.onGround) {
+      if (!wasGround && !s.onLadder) this.onLand?.(fallIn);
       this.jumpAge = Infinity;
     } else if (this.jumpAge < Infinity) {
       this.jumpAge += TICK_DT;

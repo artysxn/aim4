@@ -36,8 +36,12 @@ import {
   R3_FIELDS,
   SEAT,
   UTILITY_FIELDS,
+  KQ_WIDTH,
+  AP_WIDTH,
+  TY_WIDTH,
   createInterner
 } from './statsHotStore.js';
+import { TYPE_COUNT } from '../../src/replays/shared/killMatrix.js';
 
 const MAGIC = 'A4S1';
 
@@ -62,13 +66,24 @@ function layoutStamp() {
     tags: 'off|len:key|side|at',
     // Named for the same reason: a store without them would have no column to
     // copy when a heal adopts it, and would read every round as unmeasured.
-    dominance: 'rDom|rHasDom'
+    dominance: 'rDom|rHasDom',
+    // Kill and death matrix sums per seat. A store without them would read
+    // every player as having no rated kills.
+    killQuality: `sKq:${KQ_WIDTH}`,
+    // APM sums per seat. A store without them would read every player as
+    // never measured.
+    apm: `sAp:${AP_WIDTH}`,
+    // Typed kills and deaths per seat: kill slots then the death, over this
+    // many reasons. A store without them would read no player as typed.
+    killTypes: `sTy:${TY_WIDTH}:${TYPE_COUNT}`
   };
 }
 
 const CTORS = {
   Int8Array,
   Uint8Array,
+  Uint16Array, // sKq / sAp: kill quality and APM sums (statsHotStore KQ_WIDTH, AP_WIDTH)
+  // (Uint8Array above also carries sTy, the typed kills and death per seat.)
   Int32Array,
   Float32Array,
   Float64Array

@@ -120,6 +120,9 @@ export function createPracticeMatch({ side = 'T' } = {}) {
     money: START_MONEY,
     hp: 100,
     maxHp: 100,
+    /** Kevlar points; Duels V2 hands out 100 and a helmet, practice has none. */
+    armor: 0,
+    helmet: false,
     god: false,
     dead: false,
     side: side === 'CT' ? 'CT' : 'T',
@@ -534,6 +537,37 @@ export function createPracticeMatch({ side = 'T' } = {}) {
       return m.money;
     },
 
+    /**
+     * A fixed loadout (Duels V2): this primary, this pistol, these nades, full
+     * ammo, armour. Holds the primary.
+     */
+    setLoadout({ primary = '', pistol = '', nades = [], armor = 0, helmet = false } = {}) {
+      m.primary = primary ? bareWeapon(primary) : '';
+      m.pistol = pistol ? bareWeapon(pistol) : '';
+      m.knife = 'knife';
+      m.nades = nades.map((n) => nadeStem(n)).filter(Boolean);
+      m.ammo = {};
+      if (m.primary) fillAmmo(m, m.primary);
+      if (m.pistol) fillAmmo(m, m.pistol);
+      m.held = m.primary || m.pistol || m.knife;
+      m.lastGun = m.pistol || m.primary || '';
+      m.armor = Math.max(0, Math.min(100, Math.round(Number(armor) || 0)));
+      m.helmet = !!helmet && m.armor > 0;
+      m.hp = m.maxHp;
+      m.dead = false;
+      m._reload = 0;
+      touch();
+    },
+
+    /** Armour lost to a hit (the split penetration.js armorSplit worked out). */
+    loseArmor(points) {
+      if (m.god || m.dead) return m.armor;
+      m.armor = Math.max(0, m.armor - Math.max(0, Number(points) || 0));
+      if (m.armor <= 0) m.helmet = false;
+      touch();
+      return m.armor;
+    },
+
     setHp(n) {
       m.hp = Math.max(0, Math.min(m.maxHp, Math.round(Number(n) || 0)));
       m.dead = m.hp <= 0;
@@ -633,6 +667,8 @@ export function createPracticeMatch({ side = 'T' } = {}) {
       return {
         money: m.money,
         hp: m.hp,
+        armor: m.armor,
+        helmet: m.helmet,
         dead: m.dead,
         god: m.god,
         side: m.side,

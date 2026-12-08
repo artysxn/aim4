@@ -60,12 +60,23 @@ export function audibleRange(curve) {
 }
 
 /**
+ * A weapon with a detachable silencer: the M4A1-S and the USP-S. Their names
+ * are the only reliable sign. The weapon table gives the M4A4 (`m4a1`) a
+ * silenced shot event as well, inherited from the M4A1-S it shares a prefab
+ * line with, and reading that as "this gun can be silenced" is what made the
+ * M4A4 sound like an M4A1-S.
+ */
+export function hasSilencer(weapon) {
+  return /_silencer$/.test(String(weapon || ''));
+}
+
+/**
  * The event a weapon's shot plays.
  *
  * A weapon with a detachable silencer has two: the gun bare and the gun
  * silenced. A demo's tick data does not say which is fitted, and the M4A1-S
  * and USP-S are carried silenced all but always, so the silenced event is the
- * one used.
+ * one used. Every other gun plays its own shot, whatever the table lists.
  *
  * @param {object} manifest
  * @param {string} weapon  bare name: ak47, m4a1_silencer, ...
@@ -74,7 +85,25 @@ export function audibleRange(curve) {
 export function shotEvent(manifest, weapon) {
   const w = manifest?.weapons?.[weapon];
   if (!w) return '';
-  return w.silenced || w.single || '';
+  if (w.silenced && hasSilencer(weapon)) return w.silenced;
+  return w.single || '';
+}
+
+/**
+ * The event a bullet hitting this surface plays: the surface table's
+ * `bulletimpact` (concrete -> Concrete.BulletImpact, metalvent ->
+ * MetalVehicle.BulletImpact, ...), or the default surface's when the pack
+ * does not know the name.
+ *
+ * @param {object} manifest
+ * @param {string} surface  the collision surface name a bullet trace reports
+ * @returns {string} event name, or '' when the pack has no impact sounds
+ */
+export function impactEvent(manifest, surface) {
+  const table = manifest?.impacts;
+  if (!table) return '';
+  const own = table[String(surface || '').toLowerCase()];
+  return own === undefined ? table.default || '' : own;
 }
 
 /**

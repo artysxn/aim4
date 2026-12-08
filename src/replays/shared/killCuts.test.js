@@ -1,6 +1,19 @@
 // Run with: node src/replays/shared/killCuts.test.js
 import assert from 'node:assert/strict';
-import { cutIndexAt, cutTicks, cutTotals, nextCut, playerIdsIn, playerSlotIn, roundCuts, stepCutRound } from './killCuts.js';
+import {
+  cutIndexAt,
+  cutKind,
+  cutTicks,
+  cutTotals,
+  cutsListHref,
+  killTenthsAt,
+  readCutsList,
+  nextCut,
+  playerIdsIn,
+  playerSlotIn,
+  roundCuts,
+  stepCutRound
+} from './killCuts.js';
 
 const R = 64;
 const players = [
@@ -40,7 +53,26 @@ assert.deepEqual([...playerIdsIn([{ id: 'x2', name: 'ZywOo' }], { name: 'ZywOo' 
 // Kills skip teamkills; deaths count any cause.
 assert.deepEqual(cutTicks(meta, zywoo, 'kills'), [at(102), at(102) + 20, at(80)]);
 assert.deepEqual(cutTicks(meta, zywoo, 'deaths'), [at(60)]);
+// All duels: every kill and the death, in round order.
+assert.deepEqual(
+  cutTicks(meta, zywoo, 'duels'),
+  [at(102), at(102) + 20, at(80), at(60)].sort((a, b) => a - b)
+);
+assert.equal(cutKind('duels'), 'duels');
+assert.equal(cutKind('deaths'), 'deaths');
+assert.equal(cutKind('nonsense'), 'kills');
 assert.deepEqual(cutTicks(meta, { id: 'apx' }, 'deaths'), [at(90), at(70)]);
+
+// Moments named in tenths after freeze end (the stats rows' kt[i].t * 10):
+// only those kills, and a teamkill counts when it is named.
+const tenths = (tick) => killTenthsAt(meta, tick);
+assert.equal(tenths(at(102)), 130);
+assert.deepEqual(cutTicks(meta, zywoo, 'kills', [tenths(at(80))]), [at(80)]);
+assert.deepEqual(cutTicks(meta, zywoo, 'kills', [tenths(at(70)), tenths(at(102) + 20)]), [at(102) + 20, at(70)]);
+assert.deepEqual(cutTicks(meta, zywoo, 'deaths', [tenths(at(60))]), [at(60)]);
+assert.deepEqual(cutTicks(meta, zywoo, 'deaths', [tenths(at(61))]), []);
+assert.deepEqual(cutTicks(meta, zywoo, 'kills', []), []);
+assert.equal(roundCuts(meta, zywoo, 'kills', null, [tenths(at(80))]).length, 1);
 
 // The example: two kills at 1:42 and one at 1:20 play 1:46 to 1:39, then
 // 1:24 to 1:17.
@@ -96,5 +128,30 @@ const seated = [
 assert.equal(playerSlotIn(seated, zywoo), 3);
 assert.equal(playerSlotIn(seated, { id: 'nope', name: 'nobody' }), -1);
 assert.equal(playerSlotIn(null, zywoo), -1);
+
+// A KD Matrix category as one viewer link, and back.
+{
+  const href = cutsListHref({
+    who: { id: 'zyw', name: 'ZywOo' },
+    kind: 'deaths',
+    moments: [
+      { file: 'A~1', t: 13 },
+      { file: 'B~2', t: 4.5 },
+      { file: 'A~1', t: 61.2 }
+    ]
+  });
+  const q = Object.fromEntries(new URL(href, 'http://x').searchParams);
+  assert.equal(q.rounds, 'A~1,B~2');
+  assert.equal(q.at, '130_612.45');
+  const files = q.rounds.split(',');
+  assert.deepEqual(readCutsList(q, files), {
+    who: { id: 'zyw', name: 'ZywOo' },
+    kind: 'deaths',
+    at: { 'A~1': [130, 612], 'B~2': [45] }
+  });
+  assert.equal(readCutsList({}, files), null);
+  assert.equal(readCutsList({ cut: 'duels.zyw' }, files).kind, 'duels', 'an all-duels link reads back');
+  assert.equal(cutsListHref({ who: { id: 'zyw' }, kind: 'kills', moments: [] }), '');
+}
 
 console.log('killCuts.test.js OK');

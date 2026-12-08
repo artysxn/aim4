@@ -63,7 +63,14 @@ export const COLUMN_GROUPS = Object.freeze({
   possession:   { rows: ['pos1', 'pos2'],              bytes: 34   },
   anchor:       { rows: ['aca1', 'ack1', 'aca2', 'ack2'], bytes: 4 },
   // One number a round: the winner's dominance. The side that lost reads 0.
-  dominance:    { rows: ['dom'],                       bytes: 9    },
+  dominance:    { rows: ['dom'], entry: ['domv'],      bytes: 9    },
+  // One small integer per kill, aligned with `kt` (killMatrix.js): why the
+  // victim died and the mirror of it for the killer. Read with `kills`.
+  killReasons:  { rows: ['kr'], entry: ['kxv', 'krv'], bytes: 24   },
+  // Actions per minute (apm.js): per player, actions and tenths of a second
+  // alive, before kills, before the death and in duels, and the keyboard's
+  // share of the time alive.
+  apm:          { rows: ['ap'], entry: ['apv'],        bytes: 400  },
   roles:        { rows: [], entry: ['roles'],          bytes: 55   }
 });
 
@@ -127,7 +134,11 @@ export const COLUMN_PRESETS = Object.freeze({
     'utility',
     'awpHold',
     // The same table's Dom and Dom W.
-    'dominance'
+    'dominance',
+    // The KD Matrix chapter and the Kill / Death rating columns.
+    'killReasons',
+    // The table's APM columns.
+    'apm'
   ],
   /** Rating plus every Premium metric column the Database table adds. */
   full: [...COLUMN_GROUP_IDS],

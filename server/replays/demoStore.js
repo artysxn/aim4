@@ -36,6 +36,7 @@ import { fileURLToPath } from 'node:url';
 /** Request-path decompression goes to the threadpool, never the main loop. */
 const zstdDecompress = promisify(zlib.zstdDecompress);
 import { collectRounds, sortRounds } from '../../src/replays/shared/roundFilter.js';
+import { buildRoundIndexAsync } from '../../src/replays/shared/roundIndex.js';
 import { readHeader, sliceStride } from '../../src/replays/shared/tickFormat.js';
 import { encodePacked } from '../../src/replays/shared/tickPacked.js';
 import {
@@ -106,6 +107,22 @@ export function userKey(raw) {
 export const userDir = (user) => path.join(ROOT, userKey(user));
 const demosDir = (user) => path.join(userDir(user), 'demos');
 const roundsDir = (user) => path.join(userDir(user), 'rounds');
+/**
+ * The pattern index's per-round sidecars (patternIndex.js). Kept out of the
+ * rounds folder so nothing that walks round files ever trips over them.
+ */
+export const patternsDir = (user) => path.join(userDir(user), 'patterns');
+
+/**
+ * Bumped after anything here rewrites or deletes round files, and whenever
+ * the demo list is invalidated (which is how a parse worker's writes are
+ * announced). Caches derived from round files compare it instead of stat-ing
+ * every file on every read.
+ */
+let roundWriteGen = 0;
+export function roundWriteGeneration() {
+  return roundWriteGen;
+}
 export const uploadsDir = (user) => path.join(userDir(user), 'uploads');
 /**
  * Attached voice comms. Defined here with the other library folders rather
@@ -533,6 +550,7 @@ export async function writeMaterialized(user, record, files) {
       throw new Error(`Package is missing ticks for ${stem}.`);
     }
   }
+  roundWriteGen++;
 
   await writeRecord(user, { ...record, id: demoId });
   return record;
@@ -559,11 +577,15 @@ const recordListCache = new Map();
 const RECORD_LIST_TTL_MS = 30 * 1000;
 /** Drop the cached listing and storage totals for one library, or for all. */
 export function invalidateDemoList(user = undefined) {
+  roundWriteGen++;
   if (user === undefined) {
     recordListCache.clear();
     usageCache.clear();
     gifBytesCache.clear();
     roundNamesCache.clear();
+    // A directory walk still running started before this change: it must not
+    // land in the cache. (The round index keys on the names themselves.)
+    roundNamesInflight.clear();
     return;
   }
   const key = userKey(user);
@@ -571,6 +593,7 @@ export function invalidateDemoList(user = undefined) {
   usageCache.delete(key);
   gifBytesCache.delete(key);
   roundNamesCache.delete(key);
+  roundNamesInflight.delete(key);
 }
 
 /**
@@ -1053,6 +1076,7 @@ export async function writeRoundMeta(user, stem, meta) {
     zlib.zstdCompressSync(Buffer.from(JSON.stringify(meta)))
   );
   await fsp.rm(path.join(dir, `${stem}.json`), { force: true });
+  roundWriteGen++;
 }
 
 /**
@@ -1069,6 +1093,7 @@ async function writeRoundTicks(user, stem, ticks) {
     Buffer.from(sliceStride(raw, COARSE_STRIDE))
   );
   await fsp.rm(path.join(dir, `${stem}.bin`), { force: true });
+  roundWriteGen++;
 }
 
 /**
@@ -1101,37 +1126,94 @@ export async function writeRound(user, demoId, round, extra = {}) {
 const roundNamesCache = new Map();
 const ROUND_NAMES_TTL_MS = 5 * 60 * 1000;
 
+/**
+ * Directory reads in flight, so the requests a filter burst fires together
+ * share one walk of a six-figure directory instead of each starting their own.
+ * @type {Map<string, Promise<string[]>>}
+ */
+const roundNamesInflight = new Map();
+
 /** Names only. This is what makes filtering cheap. Treat the array as read-only. */
 export async function listRoundNames(user) {
   const key = userKey(user);
   const hit = roundNamesCache.get(key);
   if (hit && hit.expires > Date.now()) return hit.names;
-  const files = await listFiles(roundsDir(user));
-  const stems = new Set();
-  for (const f of files) {
-    // Meta is the round's existence: a stem with only a tick file is a partial
-    // write, and the collector has nothing to filter it on anyway.
-    if (f.endsWith('.json') || f.endsWith('.json.zst')) stems.add(f.split('.')[0]);
-  }
-  const names = [...stems];
-  roundNamesCache.set(key, { names, expires: Date.now() + ROUND_NAMES_TTL_MS });
-  return names;
+  const pending = roundNamesInflight.get(key);
+  if (pending) return pending;
+  const job = (async () => {
+    const files = await listFiles(roundsDir(user));
+    const stems = new Set();
+    for (const f of files) {
+      // Meta is the round's existence: a stem with only a tick file is a partial
+      // write, and the collector has nothing to filter it on anyway.
+      if (f.endsWith('.json') || f.endsWith('.json.zst')) stems.add(f.split('.')[0]);
+    }
+    const names = [...stems];
+    // An invalidation that landed while this walk ran made it stale already;
+    // serve it to the callers that asked, but do not cache it.
+    if (roundNamesInflight.get(key) === job) {
+      roundNamesCache.set(key, { names, expires: Date.now() + ROUND_NAMES_TTL_MS });
+    }
+    return names;
+  })().finally(() => {
+    if (roundNamesInflight.get(key) === job) roundNamesInflight.delete(key);
+  });
+  roundNamesInflight.set(key, job);
+  return job;
 }
 
 /**
  * The collector: filter a whole library by name, fast, then hand back just
  * the matches for the client to load lazily.
  *
- * Chunked, because "fast" stopped being true at library scale: collectRounds
- * is pure string parsing per name, and one pass over a six-figure rounds
- * directory was a measured ~60-90 ms with the loop held the whole way — per
- * request, on an endpoint the demo browser hits on every filter change. The
- * slices keep the same names order and the same limit semantics; the yields
- * between them are where every other request gets to run.
+ * The names are parsed once per change of the round list into a round index
+ * (src/replays/shared/roundIndex.js) rather than once per query: a query for a
+ * team or a player used to parse all ~160k names to find a few dozen rounds,
+ * a measured ~200 ms with the loop held in 15k slices. The index walks only the
+ * rows that can match, and compileQuery still judges each one, so the answer
+ * is the old collector's, row for row (roundIndex.test.js holds it to that).
+ *
+ * @type {Map<string, { names: string[], ready: Promise<object> }>}
  */
-const COLLECT_CHUNK = 15_000;
+const roundIndexCache = new Map();
+const INDEX_CHUNK = 15_000;
 
-export async function findRounds(user, query = {}, opts = {}) {
+function sameNames(a, b) {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+/**
+ * The round index for one library, built on first use after its names change.
+ * Concurrent callers share one build; it parses in slices with a yield between
+ * each, so a rebuild after an upload never holds the loop for long.
+ */
+export async function roundIndexFor(user) {
+  const names = await listRoundNames(user);
+  const key = userKey(user);
+  const hit = roundIndexCache.get(key);
+  // A TTL expiry or an invalidation for some other reason (a record edit, a
+  // GIF) re-reads the directory and usually finds exactly the same names.
+  if (hit && sameNames(hit.names, names)) {
+    hit.names = names;
+    return hit.ready;
+  }
+  const ready = buildRoundIndexAsync(names, {
+    chunk: INDEX_CHUNK,
+    pause: () => new Promise(setImmediate)
+  });
+  roundIndexCache.set(key, { names, ready });
+  ready.catch(() => {
+    if (roundIndexCache.get(key)?.ready === ready) roundIndexCache.delete(key);
+  });
+  return ready;
+}
+
+/** The pre-index collector. Kept as the fallback if an index cannot be built. */
+const COLLECT_CHUNK = 15_000;
+async function scanRounds(user, query, opts) {
   const names = await listRoundNames(user);
   const limit = opts.limit ?? Infinity;
   const out = [];
@@ -1145,6 +1227,57 @@ export async function findRounds(user, query = {}, opts = {}) {
     if (i + COLLECT_CHUNK < names.length) await new Promise(setImmediate);
   }
   return sortRounds(out);
+}
+
+/**
+ * The first `limit` matches in directory order, sorted by map, round, id.
+ * Same contract as ever.
+ */
+export async function findRounds(user, query = {}, opts = {}) {
+  let index;
+  try {
+    index = await roundIndexFor(user);
+  } catch (err) {
+    console.warn('[rounds] index build failed, scanning instead:', err?.message || err);
+    return scanRounds(user, query, opts);
+  }
+  return index.find(query, { limit: opts.limit }).rounds;
+}
+
+/**
+ * The same search with the extras the index makes cheap.
+ *
+ * @param {object} query
+ * @param {{
+ *   limit?: number,
+ *   offset?: number,
+ *   sorted?: boolean,
+ *   facets?: boolean,
+ *   visible?: (index: object) => ((row: number) => boolean) | null
+ * }} [opts]
+ *   `visible` is asked once per query for a row predicate, so the caller can
+ *   memoize per demo against this exact index.
+ * @returns {Promise<{ rounds: object[], matched: number|null, offset: number, facets?: object }>}
+ *   `matched` counts every match the caller may see, before the limit; null on
+ *   the scan fallback, which cannot know it.
+ */
+export async function findRoundsPage(user, query = {}, opts = {}) {
+  let index;
+  try {
+    index = await roundIndexFor(user);
+  } catch (err) {
+    console.warn('[rounds] index build failed, scanning instead:', err?.message || err);
+    const rounds = await scanRounds(user, query, opts);
+    const visible = opts.visible?.(null);
+    return { rounds: visible ? rounds.filter((r) => visible(r)) : rounds, matched: null, offset: 0 };
+  }
+  return index.find(query, {
+    limit: opts.limit,
+    offset: opts.offset,
+    sorted: opts.sorted,
+    facets: opts.facets,
+    visible: opts.visible ? opts.visible(index) : null
+  });
 }
 
 export async function readRoundMeta(user, file) {
@@ -1695,6 +1828,12 @@ export async function deleteDemo(user, id) {
   for (const f of await listFiles(dir)) {
     if (f.includes(`~${demoId}.`)) await fsp.rm(path.join(dir, f), { force: true });
   }
+  // The pattern index's sidecars for those rounds.
+  const pdir = patternsDir(user);
+  for (const f of await listFiles(pdir)) {
+    if (f.includes(`~${demoId}.`)) await fsp.rm(path.join(pdir, f), { force: true });
+  }
+  roundWriteGen++;
   // Again, after the round files are gone: a round listing rebuilt between the
   // two would otherwise cache the deleted names for the TTL.
   invalidateDemoList(user);
