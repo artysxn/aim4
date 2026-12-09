@@ -1104,7 +1104,7 @@ export function initReplaysView({ auth = null, escapeHtml, pathForPage = null, o
    * what turns the live scoreboard and the coach on, and a link that opened the
    * same rounds without it would look identical and quietly lack both.
    */
-  async function openDemoById(id, { announce = false, round = 0, moment = null, cuts = null } = {}) {
+  async function openDemoById(id, { announce = false, round = 0, moment = null, cuts = null, start3d = false } = {}) {
     const demo = await findDemo(id);
     if (!demo) {
       // A click in the library can only miss on a demo that just went away; a
@@ -1125,7 +1125,7 @@ export function initReplaysView({ auth = null, escapeHtml, pathForPage = null, o
       list,
       'timeline',
       `${demo.team1?.name || 'Team 1'} vs ${demo.team2?.name || 'Team 2'}`,
-      { statsDemoId: demo.id, startAt: startFile ? { ...(moment || {}), file: startFile } : null, cuts }
+      { statsDemoId: demo.id, startAt: startFile ? { ...(moment || {}), file: startFile } : null, cuts, start3d }
     );
     return true;
   }
@@ -4539,7 +4539,8 @@ export function initReplaysView({ auth = null, escapeHtml, pathForPage = null, o
       teamOptions: focus.teamOptions || [],
       statsDemoId: focus.statsDemoId || '',
       startAt: focus.startAt || null,
-      startCuts: focus.cuts || null
+      startCuts: focus.cuts || null,
+      start3d: !!focus.start3d
     });
   }
 
@@ -5149,7 +5150,14 @@ export function initReplaysView({ auth = null, escapeHtml, pathForPage = null, o
     setSubpage('stats', { push: true });
   }
 
-  async function playAnalyticsRounds(files, title) {
+  /**
+   * @param {string[]} files
+   * @param {string} title
+   * @param {{ cuts?: { who: object, kind: string, at?: object } }} [opts]
+   *   cuts: play only some of one player's kills or deaths (killCuts.js), as a
+   *   Database type share does
+   */
+  async function playAnalyticsRounds(files, title, opts = {}) {
     const list = [...new Set((files || []).map((f) => String(f || '').trim()).filter(Boolean))];
     if (!list.length) return;
     const rounds = [];
@@ -5162,7 +5170,7 @@ export function initReplaysView({ auth = null, escapeHtml, pathForPage = null, o
       setStatus('Those rounds are not in this library.', true);
       return;
     }
-    launchViewer(rounds, 'timeline', title || `${rounds.length} rounds`);
+    launchViewer(rounds, 'timeline', title || `${rounds.length} rounds`, { cuts: opts?.cuts || null });
   }
 
   function openAnalyticsPage() {
@@ -5185,9 +5193,9 @@ export function initReplaysView({ auth = null, escapeHtml, pathForPage = null, o
    * by number, which the match's round list turns into the file; old round=
    * links name the file itself.
    */
-  async function openViewerLink(link) {
+  async function openViewerLink(link, { start3d = false } = {}) {
     if (link.kind === 'demo') {
-      await openDemoById(link.demoId, { announce: true, round: link.round, moment: link.moment });
+      await openDemoById(link.demoId, { announce: true, round: link.round, moment: link.moment, start3d });
       return;
     }
     let file = link.file;
@@ -5631,7 +5639,8 @@ export function initReplaysView({ auth = null, escapeHtml, pathForPage = null, o
           const link = readViewerLink(params);
           if (link && link.key !== openedRound) {
             openedRound = link.key;
-            void openViewerLink(link);
+            // v=3d: open in 3D (a practice match from Map Practice).
+            void openViewerLink(link, { start3d: params.v === '3d' });
           }
         }
       }

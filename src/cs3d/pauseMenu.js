@@ -4,7 +4,7 @@
 // to Map Practice. Settings write the same store the trainer uses.
 // ---------------------------------------------------------------------------
 
-import { RESOLUTIONS, clampResolutionDim } from '../core/SettingsManager.js';
+import { RESOLUTIONS, clampResolutionDim, DEFAULTS, VOLUME_MIN, VOLUME_MAX } from '../core/SettingsManager.js';
 import { SENSITIVITY_DEFAULT } from '../utils/MathUtils.js';
 import { icon } from '../ui/icons.js';
 
@@ -90,6 +90,7 @@ export function createPauseMenu({
       <div class="c3-pause-seg" role="tablist">
         <button type="button" class="is-on" data-tab="game">Game</button>
         <button type="button" data-tab="crosshair">Crosshair</button>
+        <button type="button" data-tab="audio">Audio</button>
       </div>
       <div class="c3-pause-pane" data-pane="game">
         <label class="c3-pause-row"><span>Sensitivity</span>
@@ -108,6 +109,10 @@ export function createPauseMenu({
           </label>
         </div>
         <label class="c3-pause-check"><input type="checkbox" data-set="rawInput"> Raw input</label>
+      </div>
+      <div class="c3-pause-pane" data-pane="audio" hidden>
+        ${row('vol.master', 'Master', VOLUME_MIN, VOLUME_MAX, 1)}
+        ${row('vol.game', 'Game', VOLUME_MIN, VOLUME_MAX, 1)}
       </div>
       <div class="c3-pause-pane" data-pane="crosshair" hidden>
         <div class="c3-pause-xh">
@@ -156,7 +161,14 @@ export function createPauseMenu({
     if (next === 'import') {
       $('[data-import]')?._aim4Import?.show?.();
     }
-    if (next === 'duels') syncDuels();
+    if (next === 'duels') {
+      // Opening the window shows the size that is running. After that the
+      // choice is yours: taking it from the duel on every refresh put the
+      // highlight straight back on "1 bot" whatever was clicked.
+      const d = getDuel?.() || null;
+      if (d?.active) duelSize = d.size;
+      syncDuels();
+    }
     const tools = $('[data-tools]');
     if (tools) tools.hidden = next !== 'root';
     syncTools();
@@ -172,11 +184,12 @@ export function createPauseMenu({
   /** The Duels window, from the duel's own state. */
   function syncDuels() {
     const d = getDuel?.() || null;
-    if (d?.active) duelSize = d.size;
     el.querySelectorAll('[data-size]').forEach((n) => n.classList.toggle('is-on', Number(n.dataset.size) === duelSize));
     const status = $('[data-duel-status]');
     if (status) {
-      const text = d ? [d.active ? `Won ${d.score.won}, lost ${d.score.lost}` : '', d.status].filter(Boolean).join('. ') : '';
+      const text = d
+        ? [d.active ? `Won ${d.score.won}, lost ${d.score.lost}. First to ${d.firstTo || 21}` : '', d.status].filter(Boolean).join('. ')
+        : '';
       status.textContent = text;
       status.hidden = !text;
     }
@@ -214,6 +227,12 @@ export function createPauseMenu({
     $('[data-set="resolutionHeight"]').value = s.resolutionHeight ?? RESOLUTIONS[s.resolution]?.size?.[1] ?? 1080;
     customRow().hidden = resKey !== 'custom';
     $('[data-set="rawInput"]').checked = s.rawInput !== false;
+    const audio = s.audio || {};
+    for (const k of ['master', 'game']) {
+      const v = Number.isFinite(Number(audio[k])) ? Number(audio[k]) : DEFAULTS.audio[k];
+      $(`[data-set="vol.${k}"]`).value = v;
+      $(`[data-out="vol.${k}"]`).textContent = String(v);
+    }
     $('[data-set="xh.color"]').value = xh.color || '#f52525';
     $('[data-set="xh.innerGap"]').value = xh.innerGap;
     $('[data-out="xh.innerGap"]').textContent = String(xh.innerGap);
@@ -281,6 +300,21 @@ export function createPauseMenu({
     }
     if (key === 'rawInput') {
       patch((d) => { d.rawInput = !!raw; });
+      return;
+    }
+    if (key.startsWith('vol.')) {
+      // The same store and keys as the site's Audio tab: master scales
+      // everything, game is Map Practice (and the aim trainer). The page
+      // follows the change through settings' onChange (main.js).
+      const field = key.slice(4);
+      const n = Number(raw);
+      if (!Number.isFinite(n)) return;
+      const v = Math.min(VOLUME_MAX, Math.max(VOLUME_MIN, Math.round(n)));
+      patch((d) => {
+        d.audio = { ...(d.audio || {}), [field]: v };
+      });
+      const out = $(`[data-out="${key}"]`);
+      if (out) out.textContent = String(v);
       return;
     }
     if (key.startsWith('xh.')) {

@@ -55,8 +55,13 @@ import {
   playerMatchColumns,
   teamMatchColumns,
   omitPlayerTeamColumn,
-  statsTableHtml
+  statsTableHtml,
+  typeGroupColumn
 } from './statsTables.js';
+import { REASON_IDS, rowTypeMoments } from '../shared/killMatrix.js';
+import { DEATH_REASONS, REASON_TEXT } from '../shared/killReasons.js';
+import { roundNumberOf } from '../shared/viewerLink.js';
+import { TYPE_GROUP_MAX, TYPE_GROUP_MIN, reasonName, typeGroupKey, typeGroupLabel, typeGroupName } from './typeGroups.js';
 import {
   etaLabel,
   setSpinnerLabel,
@@ -94,7 +99,10 @@ import {
 import {
   disabledStatsColumns,
   onStatsColumnsChange,
-  setDisabledStatsColumns
+  onTypeGroupsChange,
+  setDisabledStatsColumns,
+  setStatsTypeGroups,
+  statsTypeGroups
 } from './columnPrefs.js';
 import { mbIcon, mbSummary, mbWrap } from '../../icons/menubuttons.js';
 import { buyMenuHtml, buySummaryInner, mapCountHtml, mapEmptyClass } from '../../ui/controls.js';
@@ -105,7 +113,7 @@ import { placeRankMenu, rankFilterHtml, syncRankSummary } from '../shared/vrsRan
  *   escapeHtml: (s: string) => string,
  *   onViewChange?: (state: object) => void,
  *   onDetailChange?: (detail: null | { kind: 'player'|'team', id?: string, name?: string, label: string }) => void,
- *   onPlayRounds?: (files: string[], title: string) => void | Promise<void>
+ *   onPlayRounds?: (files: string[], title: string, opts?: { cuts?: object }) => void | Promise<void>
  * }} deps
  */
 /**
@@ -443,6 +451,10 @@ export function createStatsPanel({
   let columnsOpen = false;
   /** Table column keys currently switched off, per table. */
   let hiddenCols = hiddenColumnKeys(disabledStatsColumns());
+  /** Kill and death type groups (typeGroups.js), one column each. */
+  let typeGroups = statsTypeGroups();
+  /** The types picked in the Columns picker for the next group, per side. */
+  const groupDraft = { death: new Set(), kill: new Set() };
   /** Search lives inline in the head pill; only its suggestion menu opens. */
   let searchQuery = '';
   let searchMenuOpen = false;
@@ -811,10 +823,64 @@ export function createStatsPanel({
     }
   }
 
+  /** The next group's picked types, as its menu's label. */
+  function groupDraftLabel(side) {
+    const picked = REASON_IDS.filter((id) => groupDraft[side].has(id));
+    if (!picked.length) return side === 'kill' ? 'Group kill types' : 'Group death types';
+    return picked.map((id) => REASON_TEXT[id]?.short || id).join(' + ');
+  }
+
+  /** A Types section's groups: one row each, then the picker for a new one. */
+  function typeGroupsHtml(side) {
+    const mine = typeGroups.filter((g) => g.side === side);
+    const rows = mine
+      .map(
+        (g) => `<div class="st-columns-group">
+          <span class="st-columns-name">${escapeHtml(typeGroupLabel(g))}</span>
+          <span class="st-columns-about">${escapeHtml(typeGroupName(g))}</span>
+          <button type="button" class="st-columns-remove" data-st-group-remove="${escapeHtml(
+            typeGroupKey(g)
+          )}" title="Remove this column" aria-label="Remove this column">${mbIcon('close', 16)}</button>
+        </div>`
+      )
+      .join('');
+    const opts = DEATH_REASONS.map(
+      (r) => `<label class="st-round-opt">
+        <input type="checkbox" data-st-group-pick="${side}" value="${escapeHtml(r.id)}" ${
+          groupDraft[side].has(r.id) ? 'checked' : ''
+        } />
+        <span>${escapeHtml(reasonName(r.id, side))}</span>
+      </label>`
+    ).join('');
+    const ready = groupDraft[side].size >= TYPE_GROUP_MIN && typeGroups.length < TYPE_GROUP_MAX;
+    return `<div class="st-columns-groups">
+      ${rows}
+      <div class="st-columns-builder">
+        <details class="st-round-multi st-columns-pick" data-st-group-menu="${side}">
+          <summary class="site-select st-round-select">${mbSummary(
+            'menu',
+            `<span data-st-group-label="${side}">${escapeHtml(groupDraftLabel(side))}</span>`
+          )}</summary>
+          <div class="st-round-menu st-columns-pick-menu" role="group">${opts}</div>
+        </details>
+        <button type="button" class="btn btn-sm" data-st-group-add="${side}" ${ready ? '' : 'disabled'}>Add column</button>
+      </div>
+    </div>`;
+  }
+
+  /** Keep the open picker's new-group label and Add button in step with the picks. */
+  function syncGroupDraft(side) {
+    const label = columnsEl?.querySelector(`[data-st-group-label="${side}"]`);
+    if (label) label.textContent = groupDraftLabel(side);
+    const add = columnsEl?.querySelector(`[data-st-group-add="${side}"]`);
+    if (add) add.disabled = !(groupDraft[side].size >= TYPE_GROUP_MIN && typeGroups.length < TYPE_GROUP_MAX);
+  }
+
   function renderColumnsPanel() {
     if (!columnsEl) return;
     const off = new Set(disabledStatsColumns());
-    const section = (title, table, infos) => `
+    const scrollTop = columnsEl.scrollTop;
+    const section = (title, table, infos, extra = '') => `
       <div class="st-columns-section">
         <h4 class="st-columns-title">${escapeHtml(title)}</h4>
         ${infos
@@ -828,6 +894,7 @@ export function createStatsPanel({
             </label>`;
           })
           .join('')}
+        ${extra}
       </div>`;
     columnsEl.innerHTML = `
       <div class="st-columns-head">
@@ -843,7 +910,8 @@ export function createStatsPanel({
         section(
           f.title,
           'players',
-          PLAYER_COLUMN_INFO.filter((info) => info.family === f.id)
+          PLAYER_COLUMN_INFO.filter((info) => info.family === f.id),
+          f.id === 'deathTypes' ? typeGroupsHtml('death') : f.id === 'killTypes' ? typeGroupsHtml('kill') : ''
         )
       ).join('')}
       ${section('Teams', 'teams', TEAM_COLUMN_INFO)}`;
@@ -861,6 +929,30 @@ export function createStatsPanel({
         setDisabledStatsColumns([...next]);
       });
     });
+    columnsEl.querySelectorAll('[data-st-group-pick]').forEach((box) => {
+      box.addEventListener('change', () => {
+        const side = box.dataset.stGroupPick === 'kill' ? 'kill' : 'death';
+        if (box.checked) groupDraft[side].add(box.value);
+        else groupDraft[side].delete(box.value);
+        syncGroupDraft(side);
+      });
+    });
+    columnsEl.querySelectorAll('[data-st-group-add]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const side = btn.dataset.stGroupAdd === 'kill' ? 'kill' : 'death';
+        const reasons = REASON_IDS.filter((id) => groupDraft[side].has(id));
+        if (reasons.length < TYPE_GROUP_MIN) return;
+        groupDraft[side].clear();
+        setStatsTypeGroups([...typeGroups, { side, reasons }]);
+      });
+    });
+    columnsEl.querySelectorAll('[data-st-group-remove]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const key = btn.dataset.stGroupRemove;
+        setStatsTypeGroups(typeGroups.filter((g) => typeGroupKey(g) !== key));
+      });
+    });
+    columnsEl.scrollTop = scrollTop;
   }
 
   /**
@@ -884,9 +976,15 @@ export function createStatsPanel({
     if (reset) reset.disabled = off.size === 0;
   }
 
+  /** A type group's column whose group was removed. */
+  function goneGroupKey(key) {
+    if (!/^(death|kill)Group_/.test(String(key || ''))) return false;
+    return !typeGroups.some((g) => typeGroupKey(g) === key);
+  }
+
   /** Keep the sort on a column that is still visible. */
   function repairSortForHidden() {
-    if (hiddenCols.players.has(sort.players.key)) {
+    if (hiddenCols.players.has(sort.players.key) || goneGroupKey(sort.players.key)) {
       sort.players = {
         key: hiddenCols.players.has('rating') ? 'rounds' : 'rating',
         dir: 'desc'
@@ -898,7 +996,11 @@ export function createStatsPanel({
         dir: 'desc'
       };
     }
-    if (detail && detailSort && hiddenCols[detail.kind === 'team' ? 'teams' : 'players'].has(detailSort.key)) {
+    if (
+      detail &&
+      detailSort &&
+      (hiddenCols[detail.kind === 'team' ? 'teams' : 'players'].has(detailSort.key) || goneGroupKey(detailSort.key))
+    ) {
       detailSort = { key: 'date', dir: 'desc' };
     }
   }
@@ -915,8 +1017,25 @@ export function createStatsPanel({
     if (
       payload &&
       !libraryStreaming &&
-      !peekStatsCache(scope.demos || null, databaseColumnGroups(disabledStatsColumns()))
+      !peekStatsCache(scope.demos || null, dataGroups())
     ) {
+      void load(viewState());
+      return;
+    }
+    void scheduleRender({ rebuildFilters: false });
+  });
+
+  /** The data groups a payload must carry: the columns that are on, and the type groups. */
+  function dataGroups() {
+    return databaseColumnGroups(disabledStatsColumns(), { typeGroups: typeGroups.length > 0 });
+  }
+
+  const detachTypeGroups = onTypeGroupsChange((next) => {
+    typeGroups = next;
+    repairSortForHidden();
+    if (columnsOpen) renderColumnsPanel();
+    // The first group can need the kill reasons a raw payload never carried.
+    if (payload && !libraryStreaming && !peekStatsCache(scope.demos || null, dataGroups())) {
       void load(viewState());
       return;
     }
@@ -2172,6 +2291,118 @@ export function createStatsPanel({
     await onPlayRounds(files, playerRoundsTitle({ id, name }));
   }
 
+  /** Rounds one type link plays, newest first: past this it gets long, and so does the watching. */
+  const TYPE_WATCH_ROUNDS = 60;
+
+  /** A kill or death type share (one type or a group) as a link to those kills or deaths. */
+  function typeShareCell(c, r, detailRows) {
+    const text = escapeHtml(c.cell(r));
+    const pid = String((detailRows ? detail?.id : r.id) || '');
+    const demoId = detailRows ? String(r.demoId || '') : '';
+    if (!(c.get(r) > 0) || !pid || (detailRows && !demoId)) return text;
+    const name = String((detailRows ? detail?.label : r.name) || pid);
+    const noun = c.typeSide === 'kill' ? 'kills' : 'deaths';
+    return `<span class="st-link st-types-open" role="link" tabindex="0" data-st-types="${
+      c.typeSide === 'kill' ? 'kill' : 'death'
+    }" data-st-types-reasons="${escapeHtml(c.typeReasons.join(','))}" data-st-types-player="${escapeHtml(
+      pid
+    )}" data-st-types-name="${escapeHtml(name)}"${
+      demoId ? ` data-st-types-demo="${escapeHtml(demoId)}"` : ''
+    } title="Watch these ${noun}">${text}</span>`;
+  }
+
+  /**
+   * The player's kills or deaths of these types in the loaded rounds, under
+   * the same filters as the table: the walk statsMath counts them with
+   * (rowTypeMoments), so the share and what it plays agree. Newest match first.
+   *
+   * @returns {Array<{ file: string, t: number }>}  `t` in seconds after freeze end
+   */
+  function collectTypeMoments({ id, side, reasons, demoId = '' }) {
+    if (!payload || !id) return [];
+    const zoneFiles = zoneActive() && zoneLast?.has(id) ? new Set(zoneLast.get(id).files) : null;
+    const { players, demos } = indexMaps(payload);
+    const active = roundsFilterForPlayer();
+    const found = [];
+    for (const row of allRows(payload)) {
+      if (!row.p || !row.p[id]) continue;
+      if (demoId && String(row.d) !== demoId) continue;
+      const file = String(row.f || '').trim();
+      if (!file) continue;
+      const team = players.get(`${row.d}:${id}`)?.team;
+      if (!team) continue;
+      if (zoneFiles) {
+        if (!zoneFiles.has(file)) continue;
+      } else if (!rowPasses(row, active, team, players, demos)) continue;
+      if (lockedTeamName) {
+        const demo = demos.get(row.d);
+        const displayName = team === 1 ? demo?.name1 : demo?.name2;
+        if (!demo || teamNameKey(displayName) !== teamNameKey(lockedTeamName)) continue;
+      }
+      const { kills, death } = rowTypeMoments(row, id);
+      const list = side === 'kill' ? kills : death ? [death] : [];
+      const when = Number(demos.get(row.d)?.uploadedAt) || 0;
+      for (const m of list) {
+        if (reasons.has(REASON_IDS[m.reason])) found.push({ file, t: m.t, when, d: String(row.d) });
+      }
+    }
+    found.sort(
+      (a, b) =>
+        b.when - a.when ||
+        a.d.localeCompare(b.d) ||
+        roundNumberOf(a.file) - roundNumberOf(b.file) ||
+        a.t - b.t
+    );
+    return found;
+  }
+
+  /** Play a type share's kills or deaths: only those moments, newest rounds first. */
+  async function openTypeMoments(link) {
+    if (!onPlayRounds || !link || selectionInside(link)) return;
+    const side = link.dataset.stTypes === 'kill' ? 'kill' : 'death';
+    const reasons = new Set(String(link.dataset.stTypesReasons || '').split(',').filter(Boolean));
+    const id = String(link.dataset.stTypesPlayer || '').trim();
+    if (!id || !reasons.size) return;
+    const name = String(link.dataset.stTypesName || id).trim() || id;
+    if (link.classList.contains('is-busy')) return;
+    link.classList.add('is-busy');
+    try {
+      // Server mode holds no rounds: pull them once, as the R count does.
+      if (!payload) {
+        const wasBusy = bodyEl.getAttribute('aria-busy');
+        try {
+          await ensurePayload();
+        } catch {
+          return;
+        } finally {
+          if (wasBusy === null) bodyEl.removeAttribute('aria-busy');
+          else bodyEl.setAttribute('aria-busy', wasBusy);
+        }
+        if (!payload) return;
+      }
+      const moments = collectTypeMoments({ id, side, reasons, demoId: link.dataset.stTypesDemo || '' });
+      const files = [];
+      const at = {};
+      for (const m of moments) {
+        if (!at[m.file]) {
+          if (files.length >= TYPE_WATCH_ROUNDS) continue;
+          files.push(m.file);
+          at[m.file] = [];
+        }
+        at[m.file].push(Math.round(m.t * 10));
+      }
+      if (!files.length) return;
+      const what = REASON_IDS.filter((r) => reasons.has(r))
+        .map((r) => reasonName(r, side))
+        .join(' + ');
+      await onPlayRounds(files, `${name} \u00b7 ${what}`, {
+        cuts: { who: { id, name }, kind: side === 'kill' ? 'kills' : 'deaths', at }
+      });
+    } finally {
+      link.classList.remove('is-busy');
+    }
+  }
+
   function teamRoundWrCell(r) {
     const col = TEAM_COLUMNS.find((c) => c.key === 'roundWinrate');
     const text = col ? col.cell(r) : '—';
@@ -2199,6 +2430,12 @@ export function createStatsPanel({
     if (rLink && onPlayRounds) {
       e.preventDefault();
       void openPlayerRounds(rLink);
+      return;
+    }
+    const tLink = e.target.closest('[data-st-types]');
+    if (tLink && onPlayRounds) {
+      e.preventDefault();
+      void openTypeMoments(tLink);
       return;
     }
     // Names are plain links; the browser (and site.js) owns them. The one
@@ -2288,6 +2525,12 @@ export function createStatsPanel({
     if (rLink && e.target === rLink && onPlayRounds) {
       e.preventDefault();
       void openPlayerRounds(rLink);
+      return;
+    }
+    const tLink = e.target.closest?.('[data-st-types]');
+    if (tLink && e.target === tLink && onPlayRounds) {
+      e.preventDefault();
+      void openTypeMoments(tLink);
     }
     // Name links are anchors: Enter already activates them.
   });
@@ -2960,7 +3203,7 @@ export function createStatsPanel({
         const named = data.find((r) => r.name);
         if (named?.name) detail.label = named.name;
       }
-      const cols = dropHiddenColumns(playerMatchColumns(), hiddenCols.players);
+      const cols = currentDetailCols();
       // The per-match table is one view of a player; the profile is the whole
       // of them. Linked from here because this is where someone already is
       // when they start asking about a person rather than a match.
@@ -3241,7 +3484,7 @@ export function createStatsPanel({
     setSpinnerLabel(bodyEl, 'Loading rounds…');
     try {
       const res = await getStatsPayload(scope.demos || null, {
-        columns: databaseColumnGroups(disabledStatsColumns()),
+        columns: dataGroups(),
         onProgress: (p) => {
           if (token !== loadToken) return;
           noteLibraryProgress({ loaded: p?.libraryLoaded, total: p?.libraryTotal });
@@ -3303,7 +3546,35 @@ export function createStatsPanel({
       ? playerColumnsWithRoles(mode)
       : { columns: PLAYER_COLUMNS, fixedCount: PLAYER_FIXED_BASE.length };
     if (omitTeamColumn) cols = omitPlayerTeamColumn(cols);
-    return dropHiddenColumns(cols, hiddenCols.players);
+    return withTypeColumns(dropHiddenColumns(cols, hiddenCols.players));
+  }
+
+  /**
+   * The type group columns, after the kill and death types that are on (or
+   * the K/D ratings, or else at the end), and every type share a link that
+   * plays those kills or deaths.
+   *
+   * @param {{ columns: object[], fixedCount: number }} cols
+   * @param {{ detailRows?: boolean }} [opts]  rows are one player's matches
+   */
+  function withTypeColumns(cols, { detailRows = false } = {}) {
+    let columns = cols.columns;
+    if (typeGroups.length) {
+      const ordered = [
+        ...typeGroups.filter((g) => g.side === 'death'),
+        ...typeGroups.filter((g) => g.side === 'kill')
+      ].map(typeGroupColumn);
+      let at = -1;
+      columns.forEach((c, i) => {
+        if (c.typeSide || c.key === 'killRating' || c.key === 'deathRating') at = i;
+      });
+      const cut = at >= cols.fixedCount ? at + 1 : columns.length;
+      columns = [...columns.slice(0, cut), ...ordered, ...columns.slice(cut)];
+    }
+    if (onPlayRounds) {
+      columns = columns.map((c) => (c.typeSide ? { ...c, html: (r) => typeShareCell(c, r, detailRows) } : c));
+    }
+    return { ...cols, columns };
   }
 
   /** Team columns minus the ones switched off (same set for the map variant). */
@@ -3315,7 +3586,7 @@ export function createStatsPanel({
   function currentDetailCols() {
     return detail?.kind === 'team'
       ? dropHiddenColumns(teamMatchColumns(), hiddenCols.teams)
-      : dropHiddenColumns(playerMatchColumns(), hiddenCols.players);
+      : withTypeColumns(dropHiddenColumns(playerMatchColumns(), hiddenCols.players), { detailRows: true });
   }
 
   /** Render the two tables straight from server rows. */
@@ -4341,7 +4612,7 @@ export function createStatsPanel({
         // Only the groups the enabled columns and the filters read. With
         // everything on this still drops the groups no Database column uses
         // (phase, held guns); every column switched off shrinks it further.
-        columns: databaseColumnGroups(disabledStatsColumns()),
+        columns: dataGroups(),
         onProgress: (p) => {
           if (token !== loadToken) return;
           // Demo-by-demo inside the page in flight, so the hover count moves
@@ -4451,7 +4722,7 @@ export function createStatsPanel({
     setLibraryLoading(true);
     try {
       const res = await getStatsPayload(scope.demos || null, {
-        columns: databaseColumnGroups(disabledStatsColumns()),
+        columns: dataGroups(),
         onProgress: (p) => {
           if (token !== loadToken) return;
           noteLibraryProgress({ loaded: p?.libraryLoaded, total: p?.libraryTotal });
@@ -4516,6 +4787,7 @@ export function createStatsPanel({
     getDetail: () => detail,
     destroy() {
       detachColumnPrefs();
+      detachTypeGroups();
       setLibraryLoading(false);
       setLibraryRetry(false);
       if (usePageHead && pageHeadEl) {

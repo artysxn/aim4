@@ -16,6 +16,14 @@ import { flagEmoji } from '../lib/countries.js';
 import { listAccountReplays } from '../lib/replayStore.js';
 import { supabaseConfigured } from '../lib/supabase.js';
 import { isKillLeaderboardScenario } from '../scenarios/leaderboardConfig.js';
+import {
+  deletePracticeDemo,
+  listPracticeDemos,
+  practicePackageUrl,
+  practiceViewerHref,
+  savePracticeDemo
+} from '../replays/practiceDemos.js';
+import { icon } from '../ui/icons.js';
 
 /**
  * @param {{
@@ -110,6 +118,79 @@ export function initReplayViewerView({ auth, escapeHtml, openSelf = null }) {
       : `<p class="view-empty">${viewingOther ? 'No replays yet.' : 'No replays yet.'}</p>`;
   }
 
+  // ---- Map Practice duel matches (src/replays/practiceDemos.js) ------------------
+
+  function practiceRow(d, saved) {
+    const score = d.score ? `${d.score.team1 ?? 0}:${d.score.team2 ?? 0}` : '';
+    const mode = d.practice?.mode || '';
+    const when = d.uploadedAt ? new Date(d.uploadedAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '';
+    const name = [mode, d.mapName || d.map || ''].filter(Boolean).join(' ');
+    const n = d.roundCount || 0;
+    const meta = [score, `${n} ${n === 1 ? 'round' : 'rounds'}`, when].filter(Boolean).join(' · ');
+    const id = escapeHtml(d.id);
+    return `<div class="rvw-replay-row rvw-pd-row" data-pd="${id}">
+      <span class="rvw-pd-text">
+        <span class="rvw-replay-name">${escapeHtml(name || 'Duels')}${saved ? '' : ' <span class="rvw-pd-tag">Not saved</span>'}</span>
+        <span class="rvw-pd-meta">${escapeHtml(meta)}</span>
+      </span>
+      <span class="rvw-replay-btns">
+        <a class="ds-btn is-primary" href="${escapeHtml(practiceViewerHref(d.id))}">${icon('3d', { size: 18 })}<span>Watch in 3D</span></a>
+        ${saved ? '' : `<button type="button" class="ds-btn" data-pd-act="save">${icon('save', { size: 18 })}<span>Save</span></button>`}
+        <a class="ds-btn ds-btn-icon" href="${escapeHtml(practicePackageUrl(d.id))}" download="${id}.aim4replay" title="Download" aria-label="Download">${icon('cloud-download', { size: 18 })}</a>
+        ${saved ? `<button type="button" class="ds-btn ds-btn-icon" data-pd-act="delete" title="Delete" aria-label="Delete">${icon('delete', { size: 18 })}</button>` : ''}
+      </span>
+    </div>`;
+  }
+
+  /** The Practice demos section, after whatever else the page shows. */
+  async function appendPractice(seq) {
+    let data = null;
+    try {
+      data = await listPracticeDemos();
+    } catch {
+      return;
+    }
+    if (seq !== loadSeq) return;
+    const saved = data?.demos || [];
+    const unsaved = data?.unsaved || [];
+    if (!saved.length && !unsaved.length && !data?.writable) return;
+    root.querySelector('[data-practice]')?.remove();
+    const section = document.createElement('section');
+    section.className = 'rvw-section';
+    section.dataset.practice = '1';
+    const rows = [...unsaved.map((d) => practiceRow(d, false)), ...saved.map((d) => practiceRow(d, true))];
+    section.innerHTML = `<h3 class="rvw-section-title">Practice demos</h3>${
+      rows.length ? `<div class="rvw-replays">${rows.join('')}</div>` : '<p class="view-empty">No practice demos yet.</p>'
+    }`;
+    section.addEventListener('click', async (e) => {
+      const btn = e.target.closest('[data-pd-act]');
+      const row = btn?.closest('[data-pd]');
+      if (!btn || !row || btn.disabled) return;
+      const id = row.dataset.pd;
+      // Delete asks twice: the second click on the same button does it.
+      if (btn.dataset.pdAct === 'delete' && !btn.classList.contains('is-primary')) {
+        btn.classList.add('is-primary');
+        btn.classList.remove('ds-btn-icon');
+        btn.innerHTML = `${icon('delete', { size: 18 })}<span>Delete</span>`;
+        return;
+      }
+      btn.disabled = true;
+      try {
+        if (btn.dataset.pdAct === 'save') await savePracticeDemo(id);
+        else await deletePracticeDemo(id);
+      } catch (err) {
+        btn.disabled = false;
+        btn.title = err?.message || 'Failed';
+        return;
+      }
+      void appendPractice(loadSeq);
+    });
+    // First under the profile's name: these are what this page is opened for.
+    const head = root.querySelector('.rvw-head');
+    if (head) head.after(section);
+    else root.appendChild(section);
+  }
+
   async function render(userId, fallbackName = 'Player') {
     const seq = ++loadSeq;
     const selfId = auth?.user?.id || null;
@@ -126,6 +207,7 @@ export function initReplayViewerView({ auth, escapeHtml, openSelf = null }) {
       root.querySelector('#rvw-signin')?.addEventListener('click', () => {
         document.getElementById('side-account-btn')?.click();
       });
+      void appendPractice(seq);
       return;
     }
 
@@ -184,9 +266,11 @@ export function initReplayViewerView({ auth, escapeHtml, openSelf = null }) {
         if (openSelf) openSelf();
         else render(selfId, auth?.displayName || 'Player');
       });
+      if (!viewingOther) void appendPractice(seq);
     } catch (err) {
       if (seq !== loadSeq) return;
       root.innerHTML = `<p class="view-empty">${escapeHtml(err.message || 'Could not load profile.')}</p>`;
+      if (!viewingOther) void appendPractice(seq);
     }
   }
 

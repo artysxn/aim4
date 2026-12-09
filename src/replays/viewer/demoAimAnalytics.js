@@ -9,6 +9,7 @@
 //
 //   camera      the watched player's eye and view angles, per tick
 //   targets     the living enemies, each a sphere over the upper body and head
+//               (the drawn optimal path ends elsewhere: aimPointAt)
 //   clicks      the player's gun shots: the first bullet of every burst (a
 //               spray is one decision, not ten), plus the bullet that killed
 //   visibility  the map itself (a ray through the pack's collision) and smokes
@@ -182,8 +183,110 @@ export function demoReplay({ sample, slot, playerId, enemySlots, firstTick, last
       const s = sample(ent.id, demoTickAt(tf), scratchE);
       if (!s || !s.alive || !(s.health > 0) || !Number.isFinite(s.x)) return null;
       return { x: s.x, y: s.z + eyeHeightOf(s) - TARGET_BELOW_EYE, z: -s.y, radius: TARGET_RADIUS };
+    },
+    /** The body itself: feet (scene frame), eye height, and the way it faces (Source yaw, degrees). */
+    sampleEntityBody(ent, tf) {
+      const s = sample(ent.id, demoTickAt(tf), scratchE);
+      if (!s || !s.alive || !(s.health > 0) || !Number.isFinite(s.x)) return null;
+      return { x: s.x, y: s.z, z: -s.y, eye: eyeHeightOf(s), yaw: Number(s.yaw) || 0 };
     }
   };
+}
+
+// ---- where the optimal path ends ---------------------------------------------
+//
+// The line is drawn to where the shot should go, not to the middle of the
+// analysis's target sphere: the head when the head is in sight; when only
+// part of the body is (a shoulder past a corner, legs under a ledge), the
+// point of that part closest to the cover hiding the rest, which is where the
+// rest of them comes out. Found on a grid of points over the body, the cover
+// edge then bisected to within a unit or so.
+
+/** The head's centre above the eye line and ahead of the spine (duelHitboxes.js, the agent's head capsule). */
+export const HEAD_UP = 2.5;
+export const HEAD_FWD = 1.5;
+/** Halvings from a grid point in sight toward its nearest hidden one. */
+const EDGE_STEPS = 4;
+/** Degrees off the crosshair past which an enemy is not looked for. */
+const AIM_SEARCH_DEG = 100;
+/** Demo ticks between traces of the aim point (31 ms at 64 tick). */
+export const AIM_STRIDE = 2;
+
+/**
+ * Points over a body with this eye height, as { lat, h, fwd, coarse }: units
+ * sideways across the line of sight, up from the feet, forward along the way
+ * it faces. The head's own centre is not in it (it is tested first); the
+ * coarse ones are tested before the rest, so a body wholly out of sight costs
+ * a few rays rather than all of them.
+ */
+export function bodyGrid(eye) {
+  const k = eye / EYE_STAND;
+  const rows = [
+    [eye + HEAD_UP, HEAD_FWD, [-3, 3], [-3, 3]],
+    [eye - 5, 0.5, [0], []],
+    [eye - 10, 0, [-10, -5, 0, 5, 10], [-10, 10]],
+    [eye - 17 * k, 0, [-8, -4, 0, 4, 8], [0]],
+    [eye - 27 * k, 0, [-6, -3, 0, 3, 6], []],
+    [eye - 35 * k, 0, [-7, -3.5, 0, 3.5, 7], [-7, 7]],
+    [20 * k, 0, [-6, -2, 2, 6], [-2, 2]],
+    [8, 0, [-6, -2, 2, 6], [-6, 6]]
+  ];
+  const out = [];
+  for (const [h, fwd, lats, coarse] of rows) for (const lat of lats) out.push({ lat, h, fwd, coarse: coarse.includes(lat) });
+  return out;
+}
+
+/** Units: a grid point in sight this close to a hidden one is on the cover's edge (the grid's widest step). */
+const EDGE_NEAR = 12.5;
+
+/**
+ * Of a body's grid points in sight, the one on the cover's edge: of the ones
+ * next to a hidden point, the highest (nearest the head, which is where a
+ * player aims), then the one nearest its hidden neighbour, then the middle.
+ * With none next to one, simply the nearest. Returns it and that neighbour.
+ */
+export function edgePoint(seen, hidden) {
+  const rows = [];
+  for (const v of seen) {
+    let d = Infinity;
+    let near = null;
+    for (const b of hidden) {
+      const e = Math.hypot(v.lat - b.lat, v.h - b.h);
+      if (e < d) {
+        d = e;
+        near = b;
+      }
+    }
+    if (near) rows.push({ v, d, near });
+  }
+  if (!rows.length) return null;
+  const onEdge = rows.filter((r) => r.d <= EDGE_NEAR);
+  const pool = onEdge.length ? onEdge : rows;
+  pool.sort((a, b) => {
+    if (onEdge.length && Math.abs(a.v.h - b.v.h) > 0.5) return b.v.h - a.v.h;
+    if (Math.abs(a.d - b.d) > 0.5) return a.d - b.d;
+    return Math.abs(a.v.lat) - Math.abs(b.v.lat);
+  });
+  return { seen: pool[0].v, hidden: pool[0].near };
+}
+
+/**
+ * A body point (bodyGrid's { lat, h, fwd }) in the scene frame, for an eye at
+ * `eye`: sideways is across the line from that eye, flat.
+ */
+export function bodyPoint(b, eye, p) {
+  const dx = b.x - eye[0];
+  const dz = b.z - eye[2];
+  const L = Math.hypot(dx, dz) || 1;
+  const lx = -dz / L;
+  const lz = dx / L;
+  // Source yaw on the ground is (cos, sin); the scene's z is Source -y.
+  const r = (b.yaw * Math.PI) / 180;
+  const fx = Math.cos(r);
+  const fz = -Math.sin(r);
+  const lat = p.lat || 0;
+  const fwd = p.fwd || 0;
+  return [b.x + lx * lat + fx * fwd, b.y + p.h, b.z + lz * lat + fz * fwd];
 }
 
 /** Smoke columns standing at a demo tick, Source x/y. */
@@ -222,7 +325,7 @@ export function throughSmoke(x0, y0, x1, y1, smokes) {
  * translation extractor does not take them for copy.
  */
 const PRIVATE = new Set(
-  Object.keys({ replay: 0, totalTicks: 0, tickRate: 0, _boundaries: 0, _shots: 0, _deadAt: 0, _see: 0, _sight: 0, _entById: 0, _snaps: 0, _flashEvents: 0 })
+  Object.keys({ replay: 0, totalTicks: 0, tickRate: 0, _boundaries: 0, _shots: 0, _deadAt: 0, _see: 0, _sight: 0, _entById: 0, _snaps: 0, _flashEvents: 0, _aimAt: 0 })
 );
 
 /**
@@ -313,6 +416,91 @@ export class DemoAimAnalytics extends ReplayAnalytics {
       return { ent: c.ent, aim: c.aim, angle: c.angle, dist: c.dist, camPos, fwd };
     }
     return null;
+  }
+
+  /**
+   * Where the optimal path ends at a demo tick, or null with nobody in
+   * sight: the nearest enemy to the crosshair with any of them in sight, at
+   * the head when that is, else at the edge of the part that is (see
+   * bodyGrid). Traced every AIM_STRIDE demo ticks; between, it rides the body.
+   *
+   * @returns {null | { x: number, y: number, z: number, part: 'head'|'edge', id: number }}
+   */
+  aimPointAt(demoTick) {
+    const r = this.replay;
+    if (!r.sampleEntityBody) return null;
+    const d = Math.floor(demoTick + 1e-6);
+    // Traced every AIM_STRIDE demo ticks (a hidden body costs ten rays or
+    // so); in between, the point rides the body.
+    const was = this._aimAt;
+    if (!was || d < was.tick || d - was.tick >= AIM_STRIDE) this._aimAt = { tick: d, hit: this._findAim(d) };
+    const hit = this._aimAt.hit;
+    if (!hit) return null;
+    const tf = r.analysisTickAt(demoTick);
+    const ent = this._entById.get(hit.id);
+    const b = ent && !this._isEntityDead(ent, tf) ? r.sampleEntityBody(ent, tf) : null;
+    if (!b) return null;
+    const cam = r.sampleCamera(tf);
+    const p = bodyPoint(b, [cam.px, cam.py, cam.pz], hit);
+    return { x: p[0], y: p[1], z: p[2], part: hit.part, id: hit.id };
+  }
+
+  _findAim(demoTick) {
+    const r = this.replay;
+    const tf = r.analysisTickAt(demoTick);
+    const cam = r.sampleCamera(tf);
+    const eye = [cam.px, cam.py, cam.pz];
+    const cp = Math.cos(cam.pitch);
+    const fwd = [-Math.sin(cam.yaw) * cp, Math.sin(cam.pitch), -Math.cos(cam.yaw) * cp];
+    const cands = [];
+    for (const ent of r.entities) {
+      if (this._isEntityDead(ent, tf)) continue;
+      const b = r.sampleEntityBody(ent, tf);
+      if (!b) continue;
+      const tx = b.x - eye[0];
+      const ty = b.y + b.eye * 0.6 - eye[1];
+      const tz = b.z - eye[2];
+      const dist = Math.hypot(tx, ty, tz);
+      if (dist < 1e-6) continue;
+      const angle = Math.acos(Math.max(-1, Math.min(1, (fwd[0] * tx + fwd[1] * ty + fwd[2] * tz) / dist))) * (180 / Math.PI);
+      if (angle <= AIM_SEARCH_DEG) cands.push({ id: ent.id, b, angle });
+    }
+    cands.sort((a, b) => a.angle - b.angle);
+    for (const c of cands) {
+      const hit = this._aimOn(c.id, c.b, eye, demoTick);
+      if (hit) return hit;
+    }
+    return null;
+  }
+
+  /** The aim point on one body, or null with none of it in sight. */
+  _aimOn(id, b, eye, demoTick) {
+    const see = (p) => !this._see || !!this._see(eye, bodyPoint(b, eye, p), demoTick);
+    const head = { lat: 0, h: b.eye + HEAD_UP, fwd: HEAD_FWD };
+    if (see(head)) return { id, ...head, part: 'head' };
+    const grid = bodyGrid(b.eye);
+    let any = false;
+    for (const p of grid) {
+      if (!p.coarse) continue;
+      p.vis = see(p);
+      any ||= p.vis;
+    }
+    if (!any) return null;
+    for (const p of grid) if (!p.coarse) p.vis = see(p);
+    const edge = edgePoint(
+      grid.filter((p) => p.vis),
+      [head, ...grid.filter((p) => !p.vis)]
+    );
+    if (!edge) return null;
+    // Halve the way to the hidden point: the last one in sight is the edge.
+    let lo = edge.seen;
+    let hi = edge.hidden;
+    for (let i = 0; i < EDGE_STEPS && hi; i++) {
+      const mid = { lat: (lo.lat + hi.lat) / 2, h: (lo.h + hi.h) / 2, fwd: (lo.fwd + hi.fwd) / 2 };
+      if (see(mid)) lo = mid;
+      else hi = mid;
+    }
+    return { id, lat: lo.lat, h: lo.h, fwd: lo.fwd, part: 'edge' };
   }
 
   _appendFlickTrail(from, to, steps) {

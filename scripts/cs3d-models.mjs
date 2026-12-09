@@ -122,6 +122,13 @@ const CLIP_SETS = [
     // Flinches and the jump additives are delta clips for a later blend layer.
     select: /^(death_[a-z_]+|defuse\/defuse_(crouch_)?(enter|loop)_(rifle|pistol|knife)|flashed|flashed_crouch)$/
   },
+  // Hit reactions, from the same folder as the deaths. Every one is an OFFSET
+  // over whatever the body is doing (rotations near identity, positions near
+  // zero, starting at the jolt and easing back to nothing), one per place a
+  // bullet can land and per side it came from: `flinch_head` is from the
+  // front, `_left` / `_right` / `_rear` the other three, and `_pistol` /
+  // `_knife` the same reaction for those holds (bare is the rifle's).
+  { key: 'flinch', res: 'animation/anims/world/shared/', strip: null, additive: true, select: /^flinch_[a-z_]+$/ },
   { key: 'c4', res: 'animation/anims/world/equipment/c4/', strip: /_c4$/, select: /^(idle|idle_crouch|draw|draw_crouch|planting|planting_crouch)$/ },
   // Grenades have no locomotion of their own (the graph runs pistol legs under
   // a grenade upper body); these are the hold / pin / throw clips.
@@ -839,7 +846,19 @@ async function packClipSet(set) {
       const s = ch.getSampler();
       const inArr = s.getInput().getArray();
       const outArr = s.getOutput().getArray();
-      if (pathName === 'translation') {
+      if (set.additive) {
+        // An offset clip: a channel that never leaves "no offset" (zero
+        // position, identity rotation) moves nothing and is not kept.
+        let nothing = true;
+        const n = pathName === 'rotation' ? 4 : 3;
+        for (let i = 0; i < outArr.length && nothing; i += n) {
+          if (Math.abs(outArr[i]) > 1e-3 || Math.abs(outArr[i + 1]) > 1e-3 || Math.abs(outArr[i + 2]) > 1e-3) nothing = false;
+        }
+        if (nothing) {
+          dropped++;
+          continue;
+        }
+      } else if (pathName === 'translation') {
         const rest = target.getTranslation();
         let still = true;
         for (let i = 0; i < outArr.length && still; i += 3) {
@@ -902,7 +921,7 @@ async function packClipSet(set) {
   console.log(
     `  ${set.key}: ${clips.length} clips, ${skeletonBones} bones, ${kept} channels (${dropped} rest translations dropped) → ${fmtMB(glb.length)}${gaits ? `; authored u/s: ${gaits}` : ''}`
   );
-  return { file, bytes: glb.length, clips, gaitSpeed };
+  return { file, bytes: glb.length, clips, gaitSpeed, ...(set.additive ? { additive: true } : {}) };
 }
 
 // ---- verify ------------------------------------------------------------------
@@ -971,6 +990,24 @@ async function main() {
   }
   await MeshoptEncoder.ready;
   await fsp.mkdir(PACK_DIR, { recursive: true });
+
+  // `--only <set>`: one clip set into the pack that is already there, models
+  // and the other sets left exactly as they are.
+  const only = opt('--only');
+  if (only) {
+    const set = CLIP_SETS.find((s) => s.key === only);
+    const manifestFile = path.join(PACK_DIR, 'manifest.json');
+    if (!set) fail(`--only ${only}: no such clip set (${CLIP_SETS.map((s) => s.key).join(', ')})`);
+    if (!fs.existsSync(manifestFile)) fail('--only needs a pack to add to; run without it first');
+    const manifest = JSON.parse(await fsp.readFile(manifestFile, 'utf8'));
+    const r = await packClipSet(set);
+    if (!r) fail(`--only ${only}: nothing packed`);
+    manifest.anims[set.key] = r;
+    manifest.generated = new Date().toISOString();
+    await fsp.writeFile(manifestFile, JSON.stringify(manifest, null, 1));
+    console.log(`${TAG}: ${set.key} added to ${path.relative(ROOT, PACK_DIR)} (local only, not in git)`);
+    return;
+  }
 
   console.log(`${TAG}: packing → ${path.relative(ROOT, PACK_DIR)}`);
   const models = {};

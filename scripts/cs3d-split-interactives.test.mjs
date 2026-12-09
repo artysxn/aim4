@@ -5,8 +5,10 @@ import {
   doorLeafFits,
   claimRadiusFor,
   hullSlack,
-  primMayContainHull
+  primMayContainHull,
+  setOwnIndices
 } from './cs3d-split-interactives.mjs';
+import { Document } from '@gltf-transform/core';
 import { DOOR_LEAF_RADIUS, DOOR_LEAF_SPAN } from '../shared/sim3d/interactives.js';
 
 assert.equal(claimRadiusFor('door'), DOOR_LEAF_RADIUS);
@@ -47,6 +49,24 @@ assert.ok(60 < DOOR_LEAF_SPAN && 110 < DOOR_LEAF_SPAN);
   const elsewhere = { min: [-2000, -2000, 0], max: [-1500, -1500, 100] };
   assert.equal(primMayContainHull(elsewhere, hull), false, 'a distant tile is not walked');
   assert.equal(claimFitsHull(wallTile, hull), false, 'claiming the whole tile is still rejected');
+}
+
+{
+  // The packer gives every two-triangle panel on Mirage ONE index list. Cutting
+  // the glass pane out of its own panel must not empty the 46 painted doors and
+  // windows that draw with the same list.
+  const doc = new Document();
+  const quad = doc.createAccessor().setType('SCALAR').setArray(new Uint32Array([0, 1, 2, 0, 2, 3]));
+  const pane = doc.createPrimitive().setIndices(quad);
+  const door = doc.createPrimitive().setIndices(quad);
+  const own = setOwnIndices(pane, quad, new Uint32Array(0));
+  assert.equal(pane.getIndices().getCount(), 0, 'the pane is cut');
+  assert.equal(door.getIndices().getCount(), 6, 'the door that shared its index list is not');
+  assert.notEqual(own, quad);
+  const alone = doc.createAccessor().setType('SCALAR').setArray(new Uint32Array([0, 1, 2, 0, 2, 3]));
+  const wall = doc.createPrimitive().setIndices(alone);
+  assert.equal(setOwnIndices(wall, alone, new Uint32Array([0, 1, 2])), alone, 'an unshared list is cut in place');
+  assert.equal(wall.getIndices().getCount(), 3);
 }
 
 console.log('cs3d-split-interactives: ok');

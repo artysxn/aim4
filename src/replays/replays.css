@@ -11837,15 +11837,21 @@ table.rp-mine-table td.rp-mine-match {
   white-space: nowrap;
 }
 
-/* Timeline: bottom-right of the map, clear of the round strip below it.
-   The extra -50px drops the legend off the right roster. */
-.rv-timeline > .rv-keys {
-  right: 16px;
-  bottom: calc(var(--rv-chrome-h, 60px) + var(--rv-keys-inset, 10px) - 50px);
-  z-index: 6;
-  /* It still lands on the roster in 3D and on shorter windows, and text printed
-     over text reads as neither. A click dismisses it. */
-  background: rgba(12, 12, 12, 0.94);
+/* Timeline: a menu over the info button in the map's bottom right corner,
+   opening the way the 3D settings beside it do. */
+.rv-viewmode .rv-keys-pop,
+.rv-viewmode .rv-keys-pop:hover {
+  right: 0;
+  bottom: calc(100% + 10px);
+  z-index: 12;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: var(--ds-pop);
+  box-shadow: var(--ds-shadow);
+  max-height: min(560px, calc(100vh - 220px));
+  overflow-y: auto;
+  scrollbar-width: thin;
+  cursor: default;
 }
 
 /* ---- Two-handle range slider (lib/rangeSlider.js) ------------------------ */

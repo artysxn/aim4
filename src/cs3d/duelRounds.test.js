@@ -8,8 +8,10 @@ import {
   equalGuns,
   gunClass,
   killGroups,
+  recordedReaction,
   standingSmokes,
-  tickTrack
+  tickTrack,
+  TYPICAL_PACE
 } from './duelRounds.js';
 
 // ---- a hand-made round ---------------------------------------------------------
@@ -28,7 +30,7 @@ const players = [
   { id: 'E', name: 'echo', team: 1, slot: 4 }
 ];
 
-function makeRound({ kills, damage = [], grenades = [], blind = null, victimGun = 2 }) {
+function makeRound({ kills, damage = [], grenades = [], shots = [], blind = null, victimGun = 2 }) {
   const buf = new ArrayBuffer(totalBytes(TICKS));
   const view = new DataView(buf);
   writeHeader(view, { tickCount: TICKS, firstTick: FIRST, stride: 1, tickRate: RATE, playerCount: 5 });
@@ -63,7 +65,7 @@ function makeRound({ kills, damage = [], grenades = [], blind = null, victimGun 
     freezeEndTick: FIRST,
     players,
     weapons: WEAPONS,
-    events: { kills, damage, grenades }
+    events: { kills, damage, grenades, shots }
   };
   return { meta, ticks: { header: readHeader(view), view } };
 }
@@ -92,7 +94,7 @@ assert.equal(equalGuns('glock', 'glock'), false, 'pistols are not a duel gun');
 // ---- groups --------------------------------------------------------------------
 const K1 = FIRST + 64 * 14; // A is at y = 1400
 const K2 = K1 + 64 * 3;
-const K3 = K2 + 64 * 4;
+const K3 = K2 + 64 * 2;
 const three = [kill(K1, 'A', 'B'), kill(K2, 'A', 'C'), kill(K3, 'A', 'D')];
 {
   const { meta } = makeRound({ kills: three });
@@ -122,6 +124,59 @@ const three = [kill(K1, 'A', 'B'), kill(K2, 'A', 'C'), kill(K3, 'A', 'D')];
   assert.equal(killGroups(m, 1).length, 0);
   const far = [kill(K1, 'A', 'B'), kill(K1 + 64 * 20, 'A', 'C')];
   assert.equal(killGroups(makeRound({ kills: far }).meta, 2).length, 0);
+  // In quick succession: every kill within KILL_GAP of the one before, not
+  // just the whole lot inside a window. A triple gets a little longer.
+  const slow = [kill(K1, 'A', 'B'), kill(K1 + 64 * 2, 'A', 'C'), kill(K1 + 64 * 7, 'A', 'D')];
+  assert.equal(killGroups(makeRound({ kills: slow }).meta, 3).length, 0, 'five seconds to the third is a hunt');
+  assert.equal(killGroups(makeRound({ kills: slow }).meta, 2).length, 1, 'the first two are a double');
+  const steady = [kill(K1, 'A', 'B'), kill(K1 + 64 * 4, 'A', 'C'), kill(K1 + 64 * 8, 'A', 'D')];
+  assert.equal(killGroups(makeRound({ kills: steady }).meta, 3).length, 1, 'four seconds apart is still a triple');
+  assert.equal(killGroups(makeRound({ kills: steady }).meta, 2).length, 0, 'but not a double');
+}
+
+// ---- the pace each of them had --------------------------------------------------
+// They come into each other's sight when A passes y = 1000: row 641.
+{
+  const SIGHT = FIRST + 641;
+  const shot = (row, player, weapon = 'ak47') => ({ tick: FIRST + row, player, weapon });
+  const shots = [
+    shot(600, 'A'), // before sight: a pre-fire into the wall times nothing
+    shot(660, 'A'), // A answers B 19 ticks after sight
+    shot(700, 'B', 'm4a1_silencer'), // B is slow
+    shot(641 + 64 * 2, 'D', 'm4a1_silencer') // D two seconds later: holding, not a reaction
+  ];
+  const { meta, ticks } = makeRound({ kills: three, shots });
+  const track = tickTrack(meta, ticks);
+  const [g] = killGroups(meta, 3);
+  const start = duelStartTick(g, track, meta, sight);
+  const a = recordedReaction(meta, track, sight, 'A', 'B', start, K1);
+  assert.ok(Math.abs(a.ttfs - (660 - 641) / RATE) < 1e-9, `A: from sight to the shot (${a.ttfs})`);
+  // A faces north; B is 200 to the left and 1000 ahead: about 11 degrees.
+  assert.ok(a.angle > 10 && a.angle < 12.5, `A had to turn ${a.angle.toFixed(1)} deg`);
+  assert.ok(Math.abs(recordedReaction(meta, track, sight, 'B', 'A', start, K1).ttfs - (700 - 641) / RATE) < 1e-9);
+  assert.equal(recordedReaction(meta, track, sight, 'C', 'A', start, K2), null, 'C never fired');
+  assert.equal(recordedReaction(meta, track, sight, 'D', 'A', start, K3), null, 'two seconds is not a reaction');
+  assert.equal(recordedReaction(meta, track, null, 'A', 'B', start, K1), null, 'no sight test, no pace');
+  assert.ok(SIGHT > start);
+
+  const setup = duelSetup(g, { meta, track, sight });
+  const [pb, pc, pd] = setup.bots.map((b) => b.pace);
+  assert.equal(pb.own, true, 'B plays at its own pace');
+  assert.ok(Math.abs(pb.ttfs - (700 - 641) / RATE) < 1e-9);
+  // C and D never answered: the fight's pace, the mean of A's and B's.
+  assert.equal(pc.own, false);
+  assert.ok(Math.abs(pc.ttfs - ((660 - 641) / RATE + (700 - 641) / RATE) / 2) < 1e-9, `fight pace ${pc.ttfs}`);
+  assert.deepEqual(pd, pc);
+  // Swapped, the bot is A, at A's pace.
+  const one = killGroups(meta, 1).find((x) => x.victims[0] === 'B');
+  const swapped = duelSetup(one, { meta, track, sight, swap: true });
+  assert.equal(swapped.bots[0].id, 'A');
+  assert.equal(swapped.bots[0].pace.own, true);
+  assert.ok(Math.abs(swapped.bots[0].pace.ttfs - (660 - 641) / RATE) < 1e-9);
+  // Nobody fired: the library's typical pace.
+  const quiet = makeRound({ kills: three });
+  const qs = duelSetup(killGroups(quiet.meta, 3)[0], { meta: quiet.meta, track: tickTrack(quiet.meta, quiet.ticks), sight });
+  assert.ok(qs.bots.every((b) => b.pace.typical && b.pace.ttfs === TYPICAL_PACE.ttfs && b.pace.angle === TYPICAL_PACE.angle));
 }
 
 // ---- the setup -------------------------------------------------------------------

@@ -50,6 +50,8 @@ import {
 } from './shapeFilters.js';
 import { createRangeSlider } from '../../lib/rangeSlider.js';
 import { hasRoundLibrary, roundTypeRows } from './roundLibrary.js';
+import { QUERY_ROLES_MAX, parseRoleKey, queryRoleOptions, roleKeyName, sanitizeRoleKeys } from '../roles/queryRoles.js';
+import { payloadHasRoles } from '../roles/assignRoles.js';
 import { mbIcon, mbSummary, mbWrap } from '../../icons/menubuttons.js';
 import {
   etaLabel,
@@ -654,14 +656,28 @@ export function createAnalyticsPanel({ escapeHtml, onPlayRounds }) {
   //
   // It reads "NAVI" or "jcobbb, frozen & 2 more" (as many names as fit). It
   // opens into what is picked, each a click away from leaving, and a search
-  // that adds a team or players. The open query is the one it edits.
+  // that adds a team, players or roles. The open query is the one it edits.
+  // A role names whoever held it in each match (queryRoles.js); with the
+  // team, that team's player in the role.
 
-  /** What the open query's WHO names: its team first, then its players. */
+  /** A role as the open query reads it: no side when the query has one. */
+  function roleName(key, q) {
+    const k = parseRoleKey(key);
+    return k && q?.side && k.side === q.side ? k.label : roleKeyName(key);
+  }
+
+  /** What the open query's WHO names: its team first, then roles, then players. */
   function whoPicks(q) {
     const out = [];
     if (q?.team) out.push({ kind: 'team', key: q.team, label: teamByKey(q.team)?.name || q.team });
+    for (const key of q?.roles || []) out.push({ kind: 'role', key, label: roleName(key, q) });
     for (const id of q?.players || []) out.push({ kind: 'player', key: id, label: playerById(id)?.name || id });
     return out;
+  }
+
+  /** The icon of a WHO pick. */
+  function whoIcon(kind) {
+    return kind === 'team' ? 'groups' : kind === 'role' ? 'team-positions' : 'person';
   }
 
   /** "a, b & c", or "a, b & 2 more" once the rest no longer fit. */
@@ -700,11 +716,11 @@ export function createAnalyticsPanel({ escapeHtml, onPlayRounds }) {
   function whoHtml(q) {
     const picks = whoPicks(q);
     const n = picks.length;
-    const kind = !n ? 'everyone' : q.team && !q.players?.length ? 'team' : n === 1 ? 'person' : 'groups';
+    const kind = !n ? 'everyone' : n === 1 ? whoIcon(picks[0].kind) : 'groups';
     const rows = picks
       .map(
         (p) => `<button type="button" class="an-who-row" data-remove-who="${escapeHtml(`${p.kind}|${p.key}`)}" title="Remove">
-          ${icon(p.kind === 'team' ? 'groups' : 'person', { size: 16, cls: 'an-who-kind' })}<span>${escapeHtml(
+          ${icon(whoIcon(p.kind), { size: 16, cls: 'an-who-kind' })}<span>${escapeHtml(
             p.label
           )}</span>${icon('close', { size: 16, cls: 'an-who-x' })}
         </button>`
@@ -723,8 +739,8 @@ export function createAnalyticsPanel({ escapeHtml, onPlayRounds }) {
             : mbWrap(
                 'search',
                 `<input type="search" class="site-input" id="an-subject-search"
-                placeholder="Add a team or players" spellcheck="false" autocomplete="off"
-                value="${escapeHtml(subjectSearch)}" aria-label="Add a team or players" />`
+                placeholder="Add a team, players or roles" spellcheck="false" autocomplete="off"
+                value="${escapeHtml(subjectSearch)}" aria-label="Add a team, players or roles" />`
               )
         }
         <div class="an-who-suggest" id="an-subject-menu" hidden></div>
@@ -751,16 +767,28 @@ export function createAnalyticsPanel({ escapeHtml, onPlayRounds }) {
   }
 
   /**
-   * Suggestions under the search: teams and players matching what was typed,
-   * or the teams while nothing is picked yet. A team names the side of the
-   * round the query is about; players name who in it.
-   * @returns {{ kind: 'team'|'player', key: string, label: string, sub?: string }[]}
+   * Suggestions under the search: teams, roles and players matching what was
+   * typed, or the teams and roles while nothing is picked yet. A team names
+   * the side of the round the query is about; roles and players name who in it.
+   * Roles only once the library has them, and those of the query's side.
+   * @returns {{ kind: 'team'|'role'|'player', key: string, label: string, sub?: string }[]}
    */
   function subjectSuggestions(q) {
     const typed = subjectSearch.trim().toLowerCase();
     const picked = new Set(q?.players || []);
     const out = [];
     if (typed || !whoPicks(q).length) {
+      // Roles first: a handful, where twelve teams would push them out of
+      // sight. With no side, the five tactical ones until something is typed.
+      if (state.map && payloadHasRoles(payload) && (q?.roles?.length || 0) < QUERY_ROLES_MAX) {
+        const pickedRoles = new Set(q?.roles || []);
+        for (const r of queryRoleOptions(state.map, q?.side || '')) {
+          const label = roleName(r.key, q);
+          if (pickedRoles.has(r.key)) continue;
+          if (typed ? !label.toLowerCase().includes(typed) : !q?.side && !r.tactical) continue;
+          out.push({ kind: 'role', key: r.key, label });
+        }
+      }
       const teamHits = teams
         .filter((t) => t.key !== q?.team)
         .filter((t) => !typed || t.name.toLowerCase().includes(typed) || t.key.includes(typed))
@@ -793,16 +821,17 @@ export function createAnalyticsPanel({ escapeHtml, onPlayRounds }) {
       return;
     }
     const row = (o) => `<button type="button" class="an-who-add" data-pick-who="${escapeHtml(`${o.kind}|${o.key}`)}">
-        ${icon(o.kind === 'team' ? 'groups' : 'person', { size: 18, cls: 'mb-icon' })}
+        ${icon(whoIcon(o.kind), { size: 18, cls: 'mb-icon' })}
         <span class="an-who-add-name">${escapeHtml(o.label)}</span>
         ${o.sub ? `<span class="an-who-add-sub">${escapeHtml(o.sub)}</span>` : ''}
         ${icon('add', { size: 18, cls: 'an-who-plus' })}
       </button>`;
     const teamRows = opts.filter((o) => o.kind === 'team').map(row).join('');
+    const roleRows = opts.filter((o) => o.kind === 'role').map(row).join('');
     const playerRows = opts.filter((o) => o.kind === 'player').map(row).join('');
-    menu.innerHTML = `${teamRows ? `<p class="an-who-group">Teams</p>${teamRows}` : ''}${
-      playerRows ? `<p class="an-who-group">Players</p>${playerRows}` : ''
-    }`;
+    menu.innerHTML = `${roleRows ? `<p class="an-who-group">Roles</p>${roleRows}` : ''}${
+      teamRows ? `<p class="an-who-group">Teams</p>${teamRows}` : ''
+    }${playerRows ? `<p class="an-who-group">Players</p>${playerRows}` : ''}`;
   }
 
   const BUY_OPTIONS = Object.entries(ECONOMIES).map(([code, e]) => [code, e.label || economyLabel(Number(code))]);
@@ -968,6 +997,7 @@ export function createAnalyticsPanel({ escapeHtml, onPlayRounds }) {
     if (q.feature === 'map_control') return 0;
     const set = [
       q.team,
+      q.roles?.length,
       q.players?.length,
       q.side,
       q.feature === 'player_in' && q.count >= 2,
@@ -2532,9 +2562,10 @@ export function createAnalyticsPanel({ escapeHtml, onPlayRounds }) {
     if (sideBtn) {
       const v = sideBtn.dataset.qSide;
       q.side = q.side === v ? '' : v;
-      // Round calls are named per side.
+      // Round calls are named per side, and so are roles but the AWPer's.
       q.roundOwn = [];
       q.roundOpp = [];
+      if (q.roles) q.roles = sanitizeRoleKeys(q.roles, q.side);
       queryChanged(q);
       return;
     }
@@ -2581,7 +2612,10 @@ export function createAnalyticsPanel({ escapeHtml, onPlayRounds }) {
     if (pick) {
       const [kind, key] = String(pick.dataset.pickWho || '').split('|');
       if (kind === 'team' && key) q.team = key;
-      else if (kind === 'player' && key) {
+      else if (kind === 'role' && key) {
+        const list = q.roles || [];
+        if (!list.includes(key) && list.length < QUERY_ROLES_MAX) q.roles = [...list, key];
+      } else if (kind === 'player' && key) {
         const list = q.players || [];
         if (!list.includes(key) && list.length < WHO_PLAYERS_MAX) q.players = [...list, key];
       }
@@ -2595,6 +2629,7 @@ export function createAnalyticsPanel({ escapeHtml, onPlayRounds }) {
     if (remove) {
       const [kind, key] = String(remove.dataset.removeWho || '').split('|');
       if (kind === 'team') delete q.team;
+      else if (kind === 'role') q.roles = (q.roles || []).filter((r) => r !== key);
       else q.players = (q.players || []).filter((id) => id !== key);
       subjectMenuOpen = true;
       queryChanged(q);

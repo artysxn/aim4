@@ -9,8 +9,9 @@
 // the grenade's own physics step, the walking sim. What this file adds over
 // demoAudio is the bookkeeping a live player needs and a demo does not:
 //
-//   footsteps    one StepClock for the player, paced by the sim's speed and
-//                silent walking, crouched, on a ladder or in the air
+//   footsteps    the game's own step timer for the player (footsteps.js
+//                GameStepTimer): a step every 300 ms at a run, 400 ms under
+//                220 u/s, none walking, on a ladder or in the air
 //   jump, land   from the sim's take-off and touch-down, a landing as loud as
 //                the fall was fast (footsteps.js landVolume)
 //   bounces      the game blocks one grenade's Bounce event for 0.1 s and
@@ -27,7 +28,7 @@
 // ---------------------------------------------------------------------------
 
 import { DemoAudio } from './demoAudio.js';
-import { StepClock, landVolume, seedOf } from './footsteps.js';
+import { GameStepTimer, landVolume } from './footsteps.js';
 import { BOUNCE_MIN_SPEED } from './grenadeBounces.js';
 
 /** Units off the source the four side rays aim at (see occlusionShare). */
@@ -89,7 +90,7 @@ export class PracticeAudio {
     /** @type {DemoAudio|null} */
     this.audio = null;
     this._occluded = null;
-    this._steps = new StepClock(seedOf('practice-player'));
+    this._steps = new GameStepTimer();
     this._falls = [];
     /** The pull-out being voiced: { weapon, next, seen, wait }. */
     this._draw = null;
@@ -105,6 +106,7 @@ export class PracticeAudio {
       this.audio = new DemoAudio(this._base ? { base: this._base } : {});
       this.audio.setOcclusionTest(this._occluded);
       if (this._wanted.size) this.audio.preload([...this._wanted]);
+      if (this._surfaces) this.audio.preloadSurfaces(this._surfaces);
     }
     this.audio.setVolume(this._volume());
     this.audio.resume();
@@ -166,13 +168,15 @@ export class PracticeAudio {
   }
 
   /**
-   * Footfalls for one frame of the walking sim.
+   * Footfalls for one frame of the walking sim, on the game's own step timer
+   * (footsteps.js GameStepTimer): when a step plays follows from how fast you
+   * are going and for how long, exactly as it does in the game.
    *
-   * @param {{ speed: number, dt: number, quiet: boolean, side: string }} s
-   *   quiet: walking, crouched, on a ladder, in the air, or not walking at all
+   * @param {{ speed: number, dt: number, onGround: boolean, ducking: boolean, walking: boolean, off: boolean, side: string }} s
+   *   speed: the whole velocity's length. off: dead, on a ladder, flying.
    */
-  steps({ speed, dt, quiet, side }) {
-    const falls = this._steps.advance(speed, dt, quiet, this._falls);
+  steps({ speed, dt, onGround, ducking, walking, off, side }) {
+    const falls = this._steps.advance({ speed, dt, onGround, ducking, walking, off }, this._falls);
     if (!falls.length || !this.live) return;
     // Each one where it fell inside the frame that just went by: a frame late,
     // as everything here is, but spaced as the feet spaced them.
@@ -186,7 +190,10 @@ export class PracticeAudio {
 
   /** Touched down at this downward speed, units/s. */
   land(fallSpeed) {
-    if (this.live) this.audio.land(null, 0, landVolume(fallSpeed));
+    const volume = landVolume(fallSpeed);
+    // A landing you can hear is a step: the next one is a beat away.
+    if (volume > 0) this._steps.landed();
+    if (this.live) this.audio.land(null, 0, volume);
   }
 
   /** A weapon came out: voice its draw clip's cues as the clip plays. */
@@ -253,15 +260,42 @@ export class PracticeAudio {
   }
 
   /**
-   * Someone else's footfalls for one frame, at their feet (scene space), on
-   * their own StepClock so no two players share a rhythm.
+   * One of your bullets landed on someone: the game's own feedback to the
+   * shooter (the helmet dink, the thud into kevlar, the kill).
    *
-   * @param {import('./footsteps.js').StepClock} clock
-   * @param {{ speed: number, dt: number, quiet: boolean, side: string, at: {x,y,z} }} s
+   * @param {{ head?: boolean, armor?: boolean, kill?: boolean }} what
+   * @param {{x:number,y:number,z:number}} at  their feet, scene space
    */
-  stepsAt(clock, { speed, dt, quiet, side, at }) {
+  hitGiven(what, at) {
+    if (this.live) this.audio.hurt('attacker', what, at);
+  }
+
+  /** A bullet landed on you: what the one taking it hears. */
+  hitTaken(what) {
+    if (this.live) this.audio.hurt('victim', what, null);
+  }
+
+  /** A bullet stopping on a surface, at the hit (scene space). */
+  impact(surface, at) {
+    if (this.live) this.audio.impact(surface, at);
+  }
+
+  /** The map's surface names, so their impact sounds are decoded before the first shot. */
+  surfaces(names) {
+    this._surfaces = names || null;
+    if (this.audio && this._surfaces) this.audio.preloadSurfaces(this._surfaces);
+  }
+
+  /**
+   * Someone else's footfalls for one frame, at their feet (scene space), on
+   * their own step timer.
+   *
+   * @param {import('./footsteps.js').GameStepTimer} timer
+   * @param {{ speed: number, dt: number, onGround: boolean, ducking: boolean, walking: boolean, off: boolean, side: string, at: {x,y,z} }} s
+   */
+  stepsAt(timer, { speed, dt, onGround, ducking, walking, off, side, at }) {
     if (!this._otherFalls) this._otherFalls = [];
-    const falls = clock.advance(speed, dt, quiet, this._otherFalls);
+    const falls = timer.advance({ speed, dt, onGround, ducking, walking, off }, this._otherFalls);
     if (!falls.length || !this.live) return;
     for (const back of falls) this.audio.step(side, at, Math.max(0, dt - back));
   }

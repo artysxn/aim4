@@ -235,6 +235,58 @@ const _right = new THREE.Vector3();
 const _up = new THREE.Vector3();
 const _centre = new THREE.Vector3();
 const _tri = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
+const _local = new THREE.Vector3();
+const _inv = new THREE.Matrix4();
+
+/**
+ * Triangles per box in a tile's chunk index (see chunkBoxes). A tile is
+ * thousands of triangles and a hole touches a handful: walking all of them on
+ * every shot cost 20-30 ms a hole, which was the spike on each shot.
+ */
+const CHUNK_TRIS = 48;
+/** How long the list of loose meshes a hole may land on is reused, ms. */
+const MESH_LIST_MS = 500;
+/** geometry -> Map(start -> { count, version, boxes }) */
+const _chunks = new WeakMap();
+
+/**
+ * The bounds of every CHUNK_TRIS triangles of one draw range, in the
+ * geometry's own space, built once per range (and again if the geometry is
+ * rewritten): six floats a chunk.
+ */
+export function chunkBoxes(geo, start, count) {
+  const pos = geo.getAttribute('position');
+  const idx = geo.index;
+  const version = pos.version + (idx ? idx.version * 4096 : 0);
+  let byStart = _chunks.get(geo);
+  if (!byStart) _chunks.set(geo, (byStart = new Map()));
+  const hit = byStart.get(start);
+  if (hit && hit.count === count && hit.version === version) return hit.boxes;
+  const P = pos.array;
+  const s = pos.itemSize;
+  const I = idx ? idx.array : null;
+  const tris = Math.floor(count / 3);
+  const n = Math.ceil(tris / CHUNK_TRIS);
+  const boxes = new Float32Array(n * 6);
+  for (let c = 0; c < n; c++) {
+    let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
+    const from = start + c * CHUNK_TRIS * 3;
+    const to = Math.min(start + tris * 3, from + CHUNK_TRIS * 3);
+    for (let i = from; i < to; i++) {
+      const o = (I ? I[i] : i) * s;
+      const x = P[o], y = P[o + 1], z = P[o + 2];
+      if (x < x0) x0 = x;
+      if (x > x1) x1 = x;
+      if (y < y0) y0 = y;
+      if (y > y1) y1 = y;
+      if (z < z0) z0 = z;
+      if (z > z1) z1 = z;
+    }
+    boxes.set([x0, y0, z0, x1, y1, z1], c * 6);
+  }
+  byStart.set(start, { count, version, boxes });
+  return boxes;
+}
 const _faceN = new THREE.Vector3();
 const _e1 = new THREE.Vector3();
 const _e2 = new THREE.Vector3();
@@ -375,9 +427,12 @@ export class Decals {
    * @param {{x,y,z}} [o.dir]    the bullet's direction, SOURCE frame — decides
    *                             grazing and which way a streak trails
    * @param {string} [o.surface] the surface name the tracer reported
+   * @param {string} [o.group]   a decal group to draw instead of the surface's
+   *                             own, by its name in decalgroups.vdata (`Blood`).
+   *                             Nothing is drawn when the pack does not have it.
    * @returns {boolean} whether anything was drawn
    */
-  add({ point, normal, dir = null, surface = 'default' }) {
+  add({ point, normal, dir = null, surface = 'default', group: asked = null }) {
     if (!this.enabled || !this.assets?.ready) return false;
     const rings = this._build();
     if (!rings) return false;
@@ -395,9 +450,9 @@ export class Decals {
       _tmp.set(dx, dy, dz).normalize();
       incidence = Math.acos(Math.min(1, Math.max(-1, -_tmp.dot(_n)))) / DEG;
     }
-    const grazing = incidence > GRAZING_ANGLE;
+    const grazing = !asked && incidence > GRAZING_ANGLE;
 
-    const group = this.assets.groupFor(surface, grazing);
+    const group = asked || this.assets.groupFor(surface, grazing);
     const cell = this.assets.pick(group);
     if (cell === null || cell === undefined) return false;
     const spec = this.assets.spec(cell);
@@ -427,7 +482,15 @@ export class Decals {
     // of [1/(1+v), 1+v] about the authored size. `[guessed]` — the roll is not
     // in the files, only its width.
     const v = Math.max(0, spec.sizeVariance || 0);
-    const scale = v > 0 ? 1 / (1 + v) + Math.random() * (1 + v - 1 / (1 + v)) : 1;
+    let scale = v > 0 ? 1 / (1 + v) + Math.random() * (1 + v - 1 / (1 + v)) : 1;
+    if (asked && v > 0) {
+      // `[guessed]` too, the other way. The blood splats carry a variance of 4
+      // on about 29 units: as the multiplier above that is anything from 6 to
+      // 144 units, as plus or minus units it is 25 to 33, and the blood CS2
+      // leaves on a wall is all about one size.
+      const size = Math.max(1e-3, Math.min(spec.width, spec.height));
+      scale = 1 + ((Math.random() * 2 - 1) * Math.min(v, size * 0.5)) / size;
+    }
     const hw = (spec.width * scale) / 2;
     const hh = (spec.height * scale) / 2;
     const half = (spec.depth || 12) / 2;
@@ -539,17 +602,29 @@ export class Decals {
       }
     }
 
-    world.traverse((o) => {
-      if (o.isBatchedMesh || !o.isMesh) return;
-      if (skipDecalMesh(o)) return;
-      if (mats?.[o.userData?.matId]?.decal) return;
+    // The loose meshes, listed by a walk of the world at most twice a second
+    // rather than on every hole: the walk visits every bone of every body and
+    // cost about 3 ms a hole, four times over for a hit's blood.
+    const now = performance.now();
+    const cache = this._meshList;
+    if (!cache || cache.world !== world || now - cache.at > MESH_LIST_MS) {
+      const list = [];
+      world.traverse((o) => {
+        if (o.isMesh && !o.isBatchedMesh) list.push(o);
+      });
+      this._meshList = { world, at: now, list };
+    }
+    for (const o of this._meshList.list) {
+      if (!o.parent) continue;
+      if (skipDecalMesh(o)) continue;
+      if (mats?.[o.userData?.matId]?.decal) continue;
       const geo = o.geometry;
-      if (!geo?.getAttribute?.('position')) return;
+      if (!geo?.getAttribute?.('position')) continue;
       if (!geo.boundingSphere) geo.computeBoundingSphere();
       _sph.copy(geo.boundingSphere).applyMatrix4(o.matrixWorld);
       const count = geo.index ? geo.index.count : geo.getAttribute('position').count;
       consider(o, 0, count, o.matrixWorld.equals(_IDENTITY), _sph);
-    });
+    }
 
     return out;
   }
@@ -596,69 +671,101 @@ export class Decals {
     const posStride = pos.itemSize;
     const idxA = idx ? idx.array : null;
     const end = target.start + target.count - (target.count % 3);
-    for (let i = target.start; i < end; i += 3) {
-      const a = idxA ? idxA[i] : i;
-      const b = idxA ? idxA[i + 1] : i + 1;
-      const c = idxA ? idxA[i + 2] : i + 2;
-      let ao = a * posStride;
-      let bo = b * posStride;
-      let co = c * posStride;
-      _tri[0].set(posA[ao], posA[ao + 1], posA[ao + 2]);
-      _tri[1].set(posA[bo], posA[bo + 1], posA[bo + 2]);
-      _tri[2].set(posA[co], posA[co + 1], posA[co + 2]);
-      if (m) {
-        _tri[0].applyMatrix4(m);
-        _tri[1].applyMatrix4(m);
-        _tri[2].applyMatrix4(m);
-      }
-      // Separating-axis reject on the world axes: a triangle whose bounds miss
-      // the box's bounds cannot survive the clip.
+    // The chunk index, in the geometry's own space: the impact is taken there
+    // (with the radius widened by the smallest scale) rather than every
+    // triangle brought out to the world's.
+    const boxes = chunkBoxes(geo, target.start, target.count);
+    let lx = bx;
+    let ly = by;
+    let lz = bz;
+    let lr = radius;
+    if (m) {
+      _local.copy(_centre).applyMatrix4(_inv.copy(m).invert());
+      lx = _local.x;
+      ly = _local.y;
+      lz = _local.z;
+      const e = m.elements;
+      const sMin = Math.min(Math.hypot(e[0], e[1], e[2]), Math.hypot(e[4], e[5], e[6]), Math.hypot(e[8], e[9], e[10]));
+      lr = sMin > 1e-6 ? radius / sMin : Infinity;
+    }
+    for (let ch = 0, nch = boxes.length / 6; ch < nch; ch++) {
+      const bo6 = ch * 6;
       if (
-        Math.min(_tri[0].x, _tri[1].x, _tri[2].x) > bx + radius ||
-        Math.max(_tri[0].x, _tri[1].x, _tri[2].x) < bx - radius ||
-        Math.min(_tri[0].y, _tri[1].y, _tri[2].y) > by + radius ||
-        Math.max(_tri[0].y, _tri[1].y, _tri[2].y) < by - radius ||
-        Math.min(_tri[0].z, _tri[1].z, _tri[2].z) > bz + radius ||
-        Math.max(_tri[0].z, _tri[1].z, _tri[2].z) < bz - radius
+        boxes[bo6] > lx + lr ||
+        boxes[bo6 + 3] < lx - lr ||
+        boxes[bo6 + 1] > ly + lr ||
+        boxes[bo6 + 4] < ly - lr ||
+        boxes[bo6 + 2] > lz + lr ||
+        boxes[bo6 + 5] < lz - lr
       ) {
         continue;
       }
-      _e1.subVectors(_tri[1], _tri[0]);
-      _e2.subVectors(_tri[2], _tri[0]);
-      _faceN.crossVectors(_e1, _e2);
-      if (_faceN.lengthSq() < 1e-12) continue;
-      _faceN.normalize();
-      const facing = _faceN.dot(_n);
-      if (facing <= cosCut) continue;
-      const fade = cosSoft > cosCut ? Math.min(1, (facing - cosCut) / (cosSoft - cosCut)) : 1;
+      const chFrom = target.start + ch * CHUNK_TRIS * 3;
+      const chTo = Math.min(end, chFrom + CHUNK_TRIS * 3);
+      for (let i = chFrom; i < chTo; i += 3) {
+        const a = idxA ? idxA[i] : i;
+        const b = idxA ? idxA[i + 1] : i + 1;
+        const c = idxA ? idxA[i + 2] : i + 2;
+        let ao = a * posStride;
+        let bo = b * posStride;
+        let co = c * posStride;
+        _tri[0].set(posA[ao], posA[ao + 1], posA[ao + 2]);
+        _tri[1].set(posA[bo], posA[bo + 1], posA[bo + 2]);
+        _tri[2].set(posA[co], posA[co + 1], posA[co + 2]);
+        if (m) {
+          _tri[0].applyMatrix4(m);
+          _tri[1].applyMatrix4(m);
+          _tri[2].applyMatrix4(m);
+        }
+        // Separating-axis reject on the world axes: a triangle whose bounds miss
+        // the box's bounds cannot survive the clip.
+        if (
+          Math.min(_tri[0].x, _tri[1].x, _tri[2].x) > bx + radius ||
+          Math.max(_tri[0].x, _tri[1].x, _tri[2].x) < bx - radius ||
+          Math.min(_tri[0].y, _tri[1].y, _tri[2].y) > by + radius ||
+          Math.max(_tri[0].y, _tri[1].y, _tri[2].y) < by - radius ||
+          Math.min(_tri[0].z, _tri[1].z, _tri[2].z) > bz + radius ||
+          Math.max(_tri[0].z, _tri[1].z, _tri[2].z) < bz - radius
+        ) {
+          continue;
+        }
+        _e1.subVectors(_tri[1], _tri[0]);
+        _e2.subVectors(_tri[2], _tri[0]);
+        _faceN.crossVectors(_e1, _e2);
+        if (_faceN.lengthSq() < 1e-12) continue;
+        _faceN.normalize();
+        const facing = _faceN.dot(_n);
+        if (facing <= cosCut) continue;
+        const fade = cosSoft > cosCut ? Math.min(1, (facing - cosCut) / (cosSoft - cosCut)) : 1;
 
-      // Into decal space: x right, y up, z along the normal, origin at the
-      // impact. Barycentrics ride along so every other attribute can be
-      // rebuilt at whatever the clip produces.
-      let poly = [];
-      for (let k = 0; k < 3; k++) {
-        _tmp.subVectors(_tri[k], _centre);
-        poly.push({
-          x: _tmp.dot(_right),
-          y: _tmp.dot(_up),
-          z: _tmp.dot(_n),
-          w: [k === 0 ? 1 : 0, k === 1 ? 1 : 0, k === 2 ? 1 : 0]
-        });
-      }
-      poly = clipAxis(poly, 'x', hw);
-      if (poly.length < 3) continue;
-      poly = clipAxis(poly, 'y', hh);
-      if (poly.length < 3) continue;
-      poly = clipAxis(poly, 'z', half);
-      if (poly.length < 3) continue;
+        // Into decal space: x right, y up, z along the normal, origin at the
+        // impact. Barycentrics ride along so every other attribute can be
+        // rebuilt at whatever the clip produces.
+        let poly = [];
+        for (let k = 0; k < 3; k++) {
+          _tmp.subVectors(_tri[k], _centre);
+          poly.push({
+            x: _tmp.dot(_right),
+            y: _tmp.dot(_up),
+            z: _tmp.dot(_n),
+            w: [k === 0 ? 1 : 0, k === 1 ? 1 : 0, k === 2 ? 1 : 0]
+          });
+        }
+        poly = clipAxis(poly, 'x', hw);
+        if (poly.length < 3) continue;
+        poly = clipAxis(poly, 'y', hh);
+        if (poly.length < 3) continue;
+        poly = clipAxis(poly, 'z', half);
+        if (poly.length < 3) continue;
 
-      // Fan the convex polygon out, resolving each vertex back to world space
-      // and to the source triangle's attributes through its barycentrics.
-      const tri = [a, b, c];
-      for (let k = 1; k + 1 < poly.length; k++) {
-        for (const p of [poly[0], poly[k], poly[k + 1]]) {
-          if (out.verts.length >= MAX_VERTS_PER_DECAL) return out.verts.length ? out : null;
-          out.verts.push(resolve(p, tri, { pos, nrm, uv1, amb, sun, m }, fade, hw, hh));
+        // Fan the convex polygon out, resolving each vertex back to world space
+        // and to the source triangle's attributes through its barycentrics.
+        const tri = [a, b, c];
+        for (let k = 1; k + 1 < poly.length; k++) {
+          for (const p of [poly[0], poly[k], poly[k + 1]]) {
+            if (out.verts.length >= MAX_VERTS_PER_DECAL) return out.verts.length ? out : null;
+            out.verts.push(resolve(p, tri, { pos, nrm, uv1, amb, sun, m }, fade, hw, hh));
+          }
         }
       }
     }
@@ -727,6 +834,7 @@ export class Decals {
 
   /** Wipe every hole in the map — a new round, a reloaded pack. */
   clear() {
+    this._meshList = null;
     this.rings?.world.clear();
     this.rings?.prop.clear();
     this.placed = 0;

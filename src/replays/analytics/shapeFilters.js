@@ -8,6 +8,7 @@
 import { fetchPatternRounds, fetchRoundMeta, fetchRoundPacks, fetchRoundTicks } from '../api.js';
 import { COARSE_STRIDE } from '../tickStore.js';
 import { pointInPiece } from '../zones/zoneGeom.js';
+import { sanitizeRoleKeys } from '../roles/queryRoles.js';
 import {
   PHASES,
   QUERY_PLAYERS_MAX,
@@ -15,6 +16,7 @@ import {
   UTIL_KEYS,
   compileRoundQuery,
   evalRoundQueries,
+  packHolders,
   queriesNeedTicks,
   recordFromRound,
   sanitizeShapeUtility,
@@ -111,7 +113,7 @@ const strList = (v, max) =>
  * what tells the Search button nothing changed), and a shared link stays short.
  *
  *   what   feature, duel (kill | death), utility (types), count (2+ players)
- *   who    players (ids), team (a team key), side (T | CT)
+ *   who    players (ids), roles (queryRoles.js keys), team (a team key), side (T | CT)
  *   when   phase, window (clock), alive { own, opp }
  *   round  result, opening (won = 5v4), econ / oppEcon (+ AWP), roundOwn / roundOpp
  *   where  geometry
@@ -155,6 +157,9 @@ export function sanitizeQuery(raw, { allowDraft = false } = {}) {
   const team = String(raw.team || '').trim();
   if (team) out.team = team;
   if (raw.side === 'T' || raw.side === 'CT') out.side = raw.side;
+  // A role of the other side could never be held by this query's subject.
+  const roles = sanitizeRoleKeys(raw.roles, out.side || '');
+  if (roles.length) out.roles = roles;
 
   if (PHASES.includes(raw.phase)) out.phase = raw.phase;
   const own = Math.round(Number(raw.alive?.own));
@@ -213,11 +218,13 @@ export function pointInShape(x, y, geometry) {
 
 /**
  * What the evaluator reads of a query, and all the server is sent: the round's
- * own conditions (team, side, won, buys) are the page's to apply.
+ * own conditions (team, side, won, buys) are the page's to apply. Roles go as
+ * they are, which only says the query has some: who held them in each round
+ * travels beside the queries (`holders`).
  */
 export function wireQuery(q) {
   const out = { feature: q.feature, geometry: q.geometry, enabled: q.enabled !== false };
-  for (const k of ['players', 'count', 'duel', 'utility', 'phase', 'window', 'alive']) {
+  for (const k of ['players', 'roles', 'count', 'duel', 'utility', 'phase', 'window', 'alive']) {
     if (q[k] !== undefined) out[k] = q[k];
   }
   return out;
@@ -484,6 +491,11 @@ let serverRoundsUnavailable = false;
 const SERVER_MATCH_FILES = 1500;
 const SERVER_MATCH_CONCURRENCY = 3;
 
+/** A round's holders as the evaluator reads them: a Set per query, or null. */
+function holderSets(per) {
+  return per ? per.map((list) => (list?.length ? new Set(list) : null)) : null;
+}
+
 /**
  * Answer the queries from the server's pattern index: no round is downloaded,
  * each request carries a few bytes per round back. Fills `out`; false when the
@@ -492,6 +504,9 @@ const SERVER_MATCH_CONCURRENCY = 3;
  */
 async function answerOnServer(files, queries, opts, out) {
   const body = { queries: queries.map(wireQuery) };
+  // A server from before roles reads the query as anyone's (v 2): those
+  // searches take the packs instead.
+  const byRole = queries.some((q) => q?.roles?.length);
   const chunks = [];
   for (let i = 0; i < files.length; i += SERVER_MATCH_FILES) chunks.push(files.slice(i, i + SERVER_MATCH_FILES));
   const fetcher = opts.fetchRounds || fetchPatternRounds;
@@ -506,10 +521,16 @@ async function answerOnServer(files, queries, opts, out) {
       if (opts.isStale?.()) return;
       const chunk = chunks[next++];
       let got;
+      const req = { ...body, files: chunk };
+      if (byRole) req.holders = packHolders(chunk, opts.holders);
       try {
-        got = await fetcher({ ...body, files: chunk });
+        got = await fetcher(req);
       } catch (err) {
         if (err?.status === 404) serverRoundsUnavailable = true;
+        failed = true;
+        return;
+      }
+      if (byRole && !(Number(got?.v) >= 3)) {
         failed = true;
         return;
       }
@@ -550,6 +571,7 @@ async function answerOnServer(files, queries, opts, out) {
  *   onPack?: (file: string, pack: object) => void,
  *   needTicks?: boolean,
  *   isStale?: () => boolean,
+ *   holders?: Map<string, Array<string[]|null>>,
  *   server?: boolean,
  *   fetchRounds?: Function,
  *   concurrency?: number,
@@ -605,7 +627,7 @@ export async function answerRoundQueries(files, queries, cache = new Map(), opts
       // Handed out while the pack is still whole: anything a caller wants to
       // measure per round has to happen before the batch's ticks are let go.
       opts.onPack?.(file, pack);
-      out.set(file, evalRoundQueries(compiled, packRecord(pack)));
+      out.set(file, evalRoundQueries(compiled, packRecord(pack), holderSets(opts.holders?.get(file))));
     }
     if (needTicks) releaseTicks(cache, budget);
   }

@@ -42,6 +42,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 import { Document, Logger, NodeIO } from '@gltf-transform/core';
@@ -3407,7 +3408,36 @@ async function packMap(entry) {
       `${(stats.geoBytes / 1e6).toFixed(1)} MB geo + ${(stats.textureBytes / 1e6).toFixed(1)} MB tex` +
       (lightmap ? ` + ${(lightmap.bytes / 1e6).toFixed(1)} MB lightmap` : '')
   );
+  rebuildInteractives(entry.slug);
   return true;
+}
+
+/**
+ * The doors, vents and glass live in files the `rm` at the top of packMap
+ * deletes: interactives.json (scripts/cs3d-interactives.mjs) and the geometry
+ * cut out of geo/ (scripts/cs3d-split-interactives.mjs, which also keeps
+ * geo.orig). The full re-pack of 2026-12-06 left every map without them, so
+ * every window, vent and door went back to being static scenery until both
+ * were re-run by hand. Both are fast (cached entity lumps and models), so they
+ * run here for the map just packed.
+ */
+function rebuildInteractives(slug) {
+  const run = (script) =>
+    spawnSync(process.execPath, ['--max-old-space-size=8192', path.join(ROOT, 'scripts', script), '--map', slug], { stdio: 'inherit' }).status === 0;
+  const manual = `npm run cs3d:interactives -- --map ${slug} && npm run cs3d:split -- --map ${slug}`;
+  if (!run('cs3d-interactives.mjs')) {
+    console.warn(`  ! ${slug}: interactives extraction failed; run: ${manual}`);
+    return;
+  }
+  let rows = [];
+  try {
+    rows = JSON.parse(fs.readFileSync(path.join(PACK_DIR, slug, 'interactives.json'), 'utf8')).interactives || [];
+  } catch {
+    /* nothing to split */
+  }
+  // Dust 2 has none; splitting it would only copy geo/ to geo.orig.
+  if (!rows.some((r) => r.role === 'door' || r.role === 'breakable')) return;
+  if (!run('cs3d-split-interactives.mjs')) console.warn(`  ! ${slug}: interactives split failed; run: ${manual}`);
 }
 
 async function main() {

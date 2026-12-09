@@ -60,7 +60,8 @@ import { parseKv3 } from './lib/kv3.mjs';
 const TAG = 'cs3d-decals';
 const fail = (msg) => failWith(TAG, msg);
 
-export const PACK_VERSION = 1;
+/** 2: the `Blood` group, for what a hit leaves on the wall behind it. */
+export const PACK_VERSION = 3;
 const RAW_DIR = path.join(ROOT, 'server', 'data', 'cs3d', 'raw', 'bullets');
 const PACK_DIR = path.join(ROOT, 'server', 'data', 'cs3d', 'pack', 'bullets');
 
@@ -99,9 +100,13 @@ const report = flag('--report');
  * for yet and will want; they cost four textures, so they come along now rather
  * than after a second extraction pass.
  *
- * Blood and the Half-Life leftovers (`ManhackCut`) are skipped.
+ * `Blood` is what a bullet through a player leaves on the world behind them
+ * (`TraceBleed`, shared/sim3d/flinch.js bleedTraces): seven splats of about 29
+ * units. `Bloodlvl2` to `Bloodlvl6` are bigger sets nothing in the files says
+ * when the game reaches for, so they stay out, as do the Half-Life leftovers
+ * (`ManhackCut`).
  */
-const WANTED = (name) => /^Impact\./.test(name) || name === 'Scorch' || name === 'MolotovScorch';
+const WANTED = (name) => /^Impact\./.test(name) || name === 'Scorch' || name === 'MolotovScorch' || name === 'Blood';
 
 /**
  * [guessed] Game material letter → decal group.
@@ -288,6 +293,55 @@ async function extractTracer(vrf, pak) {
   return sharp(png).ensureAlpha().webp({ quality: 95 }).toBuffer();
 }
 
+/**
+ * The first-person muzzle flash: CS2's three sprites side by side, 128 px a
+ * cell. `weapon_muzzle_flash_assaultrifle_vent_fp` draws `muzzleflashx` (the
+ * four-point burst), its `_main_fp` child `particle_glow_04` (a soft glow,
+ * white with the shape in alpha, tinted by the system), and the pistol's
+ * `_main2` `muzzleflash4` (a ragged flame). The burst and the flame are
+ * DXT1 colour drawn additively, so their RGB is the light; the glow is turned
+ * into the same form here (its alpha written into RGB) so one additive
+ * material draws all three.
+ */
+const MUZZLE_TEX = [
+  ['materials/effects/muzzleflashx.vtex_c', 'rgb'],
+  ['materials/effects/muzzleflash4.vtex_c', 'rgb'],
+  ['materials/particle/particle_glow_04.vtex_c', 'alpha']
+];
+const MUZZLE_CELL = 128;
+
+async function extractMuzzle(vrf, pak) {
+  const cells = [];
+  for (const [vtex, mode] of MUZZLE_TEX) {
+    const png = path.join(RAW_DIR, 'tex', vtex.replace(/.vtex_c$/, '.png'));
+    if (force || !fs.existsSync(png)) {
+      // VRF can exit 1 with the file written (a warning on stderr), so the
+      // file is what is checked, not the exit code.
+      await runVrf(vrf, ['-i', pak, '-o', path.join(RAW_DIR, 'tex'), '-d', '-f', vtex], 'muzzle texture', { quiet: true }).catch(() => null);
+    }
+    if (!fs.existsSync(png)) return null;
+    const { data } = await sharp(png).ensureAlpha().resize(MUZZLE_CELL, MUZZLE_CELL).raw().toBuffer({ resolveWithObject: true });
+    if (mode === 'alpha') {
+      for (let i = 0; i < data.length; i += 4) {
+        const a = data[i + 3];
+        data[i] = data[i + 1] = data[i + 2] = a;
+        data[i + 3] = 255;
+      }
+    } else {
+      for (let i = 0; i < data.length; i += 4) data[i + 3] = 255;
+    }
+    cells.push(data);
+  }
+  const W = MUZZLE_CELL * cells.length;
+  const out = Buffer.alloc(W * MUZZLE_CELL * 4);
+  cells.forEach((data, c) => {
+    for (let y = 0; y < MUZZLE_CELL; y++) {
+      data.copy(out, (y * W + c * MUZZLE_CELL) * 4, y * MUZZLE_CELL * 4, (y + 1) * MUZZLE_CELL * 4);
+    }
+  });
+  return sharp(out, { raw: { width: W, height: MUZZLE_CELL, channels: 4 } }).removeAlpha().webp({ quality: 92 }).toBuffer();
+}
+
 // ---- packing ----------------------------------------------------------------
 
 /**
@@ -450,11 +504,14 @@ async function main() {
 
   const tracer = await extractTracer(vrf, pak);
   if (!tracer) console.warn('  tracer texture missing; bullets will draw an untextured streak');
+  const muzzle = await extractMuzzle(vrf, pak);
+  if (!muzzle) console.warn('  muzzle flash textures missing; guns will flash light only');
 
   await fsp.mkdir(PACK_DIR, { recursive: true });
   await fsp.writeFile(path.join(PACK_DIR, 'decals.webp'), atlas.color);
   await fsp.writeFile(path.join(PACK_DIR, 'decals_n.webp'), atlas.normal);
   if (tracer) await fsp.writeFile(path.join(PACK_DIR, 'tracer.webp'), tracer);
+  if (muzzle) await fsp.writeFile(path.join(PACK_DIR, 'muzzle.webp'), muzzle);
 
   const manifest = {
     version: PACK_VERSION,
@@ -490,6 +547,42 @@ async function main() {
           nearFade: 180
         }
       : null,
+    /**
+     * First-person muzzle flash sprites, off the `weapon_muzzle_flash_*_fp`
+     * systems. Cells: 0 `muzzleflashx`, 1 `muzzleflash4`, 2 `particle_glow_04`.
+     * Per class, the layers drawn at the muzzle: radius in units (a [min, max]
+     * pair is the system's random range), roll in degrees, alpha range, the
+     * colour the glow is tinted (sRGB 0..255), life and the fade-out at its end,
+     * s, and `overbright` (the renderer's multiplier, 4 on every one of them).
+     * The rifle's two layers and the pistol's are read off the systems; the SMG,
+     * shotgun and sniper systems carry only a scale over the pistol's flame (8,
+     * 27, 12), so they are that flame at that radius. [guess] the flame's alpha
+     * range, which none of those systems prints: the rifle burst's is used.
+     */
+    muzzle: muzzle
+      ? {
+          texture: 'muzzle.webp',
+          cells: 3,
+          kinds: {
+            rifle: [
+              { cell: 0, radius: [3, 6], roll: 15, flipRoll: true, alpha: [0.745, 0.902], life: [0.028, 0.03], fadeOut: 0.025, overbright: 4 },
+              { cell: 2, radius: [12, 12], roll: 360, alpha: [0.706, 0.784], color: [93, 78, 63], colorEnd: [51, 28, 13], life: [0.028, 0.03], fadeOut: 0.025, overbright: 4 }
+            ],
+            pistol: [{ cell: 1, radius: [7, 7], roll: 360, alpha: [0.75, 0.9], life: [0.025, 0.025], fadeOut: 0.015, overbright: 4 }],
+            smg: [{ cell: 1, radius: [8, 8], roll: 360, alpha: [0.75, 0.9], life: [0.025, 0.025], fadeOut: 0.015, overbright: 4 }],
+            shotgun: [{ cell: 1, radius: [27, 27], roll: 360, alpha: [0.75, 0.9], life: [0.025, 0.025], fadeOut: 0.015, overbright: 4 }],
+            sniper: [{ cell: 1, radius: [12, 12], roll: 360, alpha: [0.75, 0.9], life: [0.025, 0.025], fadeOut: 0.015, overbright: 4 }]
+          },
+          /**
+           * Seen from outside (another player's gun): `weapon_muzzle_flash_assaultrifle_vent`,
+           * the same burst at radius 5-7 and tinted by its constant colour. A class
+           * missing here draws its first-person layers.
+           */
+          world: {
+            rifle: [{ cell: 0, radius: [5, 7], roll: 15, flipRoll: true, alpha: [0.745, 0.902], color: [255, 178, 136], life: [0.025, 0.025], fadeOut: 0.025, overbright: 4 }]
+          }
+        }
+      : null,
     /** Per cell: the size and projection the game's own material asks for. */
     decals: ready.map((c) => ({
       name: c.name.replace(/^materials\/decals\//, '').replace(/\.vmat$/, ''),
@@ -521,7 +614,7 @@ async function main() {
   // hangs `?v=<generated>` off the atlases (src/cs3d/bulletPack.js).
   await fsp.writeFile(path.join(PACK_DIR, 'manifest.json'), `${JSON.stringify(manifest, null, 1)}\n`);
 
-  const bytes = atlas.color.length + atlas.normal.length + (tracer?.length || 0);
+  const bytes = atlas.color.length + atlas.normal.length + (tracer?.length || 0) + (muzzle?.length || 0);
   const grazing = Object.keys(manifest.groups).filter((g) => g.endsWith(GRAZING_SUFFIX)).length;
   console.log(
     `${TAG}: ${ready.length} decals in ${Object.keys(manifest.groups).length} groups ` +

@@ -254,7 +254,7 @@ export const DOC_GROUPS = [
         title: 'Keyboard shortcuts',
         // docsView adds the table from KEYS after this.
         html: `
-          <p>These are the keys the viewer starts with. Every one can be changed: in the 3D view, open the gear in the bottom right and step to <strong>Keys</strong>, click an action and press the new key. If another action already had that key, the two swap, so no key ever does two things. <strong>Reset keys</strong> puts them all back. <kbd>F1</kbd> shows the list in the viewer, with your own keys.</p>`
+          <p>These are the keys the viewer starts with. Every one can be changed: in the 3D view, open the gear in the bottom right and step to <strong>Keys</strong>, click an action and press the new key. If another action already had that key, the two swap, so no key ever does two things. <strong>Reset keys</strong> puts them all back. The info button beside the gear, or <kbd>F1</kbd>, shows the list in the viewer, with your own keys.</p>`
       },
       {
         id: '3d',

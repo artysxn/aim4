@@ -17,6 +17,7 @@ import {
 } from '../shared/statsMath.js';
 import { PHASES, PHASE_BIT, teamPhases } from './patternRecord.js';
 import { answerRoundQueries, sanitizeQuery } from './shapeFilters.js';
+import { roundRoleHolders } from '../roles/queryRoles.js';
 
 /** Players one query's WHO may name. */
 export const ANALYTICS_PLAYER_MAX = 5;
@@ -102,6 +103,22 @@ export async function searchRoundsAsync(payload, search, cache = new Map(), opts
 
   /** @type {Array<{ file: string, allowed: number[] }>} */
   const candidates = [];
+  /** file -> per query, the players who held its roles in that round */
+  const holders = new Map();
+  // Who held a role is per match, map and half: one walk serves every round of it.
+  const heldMemo = new Map();
+  const heldBy = (k, demo, row) => {
+    const key = `${k}|${demo.id}|${row.m}|${row.s1}|${row.s2}`;
+    let got = heldMemo.get(key);
+    if (!got) {
+      const ids = roundRoleHolders(queries[k].roles, demo, row);
+      let seats = 0;
+      for (const id of ids) seats |= (Number(idx.players.get(`${demo.id}:${id}`)?.team) || 0) & 3;
+      got = { ids, seats };
+      heldMemo.set(key, got);
+    }
+    return got;
+  };
   const seen = new Set();
   for (const demo of payload?.demos || []) {
     for (const row of demo.rounds || []) {
@@ -113,6 +130,17 @@ export async function searchRoundsAsync(payload, search, cache = new Map(), opts
         continue;
       }
       const allowed = queries.map((q) => queryTeamMask(q, row, demo, search, idx));
+      let held = null;
+      for (let k = 0; k < queries.length; k++) {
+        if (!queries[k].roles?.length || !allowed[k]) continue;
+        const got = heldBy(k, demo, row);
+        held ||= queries.map(() => null);
+        held[k] = got.ids;
+        // With no one named, a team none of whose players held the role
+        // cannot answer (nor can a match the roles have not reached).
+        if (!queries[k].players?.length) allowed[k] &= got.seats;
+      }
+      if (held) holders.set(row.f, held);
       // What the round row already rules out is never fetched.
       const viable = requireAll ? allowed.every(Boolean) : allowed.some(Boolean);
       if (viable) candidates.push({ file: row.f, allowed });
@@ -128,7 +156,7 @@ export async function searchRoundsAsync(payload, search, cache = new Map(), opts
     candidates.map((c) => c.file),
     queries,
     cache,
-    { ...opts, needTicks: control || opts.needTicks }
+    { ...opts, holders, needTicks: control || opts.needTicks }
   );
   if (opts.isStale?.()) return out;
 

@@ -1707,6 +1707,31 @@ a {
   justify-content: flex-end;
 }
 
+.rvw-pd-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.rvw-pd-meta {
+  font-size: 12px;
+  color: var(--ds-text-2, #a0a0a0);
+  font-variant-numeric: tabular-nums;
+}
+.rvw-pd-tag {
+  margin-left: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ds-accent, #ff2b36);
+}
+.rvw-replay-btns .ds-ic {
+  fill: currentColor;
+}
+.rvw-replay-btns a.ds-btn,
+.rvw-replay-btns a.ds-btn:hover {
+  text-decoration: none;
+}
+
 .rvw-empty {
   max-width: 420px;
 }

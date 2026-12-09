@@ -87,7 +87,7 @@ export function initHomeView({ auth, escapeHtml }) {
         <div class="hm-front-copy">
           <h2 class="hm-front-title">Aim training and CS2 demo review, one account.</h2>
           <div class="hm-front-actions">
-            <a class="btn primary btn-lg" href="/train">Start training</a>
+            <a class="btn primary btn-lg" href="/training">Start training</a>
             <a class="btn btn-lg" href="/demos" data-nav="demos">Review a demo</a>
           </div>
         </div>
@@ -107,7 +107,10 @@ export function initHomeView({ auth, escapeHtml }) {
       cards.push(`
         <a class="hm-continue" href="${escapeHtml(viewerHref({ file: round.file }))}">
           <span class="hm-continue-kind">Replay</span>
-          <span class="hm-continue-title">${escapeHtml(round.title || 'Last round')}</span>
+          <span class="hm-continue-title">${escapeHtml(
+            // Rounds saved before the team names were read right say "[object Object]".
+            round.title && !round.title.includes('[object') ? round.title : 'Last round'
+          )}</span>
           <span class="hm-continue-meta">${escapeHtml(
             [round.map ? MAPS[round.map]?.name || round.map : '', whenText(round.at)]
               .filter(Boolean)
@@ -117,7 +120,7 @@ export function initHomeView({ auth, escapeHtml }) {
     }
     if (mode?.id) {
       cards.push(`
-        <a class="hm-continue" href="/train?mode=${encodeURIComponent(mode.id)}">
+        <a class="hm-continue" href="/${encodeURIComponent(mode.id)}">
           <span class="hm-continue-kind">Training</span>
           <span class="hm-continue-title">${escapeHtml(mode.title || mode.id)}</span>
           <span class="hm-continue-meta">${escapeHtml(whenText(mode.at))}</span>
@@ -200,7 +203,7 @@ export function initHomeView({ auth, escapeHtml }) {
       <div class="hm-dash">
         <header class="hm-dash-head">
           <h2 class="hm-dash-title">Welcome back${name ? ` ${escapeHtml(name)}` : ''}</h2>
-          <a class="btn primary" href="/train">Start training</a>
+          <a class="btn primary" href="/training">Start training</a>
         </header>
         ${continueHtml()}
         ${recentHtml()}

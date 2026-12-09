@@ -33,6 +33,8 @@ export class BulletAssets {
     this.normal = null;
     /** `materials/effects/spark` — the tracer ribbon. */
     this.tracer = null;
+    /** The muzzle flash sprites, three cells in a row (src/cs3d/muzzleSprites.js). */
+    this.muzzle = null;
     this.ready = false;
     this.failed = null;
     this._loading = null;
@@ -60,10 +62,13 @@ export class BulletAssets {
     if (!res.ok) throw new Error(`bullets manifest ${res.status}`);
     const manifest = await res.json();
     this._v = `?v=${encodeURIComponent(manifest.generated || String(manifest.version))}`;
-    const [color, normal, tracer] = await Promise.all([
+    const [color, normal, tracer, muzzle] = await Promise.all([
       loadTexture(`${this.base}/${manifest.atlas.color}${this._v}`),
       loadTexture(`${this.base}/${manifest.atlas.normal}${this._v}`),
-      manifest.tracer ? loadTexture(`${this.base}/${manifest.tracer.texture}${this._v}`) : null
+      manifest.tracer ? loadTexture(`${this.base}/${manifest.tracer.texture}${this._v}`) : null,
+      // An older pack has no sprites, and a sprite sheet that fails to load
+      // costs the flash, not the decals.
+      manifest.muzzle ? loadTexture(`${this.base}/${manifest.muzzle.texture}${this._v}`).catch(() => null) : null
     ]);
     // The colour sheets are authored in sRGB. The normal sheet is DATA and must
     // not be decoded — that is the difference between relief and a blue wash.
@@ -86,6 +91,11 @@ export class BulletAssets {
     this.color = color;
     this.normal = normal;
     this.tracer = tracer;
+    if (muzzle) {
+      muzzle.colorSpace = THREE.SRGBColorSpace;
+      muzzle.wrapS = muzzle.wrapT = THREE.ClampToEdgeWrapping;
+    }
+    this.muzzle = muzzle;
     // Group weights, prefix-summed once so a pick is a walk over a handful of
     // rows rather than a sum every shot. The weights are the game's own
     // `m_flProbability` out of decalgroups.vdata.

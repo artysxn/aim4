@@ -150,6 +150,8 @@ export function createTimelineViewer({
   coachReviewPlayerId = '',
   /** `{ tick, zoom, panX, panY }` from a shared moment link, or null. */
   startAt = null,
+  /** Open in 3D once the first round is in (a `v=3d` link: a practice match). */
+  start3d = false,
   /**
    * `{ who: { id, steamId, name }, kind: 'kills'|'deaths' }` from the skull
    * button on a match row: open on that player's kills or deaths only.
@@ -199,7 +201,7 @@ export function createTimelineViewer({
   // Every key the viewer answers to, as the player has bound them (viewerKeys.js).
   const vkeys = createViewerKeys(sharedSettings());
   const SPECTATE_IDS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 0].map((n) => `spectate${n}`);
-  /** The F1 list: the bound keys, then the mouse. */
+  /** The keys list (the info button, F1): the bound keys, then the mouse. */
   function keysLegendHtml() {
     const row = (k, a) => `<span class="rv-keys-key">${escapeHtml(k)}</span><span class="rv-keys-action">${escapeHtml(a)}</span>`;
     const rows = [];
@@ -506,10 +508,13 @@ export function createTimelineViewer({
               </div>
             </div>
           </div>
-          <!-- The 3D view's settings: camera, resolution, crosshair, viewmodel (settings3d.js). -->
-          <div class="rv-viewmode" id="rv-viewmode" hidden>
+          <!-- Bottom right: the keys list, and in 3D the view's settings (settings3d.js). -->
+          <div class="rv-viewmode" id="rv-viewmode">
+            <button type="button" class="rv-tool rv-viewmode-btn" id="rv-keys-btn" title="Keys (F1)"
+              aria-label="Keys" aria-expanded="false" aria-controls="rv-keys">${dsIcon('info')}</button>
             <button type="button" class="rv-tool rv-viewmode-btn" id="rv-settings3d" title="3D settings"
-              aria-label="3D settings" aria-expanded="false">${dsIcon('settings')}</button>
+              aria-label="3D settings" aria-expanded="false" hidden>${dsIcon('settings')}</button>
+            <div class="ds-pop rv-keys rv-keys-pop" id="rv-keys" role="dialog" aria-label="Keys" hidden>${keysLegendHtml()}</div>
           </div>
         </div>
       </div>
@@ -531,13 +536,12 @@ export function createTimelineViewer({
         <button type="button" class="rp-btn-icon" id="rv-scoreboard-close" aria-label="Close">${dsIcon('close', { size: 16 })}</button>
       </div>
       <div class="rv-scoreboard-body" id="rv-scoreboard-body"></div>
-    </div>
-    <button type="button" class="rv-keys" id="rv-keys" title="Click to hide" aria-label="Keyboard shortcuts. Click to hide">${keysLegendHtml()}
-    </button>`;
+    </div>`;
 
   const canvas = el.querySelector('#rv-canvas');
   const mapEl = el.querySelector('.rv-map');
   const keysEl = el.querySelector('#rv-keys');
+  const keysBtn = el.querySelector('#rv-keys-btn');
   const clockEl = el.querySelector('#rv-clock');
   const clockRowEl = el.querySelector('#rv-clock-row');
   const scoreLeftEl = el.querySelector('#rv-score-left');
@@ -654,22 +658,21 @@ export function createTimelineViewer({
   /** @type {ReturnType<typeof createRangeSlider>|null} */
   let stratRange = null;
 
-  // Hotkey legend: show on demo open, hide for later rounds / click.
-  // The note and playlist docks used to float over the map and had to push it
-  // out of the way; they live in the side panel now, so they no longer collide.
-  let keysSessionActive = true;
+  // The keys list: behind the info button beside the gear (and F1), shut
+  // until asked for. One of the two corner menus is open at a time.
+  let keysOpen = false;
 
-  function syncKeysVisibility() {
-    if (!keysEl) return;
-    keysEl.hidden = !keysSessionActive;
-    keysEl.setAttribute('aria-hidden', keysSessionActive ? 'false' : 'true');
+  function setKeysOpen(on) {
+    keysOpen = Boolean(on);
+    keysEl.hidden = !keysOpen;
+    keysBtn.classList.toggle('is-open', keysOpen);
+    keysBtn.setAttribute('aria-expanded', String(keysOpen));
+    if (keysOpen && settings3d?.open) setSettings3dOpen(false);
   }
 
-  keysEl?.addEventListener('click', (e) => {
-    e.preventDefault();
+  keysBtn.addEventListener('click', (e) => {
     e.stopPropagation();
-    keysSessionActive = false;
-    syncKeysVisibility();
+    setKeysOpen(!keysOpen);
   });
 
   // ---- side panel ---------------------------------------------------------
@@ -1144,7 +1147,7 @@ export function createTimelineViewer({
       }
     }
 
-    viewmodeEl.hidden = !mode3d;
+    settings3dBtn.hidden = !mode3d;
     if (!mode3d) setSettings3dOpen(false);
     mechBtn?.classList.toggle('active', mode3d && mechanicsOn);
     syncSoundAim();
@@ -1459,15 +1462,16 @@ export function createTimelineViewer({
     settings3d?.setOpen(on);
     settings3dBtn.classList.toggle('is-open', on);
     settings3dBtn.setAttribute('aria-expanded', String(on));
+    if (on) setKeysOpen(false);
   }
   settings3dBtn.addEventListener('click', (e) => {
     e.stopPropagation();
     setSettings3dOpen(!settings3d?.open);
   });
   function onSettings3dOutside(e) {
-    if (!settings3d?.open) return;
     if (viewmodeEl.contains(e.target)) return;
-    setSettings3dOpen(false);
+    if (settings3d?.open) setSettings3dOpen(false);
+    if (keysOpen) setKeysOpen(false);
   }
   document.addEventListener('pointerdown', onSettings3dOutside, true);
   xrayBtn.addEventListener('click', (e) => {
@@ -2027,8 +2031,8 @@ export function createTimelineViewer({
         file,
         demoId: statsDemoId || '',
         map: rounds[activeIndex]?.map || '',
-        title: `${rounds[activeIndex]?.team1 || 'Team 1'} vs ${
-          rounds[activeIndex]?.team2 || 'Team 2'
+        title: `${rounds[activeIndex]?.team1?.name || 'Team 1'} vs ${
+          rounds[activeIndex]?.team2?.name || 'Team 2'
         }`
       });
     }
@@ -2064,13 +2068,7 @@ export function createTimelineViewer({
     // draws on every visit to a round that was already loaded.
     const resident = store.get(file)?.isFull ? peekMeta(file) : null;
 
-    // Legend only for the opening round of a demo session.
-    if (activeIndex >= 0 && activeIndex !== index) {
-      keysSessionActive = false;
-    }
-
     activeIndex = index;
-    syncKeysVisibility();
     // A new round arms the buy skip again — it is only ever disarmed for the
     // round the user dragged into.
     freezeSkip = true;
@@ -2099,7 +2097,6 @@ export function createTimelineViewer({
     // The dock is a fixture of the side panel, not a popover that belongs to
     // one round: switching rounds refills it rather than closing it.
     if (coachPicking) hideCoachPick();
-    syncKeysVisibility();
     // Pause early in coach mode so freezetime auto-skip can't race the seek.
     if (coachOn && seek) {
       playback.pause();
@@ -2204,6 +2201,10 @@ export function createTimelineViewer({
     draw();
     // Last, so nothing above can seek back over the moment the link asked for.
     applyStartAt();
+    if (start3d) {
+      start3d = false;
+      void setMode3d(true);
+    }
   }
 
   /**
@@ -3473,14 +3474,12 @@ export function createTimelineViewer({
     syncCutsBtn();
     gifBtn.classList.toggle('open', Boolean(gifCreator?.isOpen));
     syncCoachBtn();
-    syncKeysVisibility();
   }
 
   function revealNotePanel() {
     closePopovers(notePanel);
     notePanel.hidden = false;
     noteBtn.classList.add('active');
-    syncKeysVisibility();
   }
 
   function newNoteId() {
@@ -3998,7 +3997,6 @@ export function createTimelineViewer({
       renderNoteDock();
       if (focus && noteView === 'editor') noteText.focus();
     }
-    syncKeysVisibility();
   }
 
   /** Stamp a new note at the scrubber time and show it. */
@@ -4806,7 +4804,6 @@ export function createTimelineViewer({
       setPlaylistStratMode(false);
       setNoteOpen(true, { focus: false });
     }
-    syncKeysVisibility();
   });
 
   // ---- skull: one player's kills or deaths ----------------------------------
@@ -4879,7 +4876,6 @@ export function createTimelineViewer({
     cutsPanel.hidden = false;
     renderCutsPanel();
     syncCutsBtn();
-    syncKeysVisibility();
   }
 
   /**
@@ -4980,7 +4976,6 @@ export function createTimelineViewer({
     cutsPanel.hidden = true;
     setNoteOpen(true, { focus: false });
     syncCutsBtn();
-    syncKeysVisibility();
   });
 
   cutsPanel.addEventListener('click', (e) => {
@@ -5082,7 +5077,6 @@ export function createTimelineViewer({
       setNoteOpen(true, { focus: false });
     }
     gifBtn.classList.toggle('open', opening);
-    syncKeysVisibility();
   });
 
   // ---- live scoreboard ----------------------------------------------------
@@ -7391,8 +7385,7 @@ export function createTimelineViewer({
     if (vkeys.is(e, 'keys')) {
       e.preventDefault();
       if (e.repeat) return;
-      keysSessionActive = !keysSessionActive;
-      syncKeysVisibility();
+      setKeysOpen(!keysOpen);
       return;
     }
     if (e.target.matches?.('input, textarea, select')) return;
@@ -7530,7 +7523,8 @@ export function createTimelineViewer({
     ['#rv-flat', 'flat'],
     ['#rv-xray', 'xray'],
     ['#rv-immerse', 'view'],
-    ['#rv-volume-btn', 'sound']
+    ['#rv-volume-btn', 'sound'],
+    ['#rv-keys-btn', 'keys']
   ];
   /** The keys printed on the transport, the button titles and the F1 list, as bound. */
   function syncKeyHints() {
@@ -7586,9 +7580,6 @@ export function createTimelineViewer({
     // windows and it is hidden entirely in immersive 3D.
     const clockH = clockRowEl && !clockRowEl.hidden ? clockRowEl.offsetHeight : 0;
     const topBand = clockH ? clockRowEl.offsetTop + clockH + 8 : 0;
-    // Keep the hotkey legend clear of the floating transport and the 3D
-    // free-look button, both of which sit on that bottom band of the map.
-    el.style.setProperty('--rv-keys-inset', `${overlap + 12}px`);
     if (mode3d) return false;
     let changed = false;
     if (renderer.viewInset.bottom !== overlap) {
@@ -7690,7 +7681,6 @@ export function createTimelineViewer({
     // background prefetch of the rest behind it.
     syncRostersLayout();
     syncChromeInset();
-    syncKeysVisibility();
     // Notes are the dock's resting state, so the panel opens with them showing
     // whether or not this round has any written yet.
     setNoteOpen(true, { focus: false });
@@ -7705,6 +7695,10 @@ export function createTimelineViewer({
     handleEscape() {
       // With the mouse captured in free roam, Escape is how it comes back.
       if (document.pointerLockElement) return true;
+      if (keysOpen) {
+        setKeysOpen(false);
+        return true;
+      }
       return Boolean(gifCreator?.handleEscape());
     },
     /** Jump to a tick of one round of the list, paused there. */

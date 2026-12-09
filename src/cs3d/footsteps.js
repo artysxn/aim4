@@ -134,3 +134,93 @@ export class StepClock {
     return out;
   }
 }
+
+// ---------------------------------------------------------------------------
+// The game's own step timer, for a player this page simulates (you in Map
+// Practice, the duel bots). StepClock above guesses a replayed player's steps
+// from the ground they cover, because a demo does not carry them; a live
+// player has everything the game itself looks at, so it gets the game's rule.
+//
+// Read out of client.dll (the movement services' UpdateStepSound and
+// SetStepSoundTime, and the base GetStepSoundVelocities; December 2026
+// build). The timer is `m_flStepSoundTime`, in milliseconds:
+//
+//   - it only runs while you move at 0.52 × 260 = 135.2 u/s or more with the
+//     walk key up. Slower than that it stands where it is, and at a
+//     standstill (speed² under 10) it is put back to a full 300 ms
+//   - when it has run out, a step plays if you are on the ground at 135 u/s
+//     or more, and the timer is set again: 300 ms at 220 u/s and over,
+//     400 ms under it (an AK runs at 215, so it steps slower than a knife),
+//     100 ms more while crouched
+//   - a landing loud enough to hear sets it to 400 ms
+//
+// It is counted once a tick, so 300 ms is 20 ticks (312.5 ms) at 64 Hz.
+// ---------------------------------------------------------------------------
+
+/** Under this speed, or with walk held, no step and the timer does not run: 0.52 × 260. */
+export const STEP_SILENT_SPEED = 0.52 * 260;
+/** GetStepSoundVelocities: slower than the first is no step, slower than the second is the slow beat. */
+export const STEP_WALK_SPEED = 135;
+export const STEP_RUN_SPEED = 220;
+/** Milliseconds between steps at a run, under run speed, and what a crouch adds. */
+export const STEP_MS_RUN = 300;
+export const STEP_MS_SLOW = 400;
+export const STEP_MS_DUCK = 100;
+/** Milliseconds to the next step after a landing that made a sound. */
+export const STEP_MS_LANDED = 400;
+/** Speed squared under which you are standing: the timer is wound back up. */
+const STEP_STOPPED_SQR = 10;
+const STEP_TICK = 1 / 64;
+
+export class GameStepTimer {
+  constructor() {
+    /** m_flStepSoundTime, milliseconds. */
+    this.left = 0;
+    this._acc = 0;
+  }
+
+  /** A landing that was heard (PlayerRoughLandingEffects). */
+  landed() {
+    this.left = STEP_MS_LANDED;
+  }
+
+  /**
+   * Move the timer on by one frame.
+   *
+   * @param {object} s
+   * @param {number} s.speed      the whole velocity's length, units/s
+   * @param {number} s.dt         seconds this frame covered
+   * @param {boolean} [s.onGround]
+   * @param {boolean} [s.ducking] fully crouched
+   * @param {boolean} [s.walking] the walk key is down
+   * @param {boolean} [s.off]     dead, frozen, not walking at all: nothing runs
+   * @param {number[]} [out] filled with one entry per footfall in this frame:
+   *   seconds BEFORE the end of the frame that it fell
+   * @returns {number[]} out
+   */
+  advance({ speed = 0, dt = 0, onGround = true, ducking = false, walking = false, off = false }, out = []) {
+    out.length = 0;
+    if (off || !(dt > 0)) return out;
+    this._acc += Math.min(dt, 0.25);
+    while (this._acc >= STEP_TICK) {
+      this._acc -= STEP_TICK;
+      if (this._tick(speed, onGround, ducking, walking) && out.length < 3) out.push(this._acc);
+    }
+    return out;
+  }
+
+  /** One game tick. True when a step fell on it. */
+  _tick(speed, onGround, ducking, walking) {
+    if (speed < STEP_SILENT_SPEED || walking) {
+      if (speed * speed < STEP_STOPPED_SQR) this.left = STEP_MS_RUN + (ducking ? STEP_MS_DUCK : 0);
+      return false;
+    }
+    if (this.left > 0) {
+      this.left = Math.max(0, this.left - STEP_TICK * 1000);
+      if (this.left > 0) return false;
+    }
+    if (speed < STEP_WALK_SPEED || !onGround) return false;
+    this.left = (speed < STEP_RUN_SPEED ? STEP_MS_SLOW : STEP_MS_RUN) + (ducking ? STEP_MS_DUCK : 0);
+    return true;
+  }
+}

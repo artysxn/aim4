@@ -11,7 +11,7 @@ globalThis.self ??= globalThis;
 globalThis.window ??= globalThis;
 
 const assert = (await import('node:assert/strict')).default;
-const { DemoAudio } = await import('./demoAudio.js');
+const { DemoAudio, MAX_VOICES: M, OTHER_SHOT_PRIORITY } = await import('./demoAudio.js');
 
 // ---- a fake audio graph: enough for _voice to build and start a voice ------
 
@@ -91,19 +91,19 @@ function playMany(a, n, level, dt = 0) {
 // Up to the limit nothing is touched.
 {
   const a = setup();
-  playMany(a, 64, 0.5, 0.01);
-  assert.equal(a.voices, 64);
+  playMany(a, M, 0.5, 0.01);
+  assert.equal(a.voices, M);
   assert.equal(a.ctx.started.filter((s) => s.stopAt != null).length, 0, 'nothing cut short below the limit');
 }
 
 // Past it, the newcomer plays and the oldest of equals gives way, faded, not cut.
 {
   const a = setup();
-  playMany(a, 64, 0.5, 0.01);
+  playMany(a, M, 0.5, 0.01);
   const first = a.ctx.started[0];
   playMany(a, 1, 0.5);
-  assert.equal(a.ctx.started.length, 65, 'the new voice started');
-  assert.equal(a.voices, 64, 'still at the limit');
+  assert.equal(a.ctx.started.length, M + 1, 'the new voice started');
+  assert.equal(a.voices, M, 'still at the limit');
   assert.ok(first.stopAt != null, 'the oldest was stopped');
   assert.ok(first.stopAt > a.ctx.currentTime, 'after a fade, not on the spot');
   // Its fade is on its own gain, to zero.
@@ -125,13 +125,13 @@ function playMany(a, n, level, dt = 0) {
     // Nothing ends by itself in the fake; that is the worst case for the limit.
   }
   assert.equal(dropped, 0, 'every shot got a voice');
-  assert.ok(a.voices <= 64);
+  assert.ok(a.voices <= M);
 }
 
 // A sound fainter than everything still ringing is the one left out.
 {
   const a = setup();
-  playMany(a, 64, 0.8);
+  playMany(a, M, 0.8);
   const before = a.ctx.started.length;
   a._voice(BUF, voice(0.01), null, 0, 0);
   assert.equal(a.ctx.started.length, before, 'a faint sound does not cut a loud fresh one');
@@ -144,14 +144,34 @@ function playMany(a, n, level, dt = 0) {
 // The count follows voices that end by themselves, and ignores ones already stolen.
 {
   const a = setup();
-  playMany(a, 65, 0.5, 0.01);
+  playMany(a, M + 1, 0.5, 0.01);
   const stolen = a._active.find((e) => e.released);
   const live = a._active.find((e) => !e.released);
   stolen.src.onended();
-  assert.equal(a.voices, 64, 'a stolen voice ending does not count twice');
+  assert.equal(a.voices, M, 'a stolen voice ending does not count twice');
   live.src.onended();
-  assert.equal(a.voices, 63);
+  assert.equal(a.voices, M - 1);
   assert.ok(!a._active.includes(stolen) && !a._active.includes(live));
+}
+
+// Your own spray fills every voice; a bot's distant shot still gets one,
+// because a placed gunshot is weighed OTHER_SHOT_PRIORITY times its level.
+{
+  const a = setup();
+  playMany(a, M, 0.6, 0.005);
+  const before = a.ctx.started.length;
+  a._voice(BUF, voice(0.15), { x: 1200, y: 0, z: 0 }, 1200, 0, 0, OTHER_SHOT_PRIORITY);
+  assert.equal(a.ctx.started.length, before + 1, 'the far shot is heard over your own tails');
+  // Without the weight it would have been the one left out.
+  const b = setup();
+  playMany(b, M, 0.6, 0.005);
+  const n = b.ctx.started.length;
+  b._voice(BUF, voice(0.15), { x: 1200, y: 0, z: 0 }, 1200, 0, 0, 1);
+  assert.equal(b.ctx.started.length, n);
+  // And once placed it is not the next to go: a fresh shot of yours takes an old tail instead.
+  const far = a._active.at(-1);
+  playMany(a, 1, 0.6);
+  assert.ok(!far.released, 'the far shot keeps its voice');
 }
 
 // Bullet impacts: the surface's own event, at the hit, with the event's block
@@ -191,6 +211,45 @@ function playMany(a, n, level, dt = 0) {
   a.manifest.impacts = undefined;
   a.impact('concrete', { x: 300, y: 0, z: 0 });
   assert.equal(a.ctx.started.length, 4, 'an older pack has no impacts and plays nothing');
+}
+
+// Bullets on players: the game's own event per listener, head or body,
+// armour or not, the last one or not.
+{
+  const a = setup();
+  a.ctx.state = 'running';
+  a.state = 'ready';
+  const ev = (file, block) => ({ files: [file], children: [], volume: 1, pitch: 1, mixgroup: 'PlayerAttackerFeedback', ...(block ? { block } : {}), curve: [[100, 1], [1100, 0.7]] });
+  a.manifest = {
+    mix: { PlayerAttackerFeedback: 1 },
+    hurt: {
+      attacker: { body: 'A.Body', bodyArmor: 'A.BodyArmor', headArmor: 'A.HeadArmor', killHead: 'A.KillHead' },
+      victim: { bodyArmor: 'V.BodyArmor' }
+    },
+    events: {
+      'A.Body': ev('p/body.m4a'),
+      'A.BodyArmor': ev('p/kevlar.m4a', [0.05, 20]),
+      'A.HeadArmor': ev('p/dink.m4a'),
+      'A.KillHead': ev('p/killhead.m4a'),
+      'V.BodyArmor': ev('p/taken.m4a')
+    }
+  };
+  for (const f of ['p/body.m4a', 'p/kevlar.m4a', 'p/dink.m4a', 'p/killhead.m4a', 'p/taken.m4a']) a.buffers.set(f, BUF);
+  const them = { x: 400, y: 0, z: 0 };
+  a.hurt('attacker', { head: true, armor: true }, them);
+  assert.equal(a.ctx.started.length, 1, 'a helmet hit is heard by the shooter');
+  a.hurt('attacker', { armor: true }, them);
+  a.hurt('attacker', { armor: true }, them);
+  assert.equal(a.ctx.started.length, 2, 'two bullets into kevlar inside its block window are one thud');
+  a.hurt('attacker', { head: true, kill: true, armor: true }, them);
+  assert.equal(a.ctx.started.length, 3, 'no armoured kill sound in the pack: the bare one plays');
+  a.hurt('victim', { armor: true });
+  assert.equal(a.ctx.started.length, 4, 'taking a hit plays at the ear');
+  a.hurt('onlooker', { armor: true }, them);
+  assert.equal(a.ctx.started.length, 4, 'a listener the pack has nothing for is silent');
+  a.manifest.hurt = undefined;
+  a.hurt('attacker', { head: true }, them);
+  assert.equal(a.ctx.started.length, 4, 'an older pack has no hit sounds and plays nothing');
 }
 
 console.log('demoAudio: ok');

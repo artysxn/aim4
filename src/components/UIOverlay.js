@@ -37,6 +37,14 @@ import {
   replaceGamemodePath,
   clearGamemodePath
 } from '../lib/gamemodeRoutes.js';
+import { icon as dsIcon } from '../ui/icons.js';
+
+/**
+ * Where leaving a run goes: the site's Play page, or Routines when a routine
+ * was being played. The trainer's own menus stay for multiplayer only.
+ */
+const PLAY_HREF = '/training';
+const ROUTINES_HREF = '/routines';
 import { updatePracticeBest, paceMetric } from '../lib/practiceBest.js';
 import { PaceBar } from './PaceBar.js';
 import { incrementPlayTime, formatPlayTime } from '../lib/playTime.js';
@@ -378,7 +386,9 @@ export class UIOverlay {
     const qs = new URLSearchParams(window.location.search);
     const hasReplayLink = !!(qs.get('replay') || qs.get('replayPath'));
     const pathRoute = !hasReplayLink ? parseGamemodePath() : null;
-    if (!pathRoute) this.showScreen('menu');
+    // ?routine=<id>: the site's Routines page starts one of the saved routines.
+    const urlRoutine = !hasReplayLink && !pathRoute ? this._routineFromUrl(qs) : null;
+    if (!pathRoute && !urlRoutine) this.showScreen('menu');
     this.refreshAccountBar();
 
     this.mp = new MultiplayerController({
@@ -420,7 +430,21 @@ export class UIOverlay {
     this._bindGamemodeRoutes();
     if (pathRoute && !this.mp.urlLobbyCode() && !hasReplayLink) {
       this.play(pathRoute.scenario, { variant: pathRoute.variant });
+    } else if (urlRoutine) {
+      if (this.mp.urlLobbyCode()) this.showScreen('menu');
+      else this._startPlaylist(urlRoutine);
     }
+  }
+
+  /** The saved routine a `?routine=<id>` link names (the param is taken off the address). */
+  _routineFromUrl(qs) {
+    const id = qs.get('routine');
+    if (!id) return null;
+    const url = new URL(window.location.href);
+    url.searchParams.delete('routine');
+    window.history.replaceState(null, '', url);
+    const playlist = loadPlaylists().find((p) => p.id === id);
+    return playlist?.items?.length ? playlist : null;
   }
 
   /** Path deep links: /survival, /gridshot/competitive, etc. */
@@ -551,7 +575,7 @@ export class UIOverlay {
             ${colorRow('set-col-agent-arms', 'Arms')}
             ${colorRow('set-col-agent-legs', 'Legs')}
           </div>
-          <p class="muted">Applies to the CS2 agent bots. The bodies keep their shading and their surface detail — only the color maps come off. Bots stay lit the same way whichever direction they face.</p>
+          <p class="muted">Applies to the CS2 agent bots. The bodies keep their shading and their surface detail; only the color maps come off. Bots stay lit the same way whichever direction they face.</p>
           <div class="settings-subhead">Skybox</div>
           <label class="field-check"><input type="checkbox" id="set-custom-skybox" /> Custom skybox</label>
           <div id="set-skybox-fields" hidden>
@@ -1559,11 +1583,7 @@ ${botDifficultyField('set-peekswitchbots-bot-difficulty')}
     <div class="screen settings" data-screen="settings">
       <div class="settings-layout">
         <header class="settings-bar">
-          <div class="settings-gear" aria-label="Settings">
-            <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
-              <path fill="currentColor" d="M12 15.5A3.5 3.5 0 0 1 8.5 12 3.5 3.5 0 0 1 12 8.5a3.5 3.5 0 0 1 3.5 3.5 3.5 3.5 0 0 1-3.5 3.5m7.43-2.53c.04-.32.07-.64.07-.97 0-.33-.03-.66-.07-1l2.11-1.63c.19-.15.24-.42.12-.64l-2-3.46c-.12-.22-.39-.31-.61-.22l-2.49 1c-.52-.39-1.06-.73-1.69-.98l-.37-2.65A.506.506 0 0 0 14 2h-4c-.25 0-.46.18-.5.42l-.37 2.65c-.63.25-1.17.59-1.69.98l-2.49-1c-.22-.09-.49 0-.61.22l-2 3.46c-.13.22-.07.49.12.64L4.57 11c-.04.34-.07.67-.07 1 0 .33.03.65.07.97l-2.11 1.66c-.19.15-.25.42-.12.64l2 3.46c.12.22.39.3.61.22l2.49-1.01c.52.4 1.06.74 1.69.99l.37 2.65c.04.24.25.42.5.42h4c.25 0 .46-.18.5-.42l.37-2.65c.63-.26 1.17-.59 1.69-.99l2.49 1.01c.22.08.49 0 .61-.22l2-3.46c.12-.22.07-.49-.12-.64l-2.11-1.66z"/>
-            </svg>
-          </div>
+          <div class="settings-gear">Settings</div>
           <nav class="settings-nav">
             ${globalSettingsSections.map((s, i) => settingsTab(s.id, s.label, i === 0)).join('')}
             <button type="button" class="settings-tab" data-settings-cat="mode-config" id="settings-mode-config-tab" hidden>Mode configuration</button>
@@ -1751,20 +1771,14 @@ ${botDifficultyField('set-peekswitchbots-bot-difficulty')}
 
     <!-- PAUSE -->
     <div class="screen pause" data-screen="paused">
-      <div class="panel pause-panel">
-        <button type="button" class="pause-gear" id="pause-settings-btn" aria-label="Settings">
-          <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true">
-            <path fill="currentColor" d="M12 15.5A3.5 3.5 0 0 1 8.5 12 3.5 3.5 0 0 1 12 8.5a3.5 3.5 0 0 1 3.5 3.5 3.5 3.5 0 0 1-3.5 3.5m7.43-2.53c.04-.32.07-.64.07-.97 0-.33-.03-.66-.07-1l2.11-1.63c.19-.15.24-.42.12-.64l-2-3.46c-.12-.22-.39-.31-.61-.22l-2.49 1c-.52-.39-1.06-.73-1.69-.98l-.37-2.65A.506.506 0 0 0 14 2h-4c-.25 0-.46.18-.5.42l-.37 2.65c-.63.25-1.17.59-1.69.98l-2.49-1c-.22-.09-.49 0-.61.22l-2 3.46c-.13.22-.07.49.12.64L4.57 11c-.04.34-.07.67-.07 1 0 .33.03.65.07.97l-2.11 1.66c-.19.15-.25.42-.12.64l2 3.46c.12.22.39.3.61.22l2.49-1.01c.52.4 1.06.74 1.69.99l.37 2.65c.04.24.25.42.5.42h4c.25 0 .46-.18.5-.42l.37-2.65c.63-.26 1.17-.59 1.69-.99l2.49 1.01c.22.08.49 0 .61-.22l2-3.46c.12-.22.07-.49-.12-.64l-2.11-1.66z"/>
-          </svg>
-        </button>
-        <h2 class="text-big pause-title">Paused</h2>
-        <div class="menu-actions pause-actions">
-          <button type="button" class="btn primary" data-resume>Resume</button>
-          <div class="pause-row">
-            <button type="button" class="btn" id="pause-restart-btn" data-restart>Restart</button>
-            <button type="button" class="btn" id="pause-leave-lobby-btn" hidden>Leave to lobby</button>
-            <button type="button" class="btn" data-quit>Quit</button>
-          </div>
+      <div class="pm-panel">
+        <div class="pm-title">Paused</div>
+        <div class="pm-actions">
+          <button type="button" class="pm-btn is-primary" data-resume>${dsIcon('play', { size: 18 })}<span>Resume</span></button>
+          <button type="button" class="pm-btn" id="pause-restart-btn" data-restart>${dsIcon('refresh', { size: 18 })}<span>Restart</span></button>
+          <button type="button" class="pm-btn" id="pause-settings-btn">${dsIcon('settings', { size: 18 })}<span>Settings</span></button>
+          <button type="button" class="pm-btn" id="pause-leave-lobby-btn" hidden>${dsIcon('groups', { size: 18 })}<span>Leave to lobby</span></button>
+          <button type="button" class="pm-btn" id="pause-quit-btn" data-quit>${dsIcon('arrow-back', { size: 18 })}<span>Back to Play</span></button>
         </div>
       </div>
     </div>
@@ -1896,7 +1910,7 @@ ${botDifficultyField('set-peekswitchbots-bot-difficulty')}
           <button class="btn primary" data-restart>Play again</button>
           <button class="btn" id="res-watch-replay" hidden>Replay</button>
           <button class="btn" id="res-share-replay" hidden>Share</button>
-          <button class="btn" data-quit>Menu</button>
+          <button class="btn" data-quit>Back to Play</button>
         </div>
       </div>
     </div>
@@ -1914,7 +1928,7 @@ ${botDifficultyField('set-peekswitchbots-bot-difficulty')}
         <div class="menu-actions">
           <button type="button" class="btn primary" id="pl-res-continue">Next mode</button>
           <button type="button" class="btn" id="pl-res-again" hidden>Play again</button>
-          <button type="button" class="btn" id="pl-res-quit">Quit</button>
+          <button type="button" class="btn" id="pl-res-quit">Back to Routines</button>
         </div>
       </div>
     </div>
@@ -3852,8 +3866,9 @@ ${botDifficultyField('set-peekswitchbots-bot-difficulty')}
     this.settings.endModeOverride();
     this.sceneManager.unload();
     this.input.exitLock();
-    this._renderPlaylists();
-    this.showScreen('playlists');
+    clearGamemodePath();
+    // Routines live on the site now, the same as Play.
+    window.location.assign(ROUTINES_HREF);
   }
 
   _onPlaylistModeFinish(results) {
@@ -4172,9 +4187,12 @@ ${botDifficultyField('set-peekswitchbots-bot-difficulty')}
     if (leaveBtn) leaveBtn.hidden = !inMpMatch;
     if (restartBtn) restartBtn.hidden = !!inMpMatch;
     const inRun = !!this.sceneManager.current;
-    if (gearBtn) {
-      gearBtn.hidden = !inRun;
-      gearBtn.setAttribute('aria-label', 'Settings');
+    if (gearBtn) gearBtn.hidden = !inRun;
+    // A match leaves to the trainer's multiplayer menus; a run to the site.
+    const quitLabel = this.root.querySelector('#pause-quit-btn span');
+    if (quitLabel) {
+      const mp = Boolean(this.mp?.inMatch || this.mp?.lobby);
+      quitLabel.textContent = mp ? 'Quit' : this._playlistRun ? 'Back to Routines' : 'Back to Play';
     }
   }
 
@@ -7092,6 +7110,10 @@ ${botDifficultyField('set-peekswitchbots-bot-difficulty')}
   }
 
   quit() {
+    // Where to go once the run is torn down (PLAY_HREF): read before the
+    // teardown clears what says it.
+    const inMp = Boolean(this.mp?.inMatch || this.mp?.lobby);
+    const leaveTo = this._playlistRun ? ROUTINES_HREF : PLAY_HREF;
     this._countdownRemaining = 0;
     this._hideCountdownOverlay();
     this.replayRecorder?.cancel(); // abandoned run — discard its recording
@@ -7114,6 +7136,10 @@ ${botDifficultyField('set-peekswitchbots-bot-difficulty')}
     this.engine.clearRunEffects();
     this.crosshair.resetRunState();
     this.paceBar?.reset();
+    if (!inMp) {
+      window.location.assign(leaveTo);
+      return;
+    }
     this.showScreen('menu');
   }
 

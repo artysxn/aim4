@@ -591,11 +591,15 @@ export function dropHiddenColumns({ columns, fixedCount }, hiddenKeys) {
  * wrong rating, see statsColumns.js).
  *
  * @param {string[]} disabled disabled entry ids (`players:psdt`, ...)
+ * @param {{ typeGroups?: boolean }} [opts]  typeGroups: a kill or death type
+ *   group column is up (statsTypeGroups), whatever single types are on
  * @returns {string[]} sorted group ids
  */
-export function databaseColumnGroups(disabled) {
+export function databaseColumnGroups(disabled, { typeGroups = false } = {}) {
   const stored = new Set(normalizeDisabledColumns(disabled));
   const wanted = new Set(STATS_ALWAYS_GROUPS);
+  // A kill or death type group (typeGroups.js) reads the same shares.
+  if (typeGroups) for (const g of ['kills', 'killReasons']) wanted.add(g);
   for (const [id, info] of ENTRY_INDEX) {
     if (!columnOn(id, stored)) continue;
     for (const g of info.groups) wanted.add(g);

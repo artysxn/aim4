@@ -158,8 +158,11 @@ export const COLUMN_PRESETS = Object.freeze({
    * `files` list). It used to be computed in the browser, which is what made
    * this contract 93% of the full set — `aim` and `duels` are 4,227 bytes a
    * round and exist for nothing else.
+   *
+   * `roles` is each match's roles (one small object a match, no row key):
+   * a query's WHO can name a role, and who held it is read off the match.
    */
-  patterns: ['phase'],
+  patterns: ['phase', 'roles'],
   /**
    * What `patterns` used to be, kept for anything that still aggregates rating
    * in the browser over raw rounds. Nearly the full set; prefer the server

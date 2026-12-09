@@ -49,6 +49,53 @@ export const SMOKE_CELL = 32;
 export const SMOKE_SQUAT = 1.8;
 
 /**
+ * Falling is free; HANGING costs. A smoke settles onto whatever is under it.
+ *
+ * The squat weighting used to apply both ways, so a canister that came to
+ * rest on a ledge spread sideways into the air at ledge height and hung there.
+ * The user's case was Dust 2's mid doors: a smoke on the shelf over the doors
+ * stood as a ball from 100 units above the floor up, with the doorway under it
+ * clear. CS2 does the opposite. Its own volume (the transcription of
+ * libserver's fill this file's renderer was ported beside, `test.js` "settle"
+ * and "fill" stages) looks down each column under the cloud and, where the
+ * cloud hangs above a floor, moves the top of the cloud down into the gap.
+ *
+ * Here a cell pays for the air under it: how far it sits above the floor
+ * beneath it, beyond what it already paid to climb, at this fraction of a
+ * sideways step. A cell resting on the floor at the foot of a ledge costs
+ * nothing for the drop; one hanging in front of the ledge at the canister's
+ * height costs for the whole gap under it. So the fill pours off the edge,
+ * settles and spreads, wider at the bottom than at the top. On flat ground a
+ * cell's height above the floor IS its climb, so the open-air dome is the
+ * same cloud it always was.
+ */
+export const SMOKE_FALL_SQUAT = 0.35;
+
+/**
+ * How far the cheap fall reaches, units below the fill centre. Past it a drop
+ * costs the full squat again, so a smoke on a roof edge does not pour down a
+ * whole building. CS2's settle looks 9 of its 20-unit voxels (180) down from
+ * the bottom of a cloud that already reaches ~80 under its pop. Sized for the
+ * user's case: the frame over Dust 2's B doors is 213 over the floor, and 192
+ * reached the lowest layer that fits above it with nothing to spare.
+ */
+export const SMOKE_FALL = 256;
+
+/** Air under a cell counts up to this much: past it there is no floor in reach to settle on. */
+export const SMOKE_HANG_MAX = SMOKE_FALL + SMOKE_CELL;
+
+/**
+ * Climbing is cheaper where a wall holds the smoke in: a cell with solid
+ * beside it at its own height rises at this weighting instead of the open-air
+ * squat (one wall), or the second number (two or more: a doorway, a gap, a
+ * corner). A smoke on the floor against the mid doors stands up the doors and
+ * into the gap between them, where in the open it would settle flat.
+ * [guessed] Picked to make it "rise slightly", the user's words: one wall
+ * stands a cloud ~25% taller against it, a gap ~60%.
+ */
+export const SMOKE_WALL_SQUAT = [1.45, 1.1];
+
+/**
  * Where the fill is centred, units above the pop: the first layer of cells
  * resting on the floor the canister lies on, with two units to spare. The
  * cloud is widest there, the way CS2's sits on the ground. (It was half a
@@ -123,6 +170,40 @@ export function smokeBudget(radius = SMOKE_RADIUS, cell = SMOKE_CELL) {
 }
 
 /**
+ * What a point costs the fill, from the fill centre:
+ *
+ *   sideways        at face value
+ *   climbing        its height above the centre at `up` (SMOKE_SQUAT in the
+ *                   open, less against a wall)
+ *   hanging         the air under it beyond that climb, at SMOKE_FALL_SQUAT
+ *   falling         free for SMOKE_FALL units under the centre, then the full
+ *                   squat
+ *
+ * The renderer's outline (src/cs3d/smokeField.js) measures with the same
+ * function, so the cloud it draws fades out where the fill stopped.
+ *
+ * @param {number} dx  units from the fill centre, Source frame
+ * @param {number} dy
+ * @param {number} dz  up is positive
+ * @param {number} [up]
+ * @param {boolean} [fall]  false when the fill had no world to ask: with
+ *   nothing known about what is underneath, a drop costs the same as a climb
+ * @param {number} [rest]  units from this point down to the floor under it
+ *   (Infinity: none in reach). Leaving it out means "on the floor", which is
+ *   what the open-air dome assumes.
+ */
+export function smokeCost(dx, dy, dz, up = SMOKE_SQUAT, fall = true, rest = Math.max(0, dz)) {
+  let v;
+  if (!fall) v = dz >= 0 ? dz * up : -dz * SMOKE_SQUAT;
+  else {
+    const climb = Math.max(0, dz);
+    v = climb * up + Math.max(0, Math.min(rest, SMOKE_HANG_MAX) - climb) * SMOKE_FALL_SQUAT;
+    if (-dz > SMOKE_FALL) v += (-dz - SMOKE_FALL) * SMOKE_SQUAT;
+  }
+  return Math.sqrt(dx * dx + dy * dy + v * v);
+}
+
+/**
  * The world, as a smoke sees it. One method, so a test can hand over a box and
  * the renderer can hand over the map's BVH.
  *
@@ -164,7 +245,49 @@ export function buildSmokeVolume({ origin, world = null, radius = SMOKE_RADIUS, 
   const oz = origin.z + SMOKE_LIFT;
   const key = (i, j, k) => `${i},${j},${k}`;
   const at = (i, j, k) => ({ x: ox + i * cell, y: oy + j * cell, z: oz + k * cell });
-  const cost = (i, j, k) => Math.sqrt((i * cell) ** 2 + (j * cell) ** 2 + (k * cell * SMOKE_SQUAT) ** 2);
+  // Every lattice cell is asked about more than once (as a cell, and as a
+  // neighbour that holds one up), so the answers are kept.
+  const solidMemo = new Map();
+  const solid = (i, j, k) => {
+    if (!world) return false;
+    const kk = key(i, j, k);
+    let s = solidMemo.get(kk);
+    if (s === undefined) {
+      const p = at(i, j, k);
+      s = !!world.solidAt(p.x, p.y, p.z, half);
+      solidMemo.set(kk, s);
+    }
+    return s;
+  };
+  // How steeply this cell's height counts: the open-air squat, or less where
+  // walls at its own height hold it in (SMOKE_WALL_SQUAT).
+  const upOf = (i, j, k) => {
+    if (!world) return SMOKE_SQUAT;
+    const n = (solid(i + 1, j, k) ? 1 : 0) + (solid(i - 1, j, k) ? 1 : 0) + (solid(i, j + 1, k) ? 1 : 0) + (solid(i, j - 1, k) ? 1 : 0);
+    return n === 0 ? SMOKE_SQUAT : SMOKE_WALL_SQUAT[n === 1 ? 0 : 1];
+  };
+  const upAt = (i, j, k) => (k > 0 ? upOf(i, j, k) : SMOKE_SQUAT);
+  // Units from a cell down to the floor under it: the centre of the lowest
+  // free cell in its column, so a cell resting on the floor is 0.
+  const restMemo = new Map();
+  const scan = Math.ceil(SMOKE_HANG_MAX / cell);
+  const restAt = (i, j, k) => {
+    if (!world) return Math.max(0, k * cell);
+    const kk = key(i, j, k);
+    let r = restMemo.get(kk);
+    if (r === undefined) {
+      let n = 0;
+      const limit = scan + Math.max(0, k);
+      while (n < limit && !solid(i, j, k - n - 1)) n++;
+      r = n >= limit ? Infinity : n * cell;
+      restMemo.set(kk, r);
+    }
+    return r;
+  };
+  // No world means no idea where the floor is (the collision has not loaded
+  // yet), so the cloud must not pour through one: it keeps the even squat.
+  const fall = !!world;
+  const cost = (i, j, k, up = upAt(i, j, k)) => smokeCost(i * cell, j * cell, k * cell, up, fall, restAt(i, j, k));
   const reach = radius * SMOKE_REACH;
 
   // Where the fill actually starts. Usually the pop, but the pop is a POINT and
@@ -180,10 +303,7 @@ export function buildSmokeVolume({ origin, world = null, radius = SMOKE_RADIUS, 
   // centre of mass only shifts by however far it had to step.
   const seed = (() => {
     if (!world) return { i: 0, j: 0, k: 0 };
-    const free = (i, j, k) => {
-      const p = at(i, j, k);
-      return !world.solidAt(p.x, p.y, p.z, half);
-    };
+    const free = (i, j, k) => !solid(i, j, k);
     if (free(0, 0, 0)) return { i: 0, j: 0, k: 0 };
     let best = null;
     for (let r = 1; r <= SEED_SEARCH; r++) {
@@ -210,30 +330,32 @@ export function buildSmokeVolume({ origin, world = null, radius = SMOKE_RADIUS, 
   const frontier = [];
   if (seed) {
     seen.add(key(seed.i, seed.j, seed.k));
-    frontier.push({ i: seed.i, j: seed.j, k: seed.k, d: cost(seed.i, seed.j, seed.k) });
+    const up = upAt(seed.i, seed.j, seed.k);
+    frontier.push({ i: seed.i, j: seed.j, k: seed.k, d: cost(seed.i, seed.j, seed.k, up), up });
   }
   while (frontier.length && cells.length < budget) {
     let best = 0;
     for (let n = 1; n < frontier.length; n++) if (frontier[n].d < frontier[best].d) best = n;
     const c = frontier.splice(best, 1)[0];
     const p = at(c.i, c.j, c.k);
-    if (world && world.solidAt(p.x, p.y, p.z, half)) continue;
-    cells.push({ x: p.x, y: p.y, z: p.z, i: c.i, j: c.j, k: c.k, d: c.d, t: 0 });
+    if (solid(c.i, c.j, c.k)) continue;
+    cells.push({ x: p.x, y: p.y, z: p.z, i: c.i, j: c.j, k: c.k, d: c.d, up: c.up, rest: restAt(c.i, c.j, c.k), t: 0 });
     for (const [di, dj, dk] of NEIGHBOURS) {
       const i = c.i + di;
       const j = c.j + dj;
       const k = c.k + dk;
       const kk = key(i, j, k);
       if (seen.has(kk)) continue;
-      const d = cost(i, j, k);
+      const up = upAt(i, j, k);
+      const d = cost(i, j, k, up);
       if (d > reach) continue;
       seen.add(kk);
-      frontier.push({ i, j, k, d });
+      frontier.push({ i, j, k, d, up });
     }
   }
   // When the fill found nothing at all (a smoke that came to rest inside
   // geometry), keep one cell so there is something to draw.
-  if (!cells.length) cells.push({ x: ox, y: oy, z: oz, i: 0, j: 0, k: 0, d: 0, t: 0 });
+  if (!cells.length) cells.push({ x: ox, y: oy, z: oz, i: 0, j: 0, k: 0, d: 0, up: SMOKE_SQUAT, rest: 0, t: 0 });
 
   // Each cell appears in order of cost, which is what staggers the bloom: the
   // far side of a cloud arrives a beat after the near side.
@@ -248,6 +370,8 @@ export function buildSmokeVolume({ origin, world = null, radius = SMOKE_RADIUS, 
     budget,
     seconds: SMOKE_SECONDS,
     age: 0,
+    /** Whether drops were cheap (smokeCost); the renderer's outline needs the same answer. */
+    fall,
     /** cell index → seconds left before it fills back in. */
     cleared: new Map()
   };

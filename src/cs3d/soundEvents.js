@@ -107,6 +107,38 @@ export function impactEvent(manifest, surface) {
 }
 
 /**
+ * The event a bullet landing on a player plays for one listener. The game
+ * keeps three sets: what the shooter hears ('attacker': the dink, the thud
+ * into kevlar), what the player hit hears ('victim') and what anyone else
+ * nearby hears ('onlooker'). Each is split by head or body, by whether armour
+ * took it (a helmet for the head, kevlar for the body), and by whether it was
+ * the bullet that killed.
+ *
+ * @param {object} manifest
+ * @param {'attacker'|'victim'|'onlooker'} who
+ * @param {{ head?: boolean, armor?: boolean, kill?: boolean }} [what]
+ * @returns {string} event name, or '' when the pack has none
+ */
+export function hurtEvent(manifest, who, { head = false, armor = false, kill = false } = {}) {
+  const table = manifest?.hurt?.[who];
+  if (!table) return '';
+  const part = head ? 'Head' : 'Body';
+  const stem = kill ? `kill${part}` : part.toLowerCase();
+  return (armor && table[`${stem}Armor`]) || table[stem] || '';
+}
+
+/**
+ * Does armour take a bullet landing on this hitgroup? A helmet covers the
+ * head; kevlar covers the chest, the stomach and the arms, never the legs.
+ */
+export function armorCovers(hitgroup, { armor = 0, helmet = false } = {}) {
+  const g = String(hitgroup || '').toLowerCase();
+  if (g === 'head') return !!helmet;
+  if (g === 'leftleg' || g === 'rightleg' || g === 'leg' || g === 'legs') return false;
+  return (Number(armor) || 0) > 0;
+}
+
+/**
  * Every sample an event can play, with its children's. What to have decoded
  * before the event is first needed.
  */

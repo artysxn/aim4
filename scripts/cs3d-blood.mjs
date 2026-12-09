@@ -8,6 +8,9 @@
 //     spray.webp      materials/particle/spray1   62 frames in 3 sequences
 //     chunks.webp     materials/particle/headshot  sequences 0..2 (one frame each)
 //     core.webp       materials/effects/blood_core  the soft round mist puff
+//     sparks.webp     materials/particle/sparks  sequences 0, 1, 3, 4: the streaks
+//                     impact_helmet_headshot and its _spark child draw as trails
+//     flare.webp      materials/effects/yellowflare  the helmet hit's glow dot
 //
 // The particle systems themselves (particles/blood_impact/*.vpcf) are not
 // packed: their numbers are short and are written out in src/cs3d/blood.js
@@ -21,6 +24,11 @@
 //                                (spray), mist1 + impact_blood_glow_normal_master
 //   blood_impact_light           red_01_goop_a, mist1_light, glow_normal_master
 //   blood_impact_light_headshot  red_01_goop_a, mist1_light
+//
+// A bullet on a helmet plays particles/impact_fx/impact_helmet_headshot.vpcf
+// on top of the blood (the game's client and server both name it): sparks off
+// the helmet instead of a spray out of the head. Its own three systems are in
+// blood.js too; the textures they draw with are the last two sheets here.
 //
 // Left out on purpose: `red_01_drops` (its C_OP_RenderTrails has
 // m_bDisableOperator = true, so the game does not draw it either), the
@@ -42,7 +50,7 @@ const TAG = 'cs3d-blood';
 const fail = (msg) => failWith(TAG, msg);
 
 /** Bumped when the atlas layout or the manifest shape changes. */
-export const BLOOD_VERSION = 1;
+export const BLOOD_VERSION = 2;
 
 const RAW_DIR = path.join(ROOT, 'server', 'data', 'cs3d', 'raw', 'blood');
 const PACK_DIR = path.join(ROOT, 'server', 'data', 'cs3d', 'pack', 'blood');
@@ -57,7 +65,11 @@ const CELL = 128;
 const TEXTURES = [
   { key: 'spray', tex: 'materials/particle/spray1/spray1.vtex', cols: 8 },
   { key: 'chunks', tex: 'materials/particle/headshot/headshot.vtex', cols: 3, seqs: [0, 1, 2] },
-  { key: 'core', tex: 'materials/effects/blood_core.vtex', cols: 1 }
+  { key: 'core', tex: 'materials/effects/blood_core.vtex', cols: 1 },
+  // Each sequence of the sparks sheet is one narrow strip, a streak drawn
+  // along the particle's travel. 0 and 1 are the thin ones, 3 and 4 the flash.
+  { key: 'sparks', tex: 'materials/particle/sparks/sparks.vtex', cols: 4, seqs: [0, 1, 3, 4] },
+  { key: 'flare', tex: 'materials/effects/yellowflare.vtex', cols: 1 }
 ];
 
 /**

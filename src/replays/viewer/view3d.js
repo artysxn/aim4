@@ -614,6 +614,8 @@ export function createView3d({ slug, onModeChange, onFailed = null, onSettingsCh
     let sample = null;
     try {
       sample = aimAnalysis.sampleAtDemoTick(frame.tick);
+      // Where the optimal path ends: the head, or the edge of what is in sight.
+      if (sample && mode === 'pov' && aimPrefs().optimalPath) sample.aim = aimAnalysis.aimPointAt(frame.tick);
     } catch (err) {
       reportFault('aim analysis', err);
       aimBuilt.delete(aimKey);
@@ -1585,6 +1587,9 @@ export function createView3d({ slug, onModeChange, onFailed = null, onSettingsCh
    * pattern. Spread is not added: its random seed is not in a demo.
    */
   function shotAngles(sh) {
+    // A recorded Map Practice shot is already where the bullet went (punch
+    // and spread in): adding the spray pattern again would bend it twice.
+    if (sh.final) return { pitch: sh.pitch || 0, yaw: sh.yaw || 0 };
     const list = shotLists()?.get(sh.player);
     const i = list ? list.indexOf(sh) : -1;
     if (i >= 0) demoShotPunch(list, i, frame.tickRate || 64, statsOfShot, _shotPunch);

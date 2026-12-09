@@ -152,6 +152,54 @@ export function bloodMagnitude({ damage = 0, armor = 0, hitgroup = '', helmet = 
   return mag;
 }
 
+/** Units a TraceBleed ray reaches on past the wound. */
+export const BLEED_TRACE_DIST = 172;
+
+/**
+ * CBaseEntity::TraceBleed: how many rays a hit sends on along the bullet to
+ * find a wall to splash, and how far each strays. Under 10 damage it is one
+ * ray, under 25 two, otherwise four.
+ */
+export function bleedSpread(damage) {
+  const d = Number(damage) || 0;
+  if (!(d > 0)) return { count: 0, noise: 0 };
+  if (d < 10) return { count: 1, noise: 0.1 };
+  if (d < 25) return { count: 2, noise: 0.2 };
+  return { count: 4, noise: 0.3 };
+}
+
+/**
+ * The rays themselves, Source frame: from the wound, on along the bullet's
+ * travel, BLEED_TRACE_DIST long. The noise goes onto each axis of the unit
+ * direction and the result is not normalised again, as in the game, so a
+ * noisy ray reaches a little further. The caller traces each one against the
+ * world and puts a `Blood` decal where it lands.
+ *
+ * @param {{x,y,z}} point  where the bullet went in
+ * @param {{x,y,z}} dir    the bullet's own direction
+ * @param {number} damage
+ * @param {() => number} [rand]
+ * @returns {{ from: {x,y,z}, to: {x,y,z}, dir: {x,y,z} }[]}
+ */
+export function bleedTraces(point, dir, damage, rand = Math.random) {
+  const out = [];
+  const { count, noise } = bleedSpread(damage);
+  if (!count || !point || !dir) return out;
+  const len = Math.hypot(Number(dir.x) || 0, Number(dir.y) || 0, Number(dir.z) || 0);
+  if (!(len > 1e-6)) return out;
+  for (let i = 0; i < count; i++) {
+    const x = dir.x / len + (rand() * 2 - 1) * noise;
+    const y = dir.y / len + (rand() * 2 - 1) * noise;
+    const z = dir.z / len + (rand() * 2 - 1) * noise;
+    out.push({
+      from: { x: point.x, y: point.y, z: point.z },
+      to: { x: point.x + x * BLEED_TRACE_DIST, y: point.y + y * BLEED_TRACE_DIST, z: point.z + z * BLEED_TRACE_DIST },
+      dir: { x, y, z }
+    });
+  }
+  return out;
+}
+
 /** Particle system name DispatchParticleEffect would pick. */
 export function bloodEffectName(magnitude) {
   const mag = Number(magnitude) || 0;

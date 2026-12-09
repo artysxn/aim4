@@ -17,12 +17,24 @@
 // child, named after its file. Until the pack has loaded nothing is drawn; the
 // particles still run, so a hit during the load shows up partway through.
 //
+// A bullet on a HELMET plays one more system on top of its (tiny) blood:
+// particles/impact_fx/impact_helmet_headshot.vpcf, which the game's client
+// and server both name. `helmet()` plays that file and its own two children:
+//
+//   sparks  materials/particle/sparks: narrow strips, each drawn as a streak
+//           from the spark back along its travel (C_OP_RenderTrails), additive
+//   flare   materials/effects/yellowflare: the glow dot at the hit, additive
+//
 // What is not here, and why:
 //   red_01_drops         its trail renderer has m_bDisableOperator = true, so
 //                        the game does not draw it either
 //   impact_blood_glow*   a 1.5-unit additive yellowflare dot that lives 0.2 s
 //   blood_impact_dust    grey haze on light hits, a smoke1 sheet we do not pack
 //   C_OP_Spin            4 degrees a second, stopping after one: invisible
+//   the helmet system's  impact_generic_smoke_small, ricochet_sparks,
+//   shared children      impact_metal_sparks_trailing, impact_metal_child_glow2
+//                        and blood_impact_friendly_flash: the metal-impact set
+//                        every wall hit shares, which nothing here packs yet
 // ---------------------------------------------------------------------------
 
 import * as THREE from 'three/webgpu';
@@ -33,7 +45,7 @@ import { packFetch, loadWithRetry } from './packFetch.js';
 import { assetBase, packVersionQuery } from './mapLoader.js';
 
 /** Live particles each texture keeps; the oldest goes when a new hit needs room. */
-const CAPACITY = { spray: 64, chunks: 64, core: 96 };
+const CAPACITY = { spray: 64, chunks: 64, core: 96, sparks: 96, flare: 8 };
 
 /**
  * How much brighter than the game's own colour numbers the blood is drawn.
@@ -248,6 +260,91 @@ const EFFECTS = {
   blood_impact_light_headshot: ['goop_a', 'mist1_light']
 };
 
+/**
+ * particles/impact_fx/impact_helmet_headshot.vpcf and the two children that
+ * are its own, one row per file. `local` and `sphere` as above, in the frame
+ * of the surface normal (x out of the helmet, z up). `hemi` is
+ * m_vecDistanceBiasAbs on z, with the flash's bias of -1: the random direction
+ * is kept to the upper or the lower half.
+ *
+ * `trail` is the trail-length attribute in seconds: a streak is the spark's
+ * speed times it, no longer than `maxLength`, grown in over `lengthFadeIn`.
+ * `seq` is the sheet cells the row picks from (sparks sequences 0, 1 and 3, 4,
+ * packed as cells 0..3). `still` rows have no movement operator: they sit at
+ * the hit and their speed only aims and sizes the streak.
+ */
+const HELMET = [
+  // impact_helmet_headshot.vpcf: fifteen thin sparks thrown up off the helmet
+  {
+    tex: 'sparks',
+    n: 15,
+    seq: [0, 1],
+    life: [0.05, 0.3],
+    radius: [0.35, 0.9],
+    alpha: [0.502, 1],
+    color: [[103, 255, 242], [82, 216, 255]],
+    sphereRadius: 1,
+    hemi: 1,
+    sphere: [0, 300],
+    local: [[-900, -900, 550], [900, 900, 950]],
+    // C_INIT_InitialVelocityNoise, output 0..500 on z. The noise field itself
+    // is not reproduced: a flat roll over its range.
+    noiseUp: 500,
+    gravity: 300,
+    drag: 0.5,
+    // No trail-length initializer: the attribute's default, a tenth of a second.
+    trail: [0.1, 0.1],
+    lengthFadeIn: 0.1,
+    maxLength: 25,
+    radiusScale: 0.5,
+    bright: 3
+  },
+  // impact_helmet_headshot_spark.vpcf: two wide streaks that flash where it
+  // hit, shrinking from four times their radius to half and fading as they go
+  {
+    tex: 'sparks',
+    n: 2,
+    seq: [2, 3],
+    life: [0.09, 0.1],
+    radius: [4, 6],
+    alpha: [1, 1],
+    color: [[77, 254, 239], [175, 224, 255]],
+    sphereRadius: 0,
+    hemi: -1,
+    sphere: [0, 500],
+    local: [[-900, -900, -1600], [900, 900, -400]],
+    still: true,
+    trail: [0.0142, 0.0205],
+    lengthFadeIn: 0.051,
+    maxLength: 64,
+    radiusScale: 0.5,
+    // C_OP_InterpolateRadius 4 -> 0.5, bias 0.95; C_OP_FadeOutSimple over all of it
+    grow: [4, 0.5, 0.95],
+    fadeOutAll: true,
+    bright: 3
+  },
+  // impact_helmet_headshot_glow.vpcf: one flare, 3 units up, never bigger on
+  // screen than m_flMaxSize
+  {
+    tex: 'flare',
+    n: 1,
+    life: [0.1, 0.13],
+    radius: [2, 3],
+    alpha: [1, 1],
+    color: [[155, 218, 255], [184, 207, 250]],
+    sphereRadius: 0,
+    offsetUp: 3,
+    still: true,
+    radiusScale: 0.5,
+    grow: [0.5, 2, 0.95],
+    // C_OP_FadeOut at its default: the last quarter of the life
+    fadeOut: 0.25,
+    minSize: 0.002,
+    maxSize: 0.01,
+    bright: 8
+  }
+];
+
 const rand = (a, b) => a + (b - a) * Math.random();
 /** Source 2's Bias(x, b): b = 0.5 is a straight line, higher bends it up early. */
 const bias = (x, b) => x / ((1 / b - 2) * (1 - x) + 1);
@@ -289,11 +386,11 @@ export class BloodSpray {
     this.root = new THREE.Group();
     this.root.name = 'blood';
     /** Live particles per texture, oldest first. */
-    this.lists = { spray: [], chunks: [], core: [] };
+    this.lists = { spray: [], chunks: [], core: [], sparks: [], flare: [] };
     /** One SpriteCardBatch per texture, once the pack is in. */
     this.batches = null;
     /** Instances each batch drew last frame, so a quiet frame after a busy one still clears. */
-    this._drawn = { spray: 0, chunks: 0, core: 0 };
+    this._drawn = { spray: 0, chunks: 0, core: 0, sparks: 0, flare: 0 };
     this._light = null;
     this._spraySeqs = null;
     this._loading = null;
@@ -323,7 +420,7 @@ export class BloodSpray {
   _build(sheets) {
     const batches = {};
     // Mist first, so with equal render order it sits behind the splash.
-    for (const key of ['core', 'spray', 'chunks']) {
+    for (const key of ['core', 'spray', 'chunks', 'sparks', 'flare']) {
       const sheet = sheets[key];
       if (!sheet) continue;
       // One sequence over the whole sheet: the particle picks its frame
@@ -339,7 +436,9 @@ export class BloodSpray {
         selfIllum: 1,
         diffuse: 0,
         // Depth feathering needs a depth read this renderer cannot do under MSAA.
-        feather: 0
+        feather: 0,
+        // Sparks and the glow add light; blood covers.
+        additive: key === 'sparks' || key === 'flare'
       });
       for (let i = 0; i < CAPACITY[key]; i++) batch.hide(i);
       batch.flush();
@@ -477,13 +576,112 @@ export class BloodSpray {
     }
   }
 
+  /**
+   * A bullet on a helmet: impact_helmet_headshot, the sparks the game throws
+   * off it. `point`, `normal` and `dir` are Source-frame. The effect's frame is
+   * the surface normal's as VectorAngles makes it (x out of the helmet, z up);
+   * a hitbox trace has no plane to give, so without `normal` the helmet is
+   * taken to face the bullet.
+   */
+  helmet({ point, normal = null, dir = null }) {
+    if (!point) return;
+    let fx = Number(normal?.x) || 0;
+    let fy = Number(normal?.y) || 0;
+    let fz = Number(normal?.z) || 0;
+    if (Math.hypot(fx, fy, fz) < 1e-6) {
+      fx = -(Number(dir?.x) || 0);
+      fy = -(Number(dir?.y) || 0);
+      fz = -(Number(dir?.z) || 0);
+    }
+    const fl = Math.hypot(fx, fy, fz);
+    if (fl < 1e-6) {
+      fx = 0;
+      fy = 0;
+      fz = 1;
+    } else {
+      fx /= fl;
+      fy /= fl;
+      fz /= fl;
+    }
+    // left = up x forward, up = forward x left: the same frame `spawn` builds.
+    let lx = -fy;
+    let ly = fx;
+    const ll = Math.hypot(lx, ly);
+    if (ll < 1e-4) {
+      lx = 0;
+      ly = 1;
+    } else {
+      lx /= ll;
+      ly /= ll;
+    }
+    const ux = -fz * ly;
+    const uy = fz * lx;
+    const uz = fx * ly - fy * lx;
+
+    for (const L of HELMET) {
+      const list = this.lists[L.tex];
+      for (let k = 0; k < L.n; k++) {
+        if (list.length >= CAPACITY[L.tex]) list.shift();
+        // A random direction in the effect's own frame.
+        let a;
+        let b;
+        let c;
+        let d2;
+        do {
+          a = Math.random() * 2 - 1;
+          b = Math.random() * 2 - 1;
+          c = Math.random() * 2 - 1;
+          d2 = a * a + b * b + c * c;
+        } while (d2 > 1 || d2 < 1e-6);
+        const dl = 1 / Math.sqrt(d2);
+        a *= dl;
+        b *= dl;
+        c *= dl;
+        if (L.hemi) c = Math.abs(c) * L.hemi;
+        const sr = (L.sphereRadius || 0) * Math.random();
+        const sp = L.sphere ? rand(L.sphere[0], L.sphere[1]) : 0;
+        const va = a * sp + (L.local ? rand(L.local[0][0], L.local[1][0]) : 0);
+        const vb = b * sp + (L.local ? rand(L.local[0][1], L.local[1][1]) : 0);
+        const vc = c * sp + (L.local ? rand(L.local[0][2], L.local[1][2]) : 0);
+        const pa = a * sr;
+        const pb = b * sr;
+        const pc = c * sr + (L.offsetUp || 0);
+        const t = Math.random();
+        const col = L.color;
+        list.push({
+          L,
+          x: point.x + fx * pa + lx * pb + ux * pc,
+          y: point.y + fy * pa + ly * pb + uy * pc,
+          z: point.z + fz * pa + uz * pc,
+          vx: fx * va + lx * vb + ux * vc,
+          vy: fy * va + ly * vb + uy * vc,
+          vz: fz * va + uz * vc + (L.noiseUp ? Math.random() * L.noiseUp : 0),
+          age: 0,
+          life: rand(L.life[0], L.life[1]),
+          radius: rand(L.radius[0], L.radius[1]),
+          alpha: rand(L.alpha[0], L.alpha[1]),
+          r: lin(col[0][0] + (col[1][0] - col[0][0]) * t),
+          g: lin(col[0][1] + (col[1][1] - col[0][1]) * t),
+          b: lin(col[0][2] + (col[1][2] - col[0][2]) * t),
+          roll: L.tex === 'flare' ? Math.random() * Math.PI * 2 : 0,
+          start: L.seq ? L.seq[Math.floor(Math.random() * L.seq.length)] : 0,
+          trail: L.trail ? rand(L.trail[0], L.trail[1]) : 0
+        });
+      }
+    }
+  }
+
   update(dt, camera) {
     if (camera) this.camera = camera;
     const step = Math.min(MAX_STEP, Math.max(0, Number(dt) || 0));
     for (const key in this.lists) this._step(this.lists[key], step);
     if (!this.batches) return;
     const cam = this.camera;
-    for (const key in this.batches) this._draw(key, this.batches[key], this.lists[key], cam);
+    for (const key in this.batches) {
+      if (key === 'sparks') this._drawSparks(this.batches[key], this.lists[key], cam);
+      else if (key === 'flare') this._drawFlare(this.batches[key], this.lists[key], cam);
+      else this._draw(key, this.batches[key], this.lists[key], cam);
+    }
   }
 
   _step(list, step) {
@@ -492,7 +690,7 @@ export class BloodSpray {
       const p = list[i];
       p.age += step;
       if (p.age >= p.life) continue;
-      if (step > 0) {
+      if (step > 0 && !p.L.still) {
         // C_OP_BasicMovement: m_fDrag is a loss per 1/30 s.
         const keep = Math.pow(1 - p.L.drag, step * 30);
         p.vx *= keep;
@@ -560,6 +758,82 @@ export class BloodSpray {
     if (n && cam) batch.prepare(cam);
     batch.flush();
     this._drawn[key] = n;
+  }
+
+  /**
+   * C_OP_RenderTrails: each spark is a streak from where it is now back along
+   * its travel, as wide as its radius. The strip's bright end is its bottom
+   * and the renderer flips V (m_flFinalTextureScaleV -1), which reads here as
+   * bright end leading; the card is rolled so its top points back down the
+   * trail. Seen end on, a streak is a dot.
+   */
+  _drawSparks(batch, list, cam) {
+    const n = Math.min(list.length, batch.count);
+    if (!n && !this._drawn.sparks) return;
+    const e = cam?.matrixWorld?.elements || null;
+    for (let i = 0; i < n; i++) {
+      const p = list[list.length - n + i];
+      const L = p.L;
+      const t = p.age / p.life;
+      let alpha = p.alpha;
+      if (L.fadeOutAll) alpha *= 1 - t;
+      let width = p.radius * 2 * L.radiusScale;
+      if (L.grow) width *= L.grow[0] + (L.grow[1] - L.grow[0]) * bias(t, L.grow[2]);
+      const speed = Math.hypot(p.vx, p.vy, p.vz);
+      const len = Math.min(L.maxLength, speed * p.trail) * Math.min(1, p.age / L.lengthFadeIn);
+      let [cx, cy, cz] = sourceToScene(p.x, p.y, p.z);
+      let height = width;
+      let roll = 0;
+      if (e && speed > 1e-3) {
+        const [dx, dy, dz] = sourceToScene(p.vx / speed, p.vy / speed, p.vz / speed);
+        // The travel as the camera sees it: along its right and its up.
+        const rx = dx * e[0] + dy * e[1] + dz * e[2];
+        const ry = dx * e[4] + dy * e[5] + dz * e[6];
+        const flat = Math.hypot(rx, ry);
+        height = Math.max(width, len * flat);
+        if (flat > 1e-4) roll = Math.atan2(rx, -ry);
+        cx -= dx * len * 0.5;
+        cy -= dy * len * 0.5;
+        cz -= dz * len * 0.5;
+      }
+      _tint.r = p.r * L.bright;
+      _tint.g = p.g * L.bright;
+      _tint.b = p.b * L.bright;
+      batch.set(i, cx, cy, cz, width, height, roll, p.start, Math.max(0, Math.min(1, alpha)), _tint);
+    }
+    for (let i = n; i < batch.count; i++) batch.hide(i);
+    if (n && cam) batch.prepare(cam);
+    batch.flush();
+    this._drawn.sparks = n;
+  }
+
+  /** The helmet hit's glow: one flare card, held between its screen sizes. */
+  _drawFlare(batch, list, cam) {
+    const n = Math.min(list.length, batch.count);
+    if (!n && !this._drawn.flare) return;
+    const tanHalf = cam?.isPerspectiveCamera ? Math.tan(((cam.fov || 70) * Math.PI) / 360) : 0;
+    for (let i = 0; i < n; i++) {
+      const p = list[list.length - n + i];
+      const L = p.L;
+      const t = p.age / p.life;
+      let alpha = p.alpha;
+      if (t > 1 - L.fadeOut) alpha *= (1 - t) / L.fadeOut;
+      let radius = p.radius * L.radiusScale * (L.grow[0] + (L.grow[1] - L.grow[0]) * bias(t, L.grow[2]));
+      const [sx, sy, sz] = sourceToScene(p.x, p.y, p.z);
+      if (tanHalf > 0) {
+        // m_flMinSize / m_flMaxSize: the same share of the view `maxSize` is above.
+        const unit = Math.max(1, Math.hypot(sx - cam.position.x, sy - cam.position.y, sz - cam.position.z)) * tanHalf;
+        radius = Math.min(L.maxSize * unit, Math.max(L.minSize * unit, radius));
+      }
+      _tint.r = p.r * L.bright;
+      _tint.g = p.g * L.bright;
+      _tint.b = p.b * L.bright;
+      batch.set(i, sx, sy, sz, radius * 2, radius * 2, p.roll, 0, Math.max(0, Math.min(1, alpha)), _tint);
+    }
+    for (let i = n; i < batch.count; i++) batch.hide(i);
+    if (n && cam) batch.prepare(cam);
+    batch.flush();
+    this._drawn.flare = n;
   }
 
   clear() {

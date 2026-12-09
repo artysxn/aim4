@@ -22,4 +22,10 @@ assert(!root.includes('data-import'), 'picker is not on the root panel');
 assert(src.includes('data-view="import"'), 'Import round is its own window');
 assert(src.includes('data-embed="1"'), 'pause host embeds the picker');
 
+// Volume lives in Settings, in the store the site's Audio tab writes.
+const settingsView = src.slice(src.indexOf('data-view="settings"'), src.indexOf('data-tools'));
+assert(settingsView.includes('data-tab="audio"'), 'Settings has an Audio tab');
+assert(settingsView.includes("row('vol.master'") && settingsView.includes("row('vol.game'"), 'master and game volume sliders');
+assert(src.includes('d.audio = { ...(d.audio || {}), [field]: v }'), 'a slider writes settings.audio');
+
 console.log('pauseMenu.test.js ok');

@@ -264,6 +264,26 @@ export function rowTypeIndexes(row, id) {
   return { kills, death };
 }
 
+/**
+ * The same typed kills and death as rowTypeIndexes, each with when it landed
+ * (`kt[i].t`, seconds after freeze end). The Database opens a type share's
+ * kills or deaths from these, so the moments it plays are the ones it counted.
+ *
+ * @returns {{ kills: Array<{ reason: number, t: number }>, death: { reason: number, t: number } | null }}
+ */
+export function rowTypeMoments(row, id) {
+  const kills = [];
+  let death = null;
+  eachClassifiedKill(row, ({ a, v, t, code }) => {
+    if (v === id) {
+      if (!death && deathAxes(code)) death = { reason: decodeKillCode(code).reasonIndex, t };
+    } else if (a === id && kills.length < TYPE_KILL_SLOTS && killAxes(code)) {
+      kills.push({ reason: decodeKillCode(code).reasonIndex, t });
+    }
+  });
+  return { kills, death };
+}
+
 /** Add one row's typed kills and death for player `id` into count arrays (TYPE_COUNT long). */
 export function addPlayerRowTypes(row, id, kTypes, dTypes) {
   const { kills, death } = rowTypeIndexes(row, id);

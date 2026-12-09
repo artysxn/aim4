@@ -65,6 +65,7 @@ import { gripFallbackOffset, GRIP_BONE, GRIP_TARGET } from '../../shared/sim3d/g
 import { markXrayObject } from './xray.js';
 import { createBoneRagdoll } from './ragdoll.js';
 import { PUNCH_DECAY_EXP, PUNCH_DECAY_LIN } from '../../shared/sim3d/recoil.js';
+import { flinchClipName, hitSide } from './flinchClips.js';
 
 export const PLAYERS_PACK_VERSION = 1;
 
@@ -689,7 +690,12 @@ export class PlayerModels {
     const clipJobs = Object.entries(manifest.anims).map(async ([set, a]) => {
       const gltf = await load(a.file);
       const map = new Map();
-      for (const clip of gltf.animations) map.set(clip.name, clip);
+      for (const clip of gltf.animations) {
+        // An offset set (the hit reactions): laid over whatever else is
+        // playing instead of blended against it.
+        if (a.additive) clip.blendMode = THREE.AdditiveAnimationBlendMode;
+        map.set(clip.name, clip);
+      }
       this.clips[set] = map;
       this.gait[set] = a.gaitSpeed || {};
     });
@@ -1197,6 +1203,8 @@ export class PlayerBody {
     this._deadHold = null;
     this._wasAlive = true;
     this._flinch = [0, 0, 0];
+    /** clip name → the hit reaction's action on this body's mixer. */
+    this._flinchActions = new Map();
     this._ragdoll = null;
     this._ragdollWanted = null;
     /** Blend inputs, smoothed. */
@@ -1255,6 +1263,7 @@ export class PlayerBody {
     this.group.add(this.model);
     this.mixer = new THREE.AnimationMixer(this.model);
     this.actions.clear();
+    this._flinchActions.clear();
     this.setWeights.clear();
     this.oneShot = null;
     this._deadHold = null;
@@ -1389,6 +1398,43 @@ export class PlayerBody {
   }
 
   /**
+   * The game's own hit reaction: one of its flinch clips, picked by where the
+   * bullet landed and which side it came from (src/cs3d/flinchClips.js), laid
+   * over whatever the body is doing. It starts at the jolt and eases back to
+   * nothing by itself, in about half a second.
+   *
+   * @param {object} hit
+   * @param {string} [hit.hitgroup]
+   * @param {number} [hit.fromYaw]  Source degrees: the direction from this body to the shooter
+   * @returns {boolean} whether a reaction started
+   */
+  flinchFrom({ hitgroup = 'chest', fromYaw = NaN } = {}) {
+    const set = this.models.clips?.flinch;
+    if (!set || !this.mixer || !this._wasAlive || this._ragdoll) return false;
+    const name = flinchClipName((n) => set.has(n), {
+      hitgroup,
+      side: hitSide(fromYaw, this.state.viewYaw),
+      weaponClass: weaponClassOf(this.state.weapon)
+    });
+    if (!name) return false;
+    let a = this._flinchActions.get(name);
+    if (!a) {
+      a = this.mixer.clipAction(set.get(name));
+      a.setLoop(THREE.LoopOnce, 1);
+      a.clampWhenFinished = false;
+      this._flinchActions.set(name, a);
+    }
+    // A second bullet in the same place starts the jolt again.
+    a.reset();
+    a.enabled = true;
+    a.paused = false;
+    a.weight = 1;
+    a.timeScale = 1;
+    a.play();
+    return true;
+  }
+
+  /**
    * Become a ragdoll with the bullet force from this hit. Called on the
    * death transition; no-ops if the skeleton is too thin to simulate.
    */
@@ -1444,6 +1490,31 @@ export class PlayerBody {
   /** Per-frame inputs. Angles in Source degrees; speed u/s; duck 0..1. */
   set(state) {
     Object.assign(this.state, state);
+  }
+
+  /**
+   * Back to a live body standing still, for whoever wears it next: out of the
+   * ragdoll or the death clip, no hit reaction half played, no punch left.
+   * A body that is kept and handed on (the duel bots, duelMode.js) instead of
+   * built again, because building one generates and compiles its materials
+   * all over: half a second of frozen frames per body.
+   */
+  reset() {
+    if (!this.model) return;
+    this._ragdollWanted = null;
+    for (const a of this._flinchActions.values()) a.stop();
+    if (this.oneShot) {
+      this.oneShot.action.stop();
+      this.oneShot = null;
+    }
+    this._flinch[0] = this._flinch[1] = this._flinch[2] = 0;
+    Object.assign(this.state, { speed: 0, pitch: 0, duck: 0, airborne: false, alive: true });
+    this.speed = 0;
+    this.air = 0;
+    this.duck = 0;
+    this.pitch = 0;
+    // The revive path of update(): stops the death, puts the bones back.
+    this.update(0);
   }
 
   _action(set, name, loop = true) {

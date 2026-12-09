@@ -2,6 +2,8 @@
 
 import assert from 'node:assert/strict';
 import {
+  armorCovers,
+  hurtEvent,
   airAbsorption,
   audibleRange,
   curveGain,
@@ -198,6 +200,24 @@ assert.equal(resolveVoices(manifest, 'Loop', 0).length, 1, 'a cycle of children 
   assert.ok(wall.high < wall.mid && wall.mid < wall.low, 'a wall takes more of the top');
   const half = occlusionBands(0.5, 0.6, 1);
   assert.ok(half.low > wall.low && half.low < 1, 'partly blocked is in between');
+}
+
+{
+  const m = { hurt: { attacker: { body: 'B', bodyArmor: 'BA', head: 'H', headArmor: 'HA', killBody: 'KB', killHead: 'KH', killHeadArmor: 'KHA' } } };
+  assert.equal(hurtEvent(m, 'attacker', {}), 'B');
+  assert.equal(hurtEvent(m, 'attacker', { armor: true }), 'BA');
+  assert.equal(hurtEvent(m, 'attacker', { head: true }), 'H');
+  assert.equal(hurtEvent(m, 'attacker', { head: true, armor: true }), 'HA', 'the helmet dink');
+  assert.equal(hurtEvent(m, 'attacker', { head: true, armor: true, kill: true }), 'KHA');
+  assert.equal(hurtEvent(m, 'attacker', { armor: true, kill: true }), 'KB', 'no armoured one packed: the bare kill');
+  assert.equal(hurtEvent(m, 'victim', { head: true }), '', 'a listener the pack lacks');
+  assert.equal(hurtEvent({}, 'attacker', {}), '', 'an older pack');
+  assert.equal(armorCovers('head', { armor: 100, helmet: false }), false, 'kevlar is not a helmet');
+  assert.equal(armorCovers('head', { armor: 0, helmet: true }), true);
+  assert.equal(armorCovers('chest', { armor: 40 }), true);
+  assert.equal(armorCovers('leftarm', { armor: 40 }), true);
+  assert.equal(armorCovers('rightleg', { armor: 100, helmet: true }), false, 'nothing covers the legs');
+  assert.equal(armorCovers('stomach', { armor: 0 }), false);
 }
 
 console.log('soundEvents.test: ok');

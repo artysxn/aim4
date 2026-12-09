@@ -1838,6 +1838,149 @@ html.cs3d-page body {
 .c3-duel[data-result='lost'] .c3-duel-status {
   color: #ff5a62;
 }
+
+/* The end of a duel match (duelMode.js): the score and what to do with its
+   demo. Laid out like the pause menu's panels. The id is in the selector of
+   its pointer-events: `#c3-ui > *` turns them off and outranks a bare class,
+   which left every click on the canvas (and the canvas takes the mouse back). */
+#c3-ui > .c3-duel-end {
+  pointer-events: auto;
+}
+.c3-duel-end {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  font-family: 'aim4 Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+  pointer-events: auto;
+  z-index: 30;
+}
+.c3-duel-end[hidden] {
+  display: none;
+}
+.c3-duel-end-panel {
+  width: min(320px, 92vw);
+  padding: 20px;
+  border-radius: 20px;
+  background: #111111;
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.45);
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+}
+.c3-duel-end-title {
+  font-family: inherit;
+  font-size: 20px;
+  font-weight: 600;
+  color: #ffffff;
+  text-align: center;
+}
+.c3-duel-end-score {
+  display: flex;
+  justify-content: center;
+  align-items: baseline;
+  gap: 10px;
+  margin: 10px 0 18px;
+  font-size: 40px;
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.c3-duel-end-score b:first-child {
+  color: #6fd08c;
+}
+.c3-duel-end-score b:last-child {
+  color: #ff5a62;
+}
+.c3-duel-end-score i {
+  font-style: normal;
+  color: #a0a0a0;
+}
+.c3-duel-end-acts {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.c3-duel-end-btn {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 40px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: #a0a0a0;
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.c3-duel-end-btn .ds-ic {
+  display: block;
+  flex: 0 0 auto;
+  fill: currentColor;
+}
+.c3-duel-end-btn:hover:not(:disabled) {
+  background: #1c1c1c;
+  color: #e8e8e8;
+}
+.c3-duel-end-btn.is-primary {
+  justify-content: center;
+  margin-bottom: 8px;
+  background: #ff2b36;
+  color: #ffffff;
+}
+.c3-duel-end-btn.is-primary:hover:not(:disabled) {
+  background: #ff2b36;
+  filter: brightness(1.08);
+}
+.c3-duel-end-btn:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+.c3-duel-end-note {
+  margin-top: 10px;
+  font-size: 12px;
+  color: #ff5a62;
+  text-align: center;
+}
+.c3-duel-end-note:empty {
+  display: none;
+}
+
+/* Where you were shot from (damageIndicator.js): a red arc round the middle
+   of the screen, on the side of the shooter. */
+.c3-dmg {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 4;
+}
+.c3-dmg-arc {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 34vmin;
+  height: 34vmin;
+  margin: -17vmin 0 0 -17vmin;
+  border-radius: 50%;
+  opacity: 0;
+  background: conic-gradient(from -34deg, rgba(255, 44, 44, 0) 0deg, rgba(255, 44, 44, 0.92) 34deg, rgba(255, 44, 44, 0) 68deg, rgba(255, 44, 44, 0) 360deg);
+  -webkit-mask: radial-gradient(circle closest-side, transparent 0 86%, #000 88% 98%, transparent 100%);
+  mask: radial-gradient(circle closest-side, transparent 0 86%, #000 88% 98%, transparent 100%);
+  will-change: transform, opacity;
+}
+
+/* Dead: no crosshair to aim with (main.js puts the camera behind the body). */
+#c3-ui.is-dead .c3-crosshair-canvas {
+  visibility: hidden;
+}
 .c3-pause-duels .c3-pause-seg {
   margin-bottom: 12px;
 }

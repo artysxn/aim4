@@ -105,6 +105,16 @@ export class DuelFinder {
     return setup;
   }
 
+  /** The guns in the duels already found and waiting. */
+  upcomingWeapons() {
+    const out = new Set();
+    for (const s of this._queue) {
+      if (s?.you?.weapon) out.add(s.you.weapon);
+      for (const b of s?.bots || []) if (b?.weapon) out.add(b.weapon);
+    }
+    return [...out];
+  }
+
   _fill() {
     if (this._filling) return this._filling;
     const gen = this._gen;

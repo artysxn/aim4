@@ -917,6 +917,13 @@ export class ViewModel {
       a = this.mixer.clipAction(c);
       this.actions.set(c.name, a);
     }
+    // The clip that is already playing, started again (the next shot of a
+    // spray, the next swing): it keeps the pose by itself, so it takes the
+    // full weight at once. Faded in from zero it had nothing to blend with
+    // for those milliseconds and the mixer filled the gap with the bind pose:
+    // at 60 Hz the fade was over inside the frame and nothing showed, at
+    // 144 Hz and up the gun jumped for one frame on every shot after the first.
+    if (a === this._current) fade = 0;
     for (const [, other] of this.actions) {
       if (other === a) continue;
       if (fade > 0) other.fadeOut(fade);
@@ -983,7 +990,8 @@ export class ViewModel {
       // caller feeds in (`update`'s `punch`), which is where CS2's comes from
       // too. There is no spring here any more: one was, it was invented, and
       // it moved the gun on shots the punch says should barely move it.
-      this._play('fire', { loop: false, fade: 0.01 });
+      // No fade: the kick starts on the frame of the shot, as the game's does.
+      this._play('fire', { loop: false, fade: 0 });
     }
     return true;
   }
@@ -1075,7 +1083,8 @@ export class ViewModel {
    * @param {number} state.viewPitch degrees, Source (positive DOWN)
    * @param {number[]} [state.punch] the aim punch the BULLETS take, degrees
    *   [pitch, yaw, roll] — already scaled by `weapon_recoil_scale`
-   * @param {number[]} [state.viewPunch] the cosmetic shake the CAMERA has
+   * @param {number[]} [state.viewPunch] the cosmetic shake the CAMERA has. Not read:
+   *   the gun is drawn in the punched view and shakes with it
    * @param {number} [state.now]     seconds, for the sway history
    */
   update(dt, state = {}) {
@@ -1086,7 +1095,6 @@ export class ViewModel {
       viewYaw = 0,
       viewPitch = 0,
       punch = null,
-      viewPunch = null,
       now = performance.now() / 1000
     } = state;
 
@@ -1149,18 +1157,20 @@ export class ViewModel {
 
     // The punch, as an on-screen rotation about the eye.
     //
-    // The camera already carries `viewPunch + punch × 0.45`; the viewmodel is
-    // drawn in its own space and carries none of it. So the group takes the
-    // DIFFERENCE, which is what actually separates the gun from the crosshair
-    // during a spray — the gun climbs out of frame and the crosshair does not
-    // follow it all the way.
+    // The camera carries `viewPunch + punch × 0.45`. The gun is drawn in that
+    // same punched view, as the game draws it, so the cosmetic view punch moves
+    // gun and screen together and never shows here. Only the aim punch past
+    // what the camera tracks does: `viewmodel_recoil` minus the tracking, the
+    // gun climbing out of frame during a spray while the crosshair lags it.
+    // (Subtracting viewPunch held the gun still in the WORLD while the view
+    // kicked, so it dropped a degree and a half on screen on every first shot.)
     let risePitch = 0;
     let riseYaw = 0;
     let riseRoll = 0;
     if (punch) {
       const k = VIEWMODEL_RECOIL - VIEW_RECOIL_TRACKING;
-      risePitch = punch[0] * k - (viewPunch ? viewPunch[0] : 0);
-      riseYaw = punch[1] * k - (viewPunch ? viewPunch[1] : 0);
+      risePitch = punch[0] * k;
+      riseYaw = punch[1] * k;
       riseRoll = (punch[2] || 0) * k;
     }
     // Source pitch is positive DOWN, three's rotation.x positive is up.

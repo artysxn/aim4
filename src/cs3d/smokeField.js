@@ -31,7 +31,7 @@
 // ---------------------------------------------------------------------------
 
 import { sourceToScene } from '../../shared/sim3d/units.js';
-import { SMOKE_SQUAT } from '../../shared/sim3d/smokeVolume.js';
+import { SMOKE_HANG_MAX, SMOKE_SQUAT, smokeCost } from '../../shared/sim3d/smokeVolume.js';
 
 /**
  * Voxels along each axis, always. Fixed because the GPU texture a cloud is
@@ -146,7 +146,11 @@ export function bakeSmokeField({ vol, weightOf = null, pulls = null, holes = nul
       y += by * best;
       z += bz * best;
     }
-    pts.push({ x, y, z, w: Math.min(1, w), seat: cells[i].d / maxD });
+    // Height of the floor under the cell, from the fill centre (Source z).
+    const cz = cells[i].z - (vol.origin?.z ?? cells[i].z);
+    const rest = cells[i].rest ?? Math.max(0, cz);
+    const floor = cz - Math.min(rest, SMOKE_HANG_MAX);
+    pts.push({ x, y, z, w: Math.min(1, w), seat: cells[i].d / maxD, up: cells[i].up || SMOKE_SQUAT, floor });
   }
 
   // Bounds: the cells plus a kernel radius and a voxel of slack.
@@ -178,8 +182,13 @@ export function bakeSmokeField({ vol, weightOf = null, pulls = null, holes = nul
   const idx = (i, j, k) => i + nx * (j + ny * k);
 
   // Density: sum of soft balls, clipped. Seat: the density-weighted mean.
+  // So are the climb weighting and the floor height the outline measures
+  // with: a voxel up against a wall belongs to cells that were allowed to
+  // stand taller, one at the foot of a ledge to cells resting on the floor.
   const dens = new Float32Array(count);
   const seatSum = new Float32Array(count);
+  const upSum = new Float32Array(count);
+  const floorSum = new Float32Array(count);
   const R2 = R * R;
   for (const p of pts) {
     const i0 = Math.max(0, Math.floor((p.x - R - min[0]) / vs[0]));
@@ -201,6 +210,8 @@ export function bakeSmokeField({ vol, weightOf = null, pulls = null, holes = nul
           const n = idx(i, j, k);
           dens[n] += kw;
           seatSum[n] += kw * p.seat;
+          upSum[n] += kw * p.up;
+          floorSum[n] += kw * p.floor;
         }
       }
     }
@@ -230,23 +241,28 @@ export function bakeSmokeField({ vol, weightOf = null, pulls = null, holes = nul
   for (let n = 0; n < count; n++) {
     const seat = dens[n] > 0 ? seatSum[n] / dens[n] : 1;
     seatSum[n] = seat;
+    upSum[n] = dens[n] > 0 ? upSum[n] / dens[n] : SMOKE_SQUAT;
+    floorSum[n] = dens[n] > 0 ? floorSum[n] / dens[n] : 0;
     dens[n] = Math.min(1, dens[n]);
   }
 
   // The outline (ENVELOPE_PAD), on the clipped density: scene voxel back to
-  // the fill's source frame.
+  // the fill's source frame, measured with the fill's own cost (smokeCost),
+  // so the part of a cloud that poured off a ledge or stood up a wall is
+  // inside it rather than faded out as if it had hung there.
   const o = vol?.origin;
   if (o && cells.length) {
     const edge = maxD + ENVELOPE_PAD;
     for (let k = 0; k < nz; k++) {
       const dy = -(min[2] + (k + 0.5) * vs[2]) - o.y;
       for (let j = 0; j < ny; j++) {
-        const dz = (min[1] + (j + 0.5) * vs[1] - o.z) * SMOKE_SQUAT;
+        const dz = min[1] + (j + 0.5) * vs[1] - o.z;
         for (let i = 0; i < nx; i++) {
           const n = idx(i, j, k);
           if (!(dens[n] > 0)) continue;
           const dx = min[0] + (i + 0.5) * vs[0] - o.x;
-          const e = (edge - Math.sqrt(dx * dx + dy * dy + dz * dz)) / ENVELOPE_SOFT;
+          const rest = Math.max(0, dz - floorSum[n]);
+          const e = (edge - smokeCost(dx, dy, dz, upSum[n], vol.fall !== false, rest)) / ENVELOPE_SOFT;
           if (e < 1) dens[n] *= e > 0 ? e * e * (3 - 2 * e) : 0;
         }
       }

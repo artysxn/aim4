@@ -325,6 +325,9 @@ const _sc = new THREE.Vector3();
 const _sf = new THREE.Vector3();
 const _sm = new THREE.Matrix4();
 
+/** Finished clouds kept for the next smokes: a 48³ texture and two materials each. */
+const SPARE_VOLUMES = 4;
+
 /**
  * One cloud. Same surface as SmokeCards (setCells / setFrame / dispose, a
  * `mesh` and a `box`), so nadeEffects drives either without knowing which.
@@ -424,6 +427,8 @@ export class SmokeVolume {
     this.shadowMesh.scale.copy(this.mesh.scale);
     this.shadowMesh.updateMatrixWorld();
     this.box = { cx: mx + sx / 2, cy: my + sy / 2, cz: mz + sz / 2, s: Math.max(sx, sy, sz) };
+    // A cloud taken from the spares shows nothing until it is its own again.
+    this.mesh.visible = this.cover.visible = this.shadowMesh.visible = true;
     this.pass.ambientAt(this.box.cx, this.box.cy, this.box.cz, this.u.ambient.value);
     // The canister's own height, not the box's middle: the question is put to
     // the floor the cloud stands on.
@@ -447,14 +452,41 @@ export class SmokeVolume {
     }
   }
 
+  /**
+   * This cloud is over. It is kept for the next smoke rather than thrown
+   * away (SmokeVolumePass.keep): the march is a 24,000 character shader, and
+   * building it and its shadow twin again for every smoke that went off
+   * froze the frame each time.
+   */
   dispose() {
     this.pass.volumes.delete(this);
     this.mesh.removeFromParent();
     this.cover.removeFromParent();
     this.shadowMesh.removeFromParent();
+    if (this.pass.keep(this)) return;
+    this.destroy();
+  }
+
+  /** Give the GPU's share back for good. */
+  destroy() {
     this.material.dispose();
     this.shadowMaterial.dispose();
     this.texture.dispose();
+  }
+
+  /** Out of the spares and into the pass again, drawing nothing until its first bake. */
+  reuse() {
+    this._args = null;
+    this._dirty = false;
+    this._bakedAt = -Infinity;
+    this.box = { cx: 0, cy: 0, cz: 0, s: 0 };
+    this.mesh.visible = this.cover.visible = this.shadowMesh.visible = false;
+    const pass = this.pass;
+    pass.volumes.add(this);
+    pass.scene.add(this.mesh);
+    pass.coverScene.add(this.cover);
+    pass.shadowScene.add(this.shadowMesh);
+    return this;
   }
 }
 
@@ -990,7 +1022,17 @@ export class SmokeVolumePass {
   }
 
   createVolume() {
-    return new SmokeVolume(this);
+    const spare = this._spare?.pop();
+    return spare ? spare.reuse() : new SmokeVolume(this);
+  }
+
+  /** Take a finished cloud into the spares; false when there are enough (or the pass is going). */
+  keep(volume) {
+    if (this._gone) return false;
+    const spare = (this._spare ||= []);
+    if (spare.length >= SPARE_VOLUMES) return false;
+    spare.push(volume);
+    return true;
   }
 
   /** The march, for one cloud's field texture and uniforms. */
@@ -1306,7 +1348,10 @@ export class SmokeVolumePass {
   }
 
   dispose() {
+    this._gone = true;
     for (const v of [...this.volumes]) v.dispose();
+    for (const v of this._spare || []) v.destroy();
+    this._spare = [];
     this.rangeRT?.dispose();
     this.smokeRT?.dispose();
     this.fullRT?.dispose();

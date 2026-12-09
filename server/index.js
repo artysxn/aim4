@@ -29,6 +29,7 @@ import { handleEyeRequest } from './eye/routes.js';
 import { handleSimilarRequest } from './similar/routes.js';
 import { eyeRelay } from './eye/relay.js';
 import { handleSampleDemoRequest } from './replays/sampleDemos.js';
+import { handlePracticeDemoRequest, sweepPracticeTmp } from './replays/practiceDemos.js';
 import { handleTeamRequest } from './replays/teamRoutes.js';
 import { handleAdminRequest } from './admin/routes.js';
 import { handleAccountRequest } from './account/routes.js';
@@ -184,6 +185,12 @@ const server = http.createServer(async (req, res) => {
     // below, which allows neither Authorization nor the upload's own headers —
     // answering a replay preflight there makes the browser refuse the upload.
     if (url.pathname.startsWith('/api/sampledemos') && (await handleSampleDemoRequest(req, res, url))) {
+      return;
+    }
+
+    // Map Practice duel matches (replays/practiceDemos.js): their own folder,
+    // never the library. Binary both ways, so ahead of the JSON body reader too.
+    if (url.pathname.startsWith('/api/practicedemos') && (await handlePracticeDemoRequest(req, res, url))) {
       return;
     }
 
@@ -435,6 +442,8 @@ checkCaseSensitivity();
 // An upload interrupted by a restart leaves a temp file with nothing tracking
 // it. Best-effort, and never a reason to fail startup.
 sweepStaleUploads().catch(() => {});
+// Practice demos nobody saved belong to a run that is over.
+sweepPracticeTmp({ all: true }).catch(() => {});
 // The parse queue is in memory, so a demo left mid-parse by a restart has
 // nothing working on it. Its .dem is still on the volume, so requeue rather
 // than making someone re-upload hundreds of megabytes. Not awaited: several

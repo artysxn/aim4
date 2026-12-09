@@ -1825,6 +1825,71 @@ body.rp-round-dragging * {
   align-items: stretch;
   gap: 10px;
 }
+/* Kill and death type groups: a row per group (name, members, remove), then
+   the picker for a new one. Its menu opens in the panel's flow, full width. */
+.st-columns-groups {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 6px;
+}
+.st-columns-group {
+  display: grid;
+  grid-template-columns: minmax(64px, max-content) 1fr auto;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  padding: 0 0 0 6px;
+  border-radius: 9px;
+}
+.st-columns-group:hover {
+  background: var(--ds-fill);
+}
+.st-columns-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ds-text-2);
+  cursor: pointer;
+}
+.st-columns-remove:hover {
+  background: var(--ds-fill-2);
+  color: var(--ds-text);
+}
+.st-columns-builder {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.st-columns-builder .st-columns-pick[open] {
+  flex-basis: 100%;
+}
+.st-columns-builder .st-columns-pick > summary {
+  width: max-content;
+  max-width: 100%;
+}
+/* A type share that plays its kills or deaths reads as a number, not a name. */
+.st-link.st-types-open {
+  font-weight: inherit;
+}
+.st-columns .st-columns-pick[open] > .st-columns-pick-menu {
+  position: static;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  max-height: none;
+  margin-top: 6px;
+  border: 0;
+  background: var(--ds-surface);
+  box-shadow: none;
+}
 .st-filters-scroll {
   flex-wrap: wrap;
   gap: 6px;
@@ -4954,21 +5019,60 @@ table.ch-table tfoot tr.ch-avg-row td.ch-name {
 }
 
 /* ---- Training pages ------------------------------------------------------ */
-/* Play: category tiles and mode rows are filled, no outlines; the row's play
-   choices are pills in the row instead of ruled-off cells. */
+/* Play: one row of category tabs (a switch track, the chosen one #333) with
+   the search beside it, then the modes. A mode row is filled; its play choices
+   are pills in the row, and tune opens the mode's settings under it, the row
+   and its settings one filled item. */
+.training-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  /* One line when it fits, the search right-aligned; wrapped, it starts on the left. */
+  justify-content: space-between;
+  gap: 8px 12px;
+  margin-bottom: 16px;
+}
+/* Always one line: a track that wraps leaves a lone tab on a second row. With
+   no room it scrolls sideways instead. */
 .training-cats {
-  grid-template-columns: repeat(auto-fit, minmax(104px, 1fr));
-  gap: 8px;
+  display: flex;
+  flex: 0 1 auto;
+  flex-wrap: nowrap;
+  gap: 2px;
+  min-width: 0;
+  max-width: 100%;
+  margin: 0;
+  padding: 2px;
+  overflow-x: auto;
+  border-radius: var(--ds-r-pill);
+  background: var(--ds-surface);
+  scrollbar-width: none;
+}
+.training-cats::-webkit-scrollbar {
+  display: none;
+}
+.training-cats .cat-tile {
+  flex: 0 0 auto;
+}
+@media (max-width: 1240px) {
+  .training-cats .cat-tile {
+    gap: 6px;
+    padding: 0 10px 0 8px;
+  }
 }
 .cat-tile {
+  flex-direction: row;
+  gap: 8px;
+  height: var(--ds-h-sm);
+  padding: 0 14px 0 10px;
   border: 0;
-  border-radius: 16px;
-  background: var(--ds-surface);
+  border-radius: var(--ds-r-pill);
+  background: transparent;
   color: var(--ds-text-2);
   font-family: var(--ds-font);
 }
 .cat-tile:hover {
-  background: var(--ds-fill);
+  background: transparent;
   color: var(--ds-text);
 }
 .cat-tile.active {
@@ -4977,11 +5081,30 @@ table.ch-table tfoot tr.ch-avg-row td.ch-name {
   color: var(--ds-text);
   box-shadow: none;
 }
+.cat-tile img {
+  width: 18px;
+  height: 18px;
+  opacity: 0.75;
+}
+.cat-tile.active img {
+  opacity: 1;
+}
 .cat-tile-title {
   font: 600 13px var(--ds-font);
+  white-space: nowrap;
+}
+.training-search {
+  flex: 1 1 150px;
+  min-width: 150px;
+  max-width: 260px;
+  margin: 0;
 }
 .training-search .site-input,
 #training-search.site-input {
+  width: 100%;
+  /* The tab row's height: its 30px tabs inside a 2px track. */
+  height: calc(var(--ds-h-sm) + 4px);
+  min-height: 0;
   border-radius: var(--ds-r-pill);
   padding: 0 16px;
   color: var(--ds-text);
@@ -4993,14 +5116,25 @@ table.ch-table tfoot tr.ch-avg-row td.ch-name {
 .training-list {
   gap: 4px;
 }
+.training-item {
+  border-radius: 14px;
+}
+.training-item.is-open {
+  background: var(--ds-surface);
+}
 .training-row {
   min-height: 48px;
   border: 0;
   border-radius: 14px;
   background: var(--ds-surface);
 }
-.training-row:hover {
+.training-row:hover,
+.training-item.is-open .training-row {
   background: #151515;
+}
+.training-item.is-open .training-row {
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
 }
 .training-row-title {
   font: 600 14px var(--ds-font);
@@ -5040,6 +5174,243 @@ table.ch-table tfoot tr.ch-avg-row td.ch-name {
 }
 .training-cell-icon:hover {
   color: var(--ds-text);
+}
+/* A mode with no settings keeps the column so the play pills line up. */
+.training-tune-gap {
+  display: inline-block;
+  height: 34px;
+}
+.training-tune.is-open {
+  background: var(--ds-fill);
+  color: var(--ds-text);
+}
+/* Red once any of the mode's settings is off its default. */
+.training-tune.is-set,
+.training-tune.is-set:hover {
+  color: var(--ds-accent);
+}
+
+/* A mode's settings, under its row: two columns of label + control rows. */
+.tset {
+  padding: 6px 16px 14px 58px;
+}
+.tset-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+  gap: 2px 32px;
+}
+.tset-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 36px;
+  min-width: 0;
+  color: var(--ds-text-2);
+  font: 500 13px var(--ds-font);
+}
+.tset-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.tset-range {
+  flex: 0 0 130px;
+  width: 130px;
+  height: 18px;
+  margin: 0;
+  background: transparent;
+  cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+}
+.tset-range::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: #2c2c2c;
+}
+.tset-range::-moz-range-track {
+  height: 4px;
+  border-radius: 2px;
+  background: #2c2c2c;
+}
+.tset-range::-webkit-slider-thumb {
+  width: 14px;
+  height: 14px;
+  margin-top: -5px;
+  border: 0;
+  border-radius: 50%;
+  background: #f2f2f2;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+  appearance: none;
+  -webkit-appearance: none;
+}
+.tset-range::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border: 0;
+  border-radius: 50%;
+  background: #f2f2f2;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+}
+.tset-num,
+.tset-text,
+.tset-select {
+  height: var(--ds-h-sm);
+  border: 0;
+  border-radius: var(--ds-r-pill);
+  background: var(--ds-fill);
+  color: var(--ds-text);
+  font: 500 13px var(--ds-font);
+  outline: none;
+}
+.tset-num {
+  flex: 0 0 64px;
+  width: 64px;
+  padding: 0 10px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+.tset-num::-webkit-inner-spin-button,
+.tset-num::-webkit-outer-spin-button {
+  margin: 0;
+  appearance: none;
+  -webkit-appearance: none;
+}
+.tset-text {
+  flex: 0 0 180px;
+  width: 180px;
+  padding: 0 12px;
+}
+.tset-text::placeholder {
+  color: var(--ds-text-3);
+}
+.tset-select {
+  flex: 0 1 auto;
+  max-width: 200px;
+  padding: 0 30px 0 14px;
+  cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox%3D'0 -960 960 960'%3E%3Cpath fill%3D'%238e8e93' d%3D'M465-349.5q-7.2-3.1-13.3-9.2L254.2-556.2q-11.8-11.8-11.3-28.2t12.3-28.2q11.8-11.8 28.2-11.8t28.2 11.8L480-443.5l169.2-169.2q11.8-11.8 27.7-11.3t27.7 12.3q11.8 11.8 11.8 28.2t-11.8 28.2L508.3-358.7q-6.1 6.1-13.3 9.2-7.2 3.1-14.9 3.1-7.7 0-14.9-3.1Z'%2F%3E%3C%2Fsvg%3E");
+  background-repeat: no-repeat;
+  background-position: right 8px center;
+  background-size: 16px 16px;
+}
+.tset-select option {
+  background: var(--ds-pop);
+  color: var(--ds-text);
+}
+.tset-num:focus,
+.tset-text:focus,
+.tset-select:focus,
+.tset-num:hover,
+.tset-text:hover,
+.tset-select:hover {
+  background-color: var(--ds-fill-2);
+}
+.tset-unit {
+  flex: 0 0 28px;
+  color: var(--ds-text-3);
+}
+/* A switch row: the whole row flips it. */
+.tset-switch {
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.tset-switch:hover {
+  color: var(--ds-text);
+}
+.tset-toggle {
+  position: relative;
+  flex: 0 0 34px;
+  width: 34px;
+  height: 20px;
+  border-radius: var(--ds-r-pill);
+  background: #333;
+  transition: background 0.15s;
+}
+.tset-toggle::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #bdbdbd;
+  transition: transform 0.15s var(--ds-ease), background 0.15s;
+}
+.tset-switch[aria-checked='true'] .tset-toggle {
+  background: var(--ds-accent);
+}
+.tset-switch[aria-checked='true'] .tset-toggle::after {
+  background: #fff;
+  transform: translateX(14px);
+}
+.tset-seg {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 0;
+  padding: 2px;
+  border-radius: var(--ds-r-pill);
+  background: var(--ds-fill);
+}
+.tset-seg-btn {
+  height: 26px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--ds-r-pill);
+  background: transparent;
+  color: var(--ds-text-2);
+  font: 600 12.5px var(--ds-font);
+  cursor: pointer;
+}
+.tset-seg-btn:hover {
+  color: var(--ds-text);
+}
+.tset-seg-btn[aria-pressed='true'] {
+  background: #333;
+  color: var(--ds-text);
+}
+.tset-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 10px;
+}
+.tset-note {
+  color: var(--ds-text-3);
+  font: 500 12px var(--ds-font);
+}
+.tset-reset {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: var(--ds-h-sm);
+  padding: 0 14px 0 10px;
+  border: 0;
+  border-radius: var(--ds-r-pill);
+  background: transparent;
+  color: var(--ds-text-2);
+  font: 600 13px var(--ds-font);
+  cursor: pointer;
+}
+.tset-reset:hover:not(:disabled) {
+  background: var(--ds-fill);
+  color: var(--ds-text);
+}
+.tset-reset:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 
 /* Map Practice: seven tall columns across the page, one per map, with its

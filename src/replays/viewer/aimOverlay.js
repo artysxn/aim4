@@ -4,7 +4,8 @@
 //
 // What is drawn and in which colours is the trainer's (UIOverlay
 // _renderAnalysis): the green line from the crosshair to the nearest visible
-// enemy, the red trail of a flick in progress, the blue line a flick is on,
+// enemy (to the head, or to the edge of the part of them in sight), the red
+// trail of a flick in progress, the blue line a flick is on,
 // and the flick and click calls beside the crosshair for a second. The stats
 // the trainer keeps in a corner panel sit in a strip under the clock here,
 // where the 3D view has no other furniture.
@@ -194,7 +195,9 @@ export function createAimOverlay(container) {
       const ex = eye[12];
       const ey = eye[13];
       const ez = eye[14];
-      const t = sample.target;
+      // The path ends at the head, or at the edge of the part of them in
+      // sight (DemoAimAnalytics.aimPointAt); without one, the analysis's target.
+      const t = sample.aim || sample.target;
       const refDist = t ? Math.hypot(t.x - ex, t.y - ey, t.z - ez) || 10 : 10;
       const along = (d) => project(camera, ex + d[0] * refDist, ey + d[1] * refDist, ez + d[2] * refDist, w, h, pt);
       // The crosshair is wherever the camera points, which is the middle of

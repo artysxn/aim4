@@ -17,6 +17,7 @@
 
 import { clockAt } from '../viewer/roundClock.js';
 import { normalizeNadeType } from '../strategy/utilityImport.js';
+import { throwsInPart } from './perspectives.js';
 
 /** How each grenade reads in a line. Incendiaries and molotovs are both "Molotov". */
 const WORDS = {
@@ -52,14 +53,8 @@ export function utilitySetposLines(meta, track, { fromTick, toTick, timing, play
   if (!meta || !track) return [];
   const players = new Map((meta.players || []).map((p) => [String(p.id), p]));
   const lines = [];
-  const only = new Set((Array.isArray(player) ? player : player ? [player] : []).map(String));
-  const grenades = (meta.events?.grenades || [])
-    .filter((g) => {
-      const t = Number(g.throwTick);
-      return Number.isFinite(t) && t >= fromTick && t <= toTick && (!only.size || only.has(String(g.player)));
-    })
-    .sort((a, b) => Number(a.throwTick) - Number(b.throwTick));
-  for (const g of grenades) {
+  const only = Array.isArray(player) ? player : player ? [player] : [];
+  for (const g of throwsInPart(meta, fromTick, toTick, only)) {
     const p = players.get(String(g.player));
     if (!p || !Number.isInteger(p.slot) || p.slot < 0) continue;
     const s = track.sample(p.slot, Number(g.throwTick) - 1, {});

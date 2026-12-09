@@ -16,9 +16,17 @@
 //                                   no burning molotov near them, and the kill
 //                                   was neither a wallbang nor through smoke
 //
-// For a 1v2 or 1v3 the killer's kills are consecutive and close together,
-// and you play the killer against bots playing the victims. A 1v1 can be
-// played from either side.
+// For a 1v2 or 1v3 the killer's kills come in quick succession, each within
+// KILL_GAP seconds of the one before (a little longer for a triple, which a
+// clean fight rarely gives), at any moment of any round (not only
+// when the killer was the last one alive), and you play the killer against
+// bots playing the victims. A 1v1 can be played from either side.
+//
+// Each bot answers at its pro's own pace in that fight (recordedReaction):
+// as long from you coming into sight to its first shot as its pro took, at
+// the angle its pro had to turn. A pro who died without firing takes the
+// fight's other measured pace, and a fight with none to read (about a fifth
+// of the 1v1s) the library's typical one (TYPICAL_PACE).
 //
 // The duel starts where the fight started: the last moment before the first
 // kill at which the killer and the victims could not see each other, a beat
@@ -32,8 +40,18 @@ import { readRecord, FLAG_AIRBORNE } from '../replays/shared/tickFormat.js';
 
 export const DUEL_SIZES = Object.freeze([1, 2, 3]);
 
-/** Most seconds from the first kill to the last, by how many the killer gets. */
-export const GROUP_WINDOW = Object.freeze({ 1: 0, 2: 12, 3: 16 });
+/** Most seconds from one of the killer's kills to the next, by how many: a quick double or triple, not a hunt. */
+export const KILL_GAP = Object.freeze({ 1: 0, 2: 3, 3: 4 });
+/** A first shot this long after the other came into sight was not a reaction to them: they were holding. */
+export const REACT_MAX = 1.2;
+/**
+ * The pace of a fight with none to read: the middle 1v1 of the Dust 2
+ * library (2026-12-08, 905 paced bots: 250 ms from sight to the first shot
+ * at 2.7 degrees off).
+ */
+export const TYPICAL_PACE = Object.freeze({ ttfs: 0.25, angle: 2.7 });
+/** A shot may come this long after the other dropped out of sight and still be fired at them. */
+const SHOT_SIGHT_SLACK = 0.25;
 /** Seconds before the first kill the duel may start, at most. */
 export const LEAD_MAX = 8;
 /** Seconds before the first kill used when they could see each other all along. */
@@ -125,7 +143,7 @@ export function killGroups(meta, size) {
     .slice()
     .sort((a, b) => a.tick - b.tick);
   const damage = meta?.events?.damage || [];
-  const window = (GROUP_WINDOW[size] ?? 0) * rate;
+  const gap = (KILL_GAP[size] ?? KILL_GAP[3]) * rate;
   const lead = LEAD_MAX * rate;
   const byKiller = new Map();
   for (const k of kills) {
@@ -146,7 +164,7 @@ export function killGroups(meta, size) {
       if (!group.every((k) => gunClass(k.weapon) === gunClass(group[0].weapon))) continue;
       const first = group[0].tick;
       const last = group[group.length - 1].tick;
-      if (last - first > window) continue;
+      if (group.some((k, j) => j > 0 && k.tick - group[j - 1].tick > gap)) continue;
       if (!onlyEachOther(damage, killer, victims, first - lead, last)) continue;
       out.push({ killer, victims, kills: group, first, last });
     }
@@ -210,6 +228,27 @@ export function tickTrack(meta, ticks) {
 
 function eyeOf(r) {
   return { x: r.x, y: r.y, z: r.eyeZ };
+}
+
+/** A point up a player's body: 1 is the eyes, 0 the feet. */
+function bodyAt(r, k) {
+  return { x: r.x, y: r.y, z: r.z + (r.eyeZ - r.z) * k };
+}
+
+/**
+ * Can either of two players see any of the other: eye to eye, and each one's
+ * eyes to the other's chest and hips. Eye to eye alone calls two players
+ * hidden when a head is behind a box and the rest of the body is not, and the
+ * duel then starts with one of them already looking at the other.
+ */
+export function inSight(sight, a, b) {
+  const ea = eyeOf(a);
+  const eb = eyeOf(b);
+  if (sight(ea, eb)) return true;
+  for (const k of [0.78, 0.5]) {
+    if (sight(ea, bodyAt(b, k)) || sight(eb, bodyAt(a, k))) return true;
+  }
+  return false;
 }
 
 /** Distance from point p to the segment a-b, on the ground plane. */
@@ -286,9 +325,11 @@ function nobodyBlind(track, ids, from, deathOf) {
 
 /**
  * The tick the duel starts on: a beat before the last moment nobody in it
- * could see an opponent, inside LEAD_MAX of the first kill.
+ * could see an opponent, inside LEAD_MAX of the first kill, and itself a
+ * moment nobody could see an opponent. A fight that was in the open for the
+ * whole lead has no such moment and is not a duel to be dropped into: null.
  *
- * @param {(a: {x,y,z}, b: {x,y,z}) => boolean} sight  eye to eye, true when clear
+ * @param {(a: {x,y,z}, b: {x,y,z}) => boolean} sight  point to point, true when clear
  */
 export function duelStartTick(group, track, meta, sight) {
   const rate = track.rate;
@@ -300,32 +341,39 @@ export function duelStartTick(group, track, meta, sight) {
   const latest = group.first - Math.round(0.4 * rate);
   if (latest <= earliest) return null;
   const step = Math.max(track.step, 2);
-  let hidden = null;
-  for (let t = latest; t >= earliest; t -= step) {
+  /** Anyone in sight of an opponent at t; null when someone in it is not alive then. */
+  const seenAt = (t) => {
     const k = track.at(t, group.killer);
     if (!k?.alive) return null;
     let seen = false;
     for (const v of group.victims) {
       const r = track.at(t, v);
       if (!r?.alive) return null;
-      if (sight && sight(eyeOf(k), eyeOf(r))) {
-        seen = true;
-        break;
-      }
+      if (!seen && sight && inSight(sight, k, r)) seen = true;
     }
+    return seen;
+  };
+  let hidden = null;
+  for (let t = latest; t >= earliest; t -= step) {
+    const seen = seenAt(t);
+    if (seen == null) return null;
     if (!seen) {
       hidden = t;
       break;
     }
   }
-  let start = hidden != null ? Math.max(earliest, hidden - LEAD_PAD * rate) : Math.max(earliest, group.first - LEAD_OPEN * rate);
-  // Nobody starts in the air: the sim would drop them from where the jump was.
+  if (hidden == null) return null;
+  // A place to start: out of everyone's sight, and nobody in the air (the
+  // sim would drop them from where the jump was). A beat before the last
+  // hidden moment if that will do, the nearest earlier one that will if not
+  // (they can come into view and go out again inside that beat), and failing
+  // that a later one, with less of a lead.
   const everyone = [group.killer, ...group.victims];
-  for (let i = 0; i < 64 && start > earliest; i++) {
-    if (everyone.every((id) => !track.at(start, id)?.airborne)) break;
-    start -= track.step;
-  }
-  return Math.round(start);
+  const good = (t) => seenAt(t) === false && everyone.every((id) => !track.at(t, id)?.airborne);
+  const want = Math.max(earliest, Math.round(hidden - LEAD_PAD * rate));
+  for (let t = want; t >= earliest; t -= step) if (good(t)) return Math.round(t);
+  for (let t = want + step; t <= hidden; t += step) if (good(t)) return Math.round(t);
+  return null;
 }
 
 /**
@@ -368,6 +416,87 @@ function backtrack(track, id, from, to, spacing = 48) {
     pts.push({ x: r.x, y: r.y, z: r.z, duck: r.duckAmount > 0.5 });
   }
   return pts;
+}
+
+/**
+ * How fast one player answered another in the recorded fight: from the moment
+ * the other came into sight (the last time before the shot) to their first
+ * shot at them, and how far their crosshair was off the other then, degrees.
+ * Null when they never fired at them in the window, or took so long it was
+ * not a reaction.
+ *
+ * @param {object} meta
+ * @param {object} track   tickTrack
+ * @param {(a, b) => boolean} sight
+ * @param {string} id      who answered
+ * @param {string} other   who they answered
+ * @param {number} from    a tick neither could see the other (the duel's start)
+ * @param {number} to      the end of their fight
+ * @returns {{ ttfs: number, angle: number } | null}
+ */
+export function recordedReaction(meta, track, sight, id, other, from, to) {
+  if (!sight) return null;
+  const rate = track.rate;
+  const shots = (meta.events?.shots || [])
+    .filter((s) => s.player === id && s.tick > from && s.tick <= to && gunClass(s.weapon))
+    .sort((a, b) => a.tick - b.tick);
+  const seen = (t) => {
+    const a = track.at(t, id);
+    const b = track.at(t, other);
+    return Boolean(a?.alive && b?.alive && inSight(sight, a, b));
+  };
+  for (const s of shots) {
+    // In sight at the shot or just before it; a shot at nothing in sight
+    // (a spray into a corner, a pre-fire) times nothing.
+    const slack = s.tick - SHOT_SIGHT_SLACK * rate;
+    let t = s.tick;
+    while (t >= slack && !seen(t)) t -= track.step;
+    if (t < slack) continue;
+    // Back to the moment that sight began. The start is a moment nobody
+    // could see anyone, so this stops there at the latest.
+    while (t - track.step > from && seen(t - track.step)) t -= track.step;
+    const ttfs = (s.tick - t) / rate;
+    if (ttfs > REACT_MAX) return null;
+    const me = track.at(t, id);
+    const them = track.at(t, other);
+    const dx = them.x - me.x;
+    const dy = them.y - me.y;
+    // Between the head and the chest.
+    const dz = them.eyeZ - 8 - me.eyeZ;
+    const yaw = (Math.atan2(dy, dx) * 180) / Math.PI;
+    const pitch = (-Math.atan2(dz, Math.hypot(dx, dy)) * 180) / Math.PI;
+    const dyaw = ((((yaw - me.yaw + 180) % 360) + 360) % 360) - 180;
+    return { ttfs, angle: Math.hypot(dyaw, pitch - me.pitch) };
+  }
+  return null;
+}
+
+/** The mean of some paces, or null. */
+function meanPace(list) {
+  const got = list.filter(Boolean);
+  if (!got.length) return null;
+  return {
+    ttfs: got.reduce((n, p) => n + p.ttfs, 0) / got.length,
+    angle: got.reduce((n, p) => n + p.angle, 0) / got.length
+  };
+}
+
+/**
+ * Everyone's pace in the recorded fight: each victim's answer to the killer,
+ * and the killer's to each victim (from the kill before, or the start), as
+ * the mean of them.
+ */
+function fightPaces(group, meta, track, sight, start, deathOf) {
+  const out = new Map();
+  if (!sight) return out;
+  for (const v of group.victims) {
+    out.set(v, recordedReaction(meta, track, sight, v, group.killer, start, deathOf(v)));
+  }
+  const mine = group.victims.map((v, i) =>
+    recordedReaction(meta, track, sight, group.killer, v, i ? deathOf(group.victims[i - 1]) : start, deathOf(v))
+  );
+  out.set(group.killer, meanPace(mine));
+  return out;
 }
 
 function nameOf(meta, id) {
@@ -434,6 +563,8 @@ export function duelSetup(group, { meta, track, sight = null, swap = false, file
   const youAreKiller = !(swap && group.victims.length === 1);
   const you = youAreKiller ? killerSeat : victimSeats[0];
   const botSeats = youAreKiller ? victimSeats : [killerSeat];
+  const paces = fightPaces(group, meta, track, sight, start, deathOf);
+  const fightPace = meanPace([...paces.values()]);
   const bots = botSeats.map((s) => {
     const killedAt = youAreKiller ? deathOf(s.id) : group.first;
     // Their own movement up to the fight, then the way you came, backwards:
@@ -442,7 +573,15 @@ export function duelSetup(group, { meta, track, sight = null, swap = false, file
     const push = youAreKiller
       ? backtrack(track, group.killer, start, group.kills.find((k) => k.victim === s.id)?.tick ?? group.last)
       : backtrack(track, group.victims[0], start, group.first);
-    return { ...s, route, push };
+    // Its pro's own pace, or, for one who never got a shot off, the fight's,
+    // or the library's typical one.
+    const own = paces.get(s.id) || null;
+    const pace = own
+      ? { ...own, own: true }
+      : fightPace
+        ? { ...fightPace, own: false }
+        : { ...TYPICAL_PACE, own: false, typical: true };
+    return { ...s, route, push, pace };
   });
 
   return {

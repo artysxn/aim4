@@ -93,17 +93,19 @@ const rand = () => {
   assert.equal(await f.next(), null, 'one 1v3 in the library, and it was used');
   assert.equal(f.reason, 'none');
 
-  // 1v1: four of them (one in r-one, three in r-three), each once.
+  // 1v1: three of them, each once: one in r-one and two in r-three. The
+  // third kill in r-three came after eight seconds in each other's sight, so
+  // there is no moment to start it from that is not already the fight.
   f.setSize(1);
   const seen = new Set();
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < 3; i++) {
     const d = await f.next();
     assert.ok(d, `1v1 number ${i + 1}`);
     assert.equal(d.size, 1);
     assert.equal(d.bots.length, 1);
     seen.add(d.id.replace(/:swap$/, ''));
   }
-  assert.equal(seen.size, 4, 'no duel twice');
+  assert.equal(seen.size, 3, 'no duel twice');
   assert.equal(await f.next(), null);
   assert.ok(calls.ticks.every((c) => c.stride === 2));
   f.retry();

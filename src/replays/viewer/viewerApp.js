@@ -69,6 +69,8 @@ export function openViewer({
   startAt = null,
   /** `{ who, kind }`: open on one player's kills or deaths (the skull on a match row). */
   startCuts = null,
+  /** Open the Timeline in 3D. */
+  start3d = false,
   onClose
 }) {
   const store = new TickStore();
@@ -110,6 +112,7 @@ export function openViewer({
   /** A shared moment is consumed once, on the first Timeline mount. */
   let usedStartAt = false;
   let usedStartCuts = false;
+  let used3d = false;
   /** One macro-viewer use per opened viewer, not one per mode toggle. */
   let spentMacro = false;
 
@@ -161,6 +164,7 @@ export function openViewer({
       // should keep where the user has scrubbed to, not jump back to the link.
       startAt: next === 'timeline' && !usedStartAt ? (usedStartAt = true, startAt) : null,
       startCuts: next === 'timeline' && !usedStartCuts ? (usedStartCuts = true, startCuts) : null,
+      start3d: next === 'timeline' && !used3d ? (used3d = true, start3d) : false,
       onRound: (round) => syncUrl(round, statsDemoId),
       onBack: close
     });

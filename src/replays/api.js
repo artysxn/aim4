@@ -13,6 +13,13 @@ import { decodePacked, isPacked } from './shared/tickPacked.js';
 import { setActiveBenchmarks } from './shared/aimMetrics.js';
 import { isReplayPackage } from './shared/replayPackage.js';
 import { decodeRoundPacks } from './shared/roundPackWire.js';
+import {
+  isPracticeDemoId,
+  isPracticeFile,
+  practiceDemoUrl,
+  practicePackageUrl,
+  practiceRoundUrl
+} from './practiceDemos.js';
 
 
 const API_BASE = (import.meta.env?.VITE_API_URL || '').replace(/\/$/, '');
@@ -305,6 +312,9 @@ function finishSampleMerge(lib, samples, opts) {
  * blocked when the API answers `Access-Control-Allow-Origin: *`.
  */
 export async function fetchDemo3d(id, method = 'GET') {
+  // A practice match is recorded in the viewer's own format: nothing to
+  // reparse, and its map's pack is the one the page already resolves.
+  if (isPracticeDemoId(id)) return { dataReady: true, mapReady: false, upgradeable: false, job: null };
   return asJson(
     await safeFetch(`${API_BASE}/api/replays/demos/${encodeURIComponent(id)}/3d`, {
       method,
@@ -314,6 +324,13 @@ export async function fetchDemo3d(id, method = 'GET') {
 }
 
 export async function fetchDemo(id) {
+  // Map Practice matches (practiceDemos.js) are never in the library.
+  if (isPracticeDemoId(id)) {
+    const res = await fetch(practiceDemoUrl(id), { credentials: 'include' });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body?.error || `HTTP ${res.status}`);
+    return { demo: body };
+  }
   try {
     return await asJson(
       await safeFetch(`${API_BASE}/api/replays/demos/${id}`, { headers: await headers() })
@@ -622,6 +639,11 @@ export async function fetchDemoPackage(id) {
     return { res, buf };
   };
 
+  if (isPracticeDemoId(id)) {
+    const own = await tryPackage(practicePackageUrl(id));
+    if (own.buf) return own.buf;
+    throw new Error('That practice demo is gone.');
+  }
   const lib = await tryPackage(
     `${API_BASE}/api/replays/demos/${encodeURIComponent(id)}/package`
   );
@@ -678,6 +700,8 @@ export async function setDemoVisibility(id, visibility) {
  * `comms` is null when nothing is attached, which is not an error.
  */
 export async function fetchDemoComms(id) {
+  // A practice match has no voice recording, and no library entry to ask.
+  if (isPracticeDemoId(id)) return { comms: null };
   return asJson(
     await safeFetch(`${API_BASE}/api/replays/demos/${encodeURIComponent(id)}/comms`, {
       headers: await headers()
@@ -813,7 +837,7 @@ export async function setDemoTags(id, tags) {
  * about, and it must never delay the round opening.
  */
 export async function countDemoView(id) {
-  if (!id) return;
+  if (!id || isPracticeDemoId(id)) return;
   try {
     await safeFetch(`${API_BASE}/api/replays/demos/${encodeURIComponent(id)}/view`, {
       method: 'POST',
@@ -1025,6 +1049,12 @@ export async function findRounds(query = {}, limit = 2000, opts = {}) {
 }
 
 export async function fetchRoundMeta(file) {
+  if (isPracticeFile(file)) {
+    const res = await fetch(practiceRoundUrl(file), { credentials: 'include' });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body?.error || `HTTP ${res.status}`);
+    return body.round;
+  }
   try {
     const body = await asJson(
       await safeFetch(`${API_BASE}/api/replays/rounds/${encodeURIComponent(file)}`, {
@@ -1063,6 +1093,21 @@ export async function fetchRoundMeta(file) {
  * @returns {Promise<Map<string, { meta: object|null, ticks: ArrayBuffer|null }>>}
  */
 export async function fetchRoundPacks(files, { stride = 100, ticks = true, meta = '' } = {}) {
+  // Practice rounds are not the library's: answered one by one, here.
+  const own = (files || []).filter(isPracticeFile);
+  if (own.length) {
+    const out = new Map();
+    const rest = files.filter((f) => !isPracticeFile(f));
+    if (rest.length) for (const [k, v] of await fetchRoundPacks(rest, { stride, ticks, meta })) out.set(k, v);
+    for (const file of own) {
+      try {
+        out.set(file, { meta: await fetchRoundMeta(file), ticks: ticks ? await fetchRoundTicks(file, stride) : null });
+      } catch {
+        out.set(file, { meta: null, ticks: null });
+      }
+    }
+    return out;
+  }
   const res = await safeFetch(`${API_BASE}/api/replays/rounds/packs`, {
     method: 'POST',
     headers: await headers({ 'Content-Type': 'application/json' }),
@@ -1739,6 +1784,14 @@ export function gifPosterUrl(id) {
  * response still sitting in the HTTP cache from before — still decodes.
  */
 export async function fetchRoundTicks(file, stride = 1) {
+  if (isPracticeFile(file)) {
+    const res = await fetch(`${practiceRoundUrl(file)}/ticks?stride=${stride}`, { credentials: 'include' });
+    if (!res.ok || isHtmlOrJsonType(res)) {
+      const body = await res.json().catch(() => ({}));
+      throw new Error(body?.error || `Could not load round (${res.status})`);
+    }
+    return res.arrayBuffer();
+  }
   const packed = stride === 1;
   const qs = `stride=${stride}${packed ? '&fmt=packed' : ''}`;
   let res = null;

@@ -172,7 +172,8 @@ import {
   QUERY_PLAYERS_MAX as PATTERN_QUERY_PLAYERS_MAX,
   UTIL_KEYS as PATTERN_UTIL_KEYS,
   compileRoundQuery,
-  evalRoundQueries
+  evalRoundQueries,
+  unpackHolders
 } from '../../src/replays/analytics/patternRecord.js';
 
 /** Rounds per pattern search request. */
@@ -214,6 +215,14 @@ function sanitizeQueries(raw) {
       out.players = q.players
         .slice(0, PATTERN_QUERY_PLAYERS_MAX)
         .map((id) => String(id || ''))
+        .filter(Boolean);
+    }
+    // Only that there are roles matters here: who held them comes per round
+    // in the request's `holders` (patternRecord.unpackHolders).
+    if (Array.isArray(q.roles) && q.roles.length) {
+      out.roles = q.roles
+        .slice(0, 16)
+        .map((r) => String(r || ''))
         .filter(Boolean);
     }
     if (num(q.count)) out.count = q.count;
@@ -3259,6 +3268,7 @@ export async function handleReplayRequest(req, res, url) {
       return true;
     }
     const compiled = queries.map((q) => compileRoundQuery(q));
+    const holders = unpackHolders(body.holders, queries.length);
     const t0 = performance.now();
     await roundLookup();
     const t1 = performance.now();
@@ -3276,7 +3286,7 @@ export async function handleReplayRequest(req, res, url) {
           rec = null;
         }
         if (!rec) continue;
-        hits[file] = evalRoundQueries(compiled, rec);
+        hits[file] = evalRoundQueries(compiled, rec, holders?.get(file) || null);
         // Cached records resolve without touching the loop, so a big warm
         // search would otherwise run start to finish in one turn.
         if (Date.now() - lastYield > 8) {
@@ -3287,7 +3297,8 @@ export async function handleReplayRequest(req, res, url) {
     };
     await Promise.all(Array.from({ length: Math.min(16, files.length) }, worker));
     const t2 = performance.now();
-    await jsonBig(res, 200, { v: 2, hits }, req, {
+    // 3: reads `holders` (WHO by role). The page sends roles only to a 3.
+    await jsonBig(res, 200, { v: 3, hits }, req, {
       'Cache-Control': 'no-store',
       'Server-Timing': `lookup;dur=${(t1 - t0).toFixed(1)}, match;dur=${(t2 - t1).toFixed(1)}`
     });

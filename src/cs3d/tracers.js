@@ -52,7 +52,7 @@
 // ---------------------------------------------------------------------------
 
 import * as THREE from 'three/webgpu';
-import { attribute, float, mix, pow, texture, uv, vec3 } from 'three/webgpu';
+import { attribute, float, mix, pow, texture, uv, vec2, vec3 } from 'three/webgpu';
 import { sourceToScene } from '../../shared/sim3d/units.js';
 
 /** How many streaks may be in the air at once. */
@@ -68,6 +68,16 @@ const MAX_TRACERS = 64;
  * own `m_nTracerFrequency` and gives the old behaviour.
  */
 const FREQUENCY_OVERRIDE = 1;
+
+/**
+ * `m_flFinalTextureScaleU = 5` on the renderer's spark texture. Read here as
+ * the texture blown up five times across the ribbon, about its middle: the
+ * streak's width is the middle fifth of `spark`, which is its white core
+ * (the texture is 32 px across with the core in about 6 of them). Drawn
+ * across the whole texture, a streak a few pixels wide sampled only its
+ * faint red edges and came out as a dark hairline. [my reading of the field]
+ */
+const CORE_SCALE_U = 5;
 
 /** [verify] Ribbon half-width, Source units. See the header. */
 const RADIUS = 1.2;
@@ -86,6 +96,15 @@ const RADIUS = 1.2;
  */
 const MIN_SCREEN = 0.00075;
 const MAX_SCREEN = 0.002;
+
+/**
+ * NOT CS2. Seconds a streak stays up after its head arrives, fading out while
+ * the tail keeps closing on the impact. CS2 kills the streak over the last 5%
+ * of the flight, which at duel range (500-1500 units, 25-75 ms of flight) is
+ * one to three frames: in Map Practice duels nobody saw their own tracers or
+ * the bots'. 0 restores the game's timing.
+ */
+export const TRACER_LINGER = 0.09;
 
 /** `C_INIT_InitFloat` → field 7: a tracer's alpha, uniform in this range. */
 const ALPHA_RANGE = [0.627451, 0.686275];
@@ -123,7 +142,8 @@ export class Tracers {
    * @param {THREE.Camera} o.camera
    * @param {boolean} [o.enabled]
    */
-  constructor({ assets, camera, enabled = true }) {
+  constructor({ assets, camera, enabled = true, linger = TRACER_LINGER }) {
+    this.linger = Math.max(0, Number(linger) || 0);
     this.assets = assets;
     this.camera = camera;
     this.enabled = enabled;
@@ -175,7 +195,7 @@ export class Tracers {
     // picks a colour off GRADIENT, and the same value is the alpha
     // (SPRITECARD_TEXTURE_CHANNEL_MIX_RGBA_RGBALPHA). Additive, so alpha is a
     // multiplier on the light added.
-    const tex = texture(this.assets.tracer, uv());
+    const tex = texture(this.assets.tracer, vec2(uv().x.sub(0.5).div(CORE_SCALE_U).add(0.5), uv().y));
     const v = pow(tex.r.max(0), float(1 / 2.2));
     const [[p0, c0], [p1, c1], [p2, c2]] = GRADIENT;
     const low = mix(vec3(...c0), vec3(...c1), v.sub(p0).div(p1 - p0).clamp(0, 1));
@@ -247,9 +267,9 @@ export class Tracers {
       t: Number.isFinite(age) ? age : 0,
       speed: t.speed || 20500,
       len: t.maxLength || 1200,
+      grow: Number(t.lengthFadeIn) > 0 ? Number(t.lengthFadeIn) : 0,
       fadeIn: [t.fadeInAt ?? 0.2, (t.fadeInAt ?? 0.2) + 0.1],
       fadeOut: t.fadeOutAt ?? 0.95,
-      nearFade: t.nearFade ?? 0,
       alpha: ALPHA_RANGE[0] + (ALPHA_RANGE[1] - ALPHA_RANGE[0]) * Math.random(),
       minSize: Number(t.minSize) > 0 ? Number(t.minSize) : MIN_SCREEN,
       maxSize: Number(t.maxSize) > 0 ? Number(t.maxSize) : MAX_SCREEN
@@ -267,7 +287,9 @@ export class Tracers {
       const s = this.live[i];
       s.t += dt;
       // Gone once the HEAD has arrived and the tail has caught up with it.
-      if (s.t * s.speed > s.dist + s.len) this.live.splice(i, 1);
+      // With a linger, also gone once that has run out after the arrival.
+      if (s.t * s.speed - lengthAt(s) > s.dist) this.live.splice(i, 1);
+      else if (this.linger > 0 && s.t - s.dist / s.speed > this.linger) this.live.splice(i, 1);
     }
     this._rebuild();
   }
@@ -287,7 +309,7 @@ export class Tracers {
     for (const s of this.live) {
       const travelled = s.t * s.speed;
       const headAt = Math.min(travelled, s.dist);
-      const tailAt = Math.max(0, Math.min(travelled - s.len, s.dist));
+      const tailAt = Math.max(0, Math.min(travelled - lengthAt(s), s.dist));
       if (headAt - tailAt < 1) continue;
 
       // Fade in over the first fifth of the flight, out over the last 5%:
@@ -295,18 +317,21 @@ export class Tracers {
       // the way there).
       const u = headAt / s.dist;
       let alpha = s.alpha * smoothstep(s.fadeIn[0], s.fadeIn[1], u);
-      if (u > s.fadeOut) alpha *= 1 - (u - s.fadeOut) / (1 - s.fadeOut);
+      if (this.linger > 0) {
+        // TRACER_LINGER: full strength in flight, then out over the linger.
+        const since = s.t - s.dist / s.speed;
+        if (since > 0) alpha *= 1 - since / this.linger;
+      } else if (u > s.fadeOut) alpha *= 1 - (u - s.fadeOut) / (1 - s.fadeOut);
       if (alpha <= 0.001) continue;
 
       _head.copy(s.start).addScaledVector(s.dir, headAt);
       _tail.copy(s.start).addScaledVector(s.dir, tailAt);
       _mid.addVectors(_head, _tail).multiplyScalar(0.5);
 
-      // Too close to the eye to draw: the game holds its own tracer off for
-      // the first `nearFade` units so it does not blind the shooter.
-      const camDist = _mid.distanceTo(_camPos);
-      if (s.nearFade > 0 && camDist < s.nearFade) alpha *= camDist / s.nearFade;
-      if (alpha <= 0.001) continue;
+      // No fade by distance from the camera. The pack's `nearFade` (180) is
+      // `C_INIT_DistanceToCPInit`, which writes field 1, the particle's
+      // LIFETIME, not its alpha; read as an alpha it dimmed your own streak
+      // for most of its flight and every streak coming at you as it arrived.
 
       // Face the camera: the ribbon's width runs perpendicular to both the
       // flight and the line of sight, which is what keeps a streak coming
@@ -373,6 +398,19 @@ export class Tracers {
     this.mesh = null;
     this._geo = null;
   }
+}
+
+/**
+ * The streak's length now: `m_flLengthFadeInTime` (0.08 s) grows it from
+ * nothing to `m_flMaxLength` (1200) over its first 0.08 s, so its tail
+ * leaves the muzzle at once (at 20500 - 1200 / 0.08 = 5500 units a second)
+ * instead of staying on the gun until the bullet is 1200 units out. Pinned
+ * there, the streak's dim end lay right in front of the shooter's eye and,
+ * that close, took up most of its length on screen.
+ */
+function lengthAt(s) {
+  if (!(s.grow > 0)) return s.len;
+  return s.len * Math.min(1, Math.max(0, s.t) / s.grow);
 }
 
 function smoothstep(a, b, x) {

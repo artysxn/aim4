@@ -1,7 +1,7 @@
 // Run: node src/cs3d/footsteps.test.js
 
 import assert from 'node:assert/strict';
-import { StepClock, STEP_MIN_SPEED, STEP_UNITS, STRIDE_JITTER, seedOf, unit, landVolume } from './footsteps.js';
+import { StepClock, GameStepTimer, STEP_MIN_SPEED, STEP_UNITS, STRIDE_JITTER, seedOf, unit, landVolume } from './footsteps.js';
 
 const DT = 1 / 64;
 
@@ -100,6 +100,83 @@ function run(clock, speed, seconds, start = 0) {
   assert.equal(landVolume(250), 0.5);
   assert.equal(landVolume(301), 0.85, 'a standing jump');
   assert.equal(landVolume(700), 1, 'a long fall');
+}
+
+// ---- the game's own timer (GameStepTimer) --------------------------------------
+{
+  /** Footfall times for a list of [seconds, state] stretches, at any frame rate. */
+  const play = (timer, stretches, hz = 64) => {
+    const times = [];
+    const out = [];
+    const dt = 1 / hz;
+    let t = 0;
+    for (const [seconds, state] of stretches) {
+      const frames = Math.round(seconds * hz);
+      for (let i = 0; i < frames; i++) {
+        t += dt;
+        for (const back of timer.advance({ ...state, dt }, out)) times.push(t - back);
+      }
+    }
+    return times;
+  };
+  const gaps = (times) => times.slice(1).map((t, i) => t - times[i]);
+  const near = (a, b, eps = 1e-6) => Math.abs(a - b) < eps;
+  const still = { speed: 0, onGround: true };
+
+  // A knife run (250): 300 ms, which is 20 ticks. An AK run (215) is under
+  // run speed: 400 ms, 26 ticks.
+  const knife = play(new GameStepTimer(), [[0.2, still], [3, { speed: 250, onGround: true }]]);
+  assert.ok(gaps(knife).every((g) => near(g, 20 / 64)), `knife gaps ${gaps(knife).slice(0, 3)}`);
+  const ak = play(new GameStepTimer(), [[0.2, still], [3, { speed: 215, onGround: true }]]);
+  assert.ok(gaps(ak).every((g) => near(g, 26 / 64)), `ak gaps ${gaps(ak).slice(0, 3)}`);
+  // From a standstill the first step is a full beat after you get going.
+  assert.ok(near(knife[0], 0.2 + 20 / 64, 1 / 64 + 1e-6), `first step at ${knife[0]}`);
+
+  // The beat does not depend on the frame rate.
+  for (const hz of [60, 144, 240]) {
+    const g = gaps(play(new GameStepTimer(), [[0.2, still], [3, { speed: 250, onGround: true }]], hz));
+    assert.ok(g.every((x) => near(x, 20 / 64, 1e-6)), `${hz} Hz gaps ${g.slice(0, 3)}`);
+  }
+
+  // Walking and crouch-walking are silent, whatever the speed.
+  assert.equal(play(new GameStepTimer(), [[2, { speed: 130, onGround: true }]]).length, 0);
+  assert.equal(play(new GameStepTimer(), [[2, { speed: 250, onGround: true, walking: true }]]).length, 0);
+
+  // A counter-strafe does not start the beat over: slowing under the limit
+  // only holds the timer, so the next step is 300 ms of RUNNING after the last.
+  const strafe = play(new GameStepTimer(), [
+    [0.2, still],
+    [0.5, { speed: 250, onGround: true }],
+    [0.1, { speed: 60, onGround: true }],
+    [1, { speed: 250, onGround: true }]
+  ]);
+  const hold = gaps(strafe).find((g) => g > 0.35);
+  assert.ok(near(hold, 20 / 64 + 0.1, 1 / 64 + 1e-6), `gap over the pause ${hold}`);
+  // A full stop does.
+  const stop = play(new GameStepTimer(), [
+    [0.2, still],
+    [0.5, { speed: 250, onGround: true }],
+    [0.1, still],
+    [1, { speed: 250, onGround: true }]
+  ]);
+  const afterStop = stop.find((t) => t > 0.8);
+  assert.ok(near(afterStop, 0.8 + 20 / 64, 1 / 64 + 1e-6), `after a stop ${afterStop}`);
+
+  // In the air the timer runs but nothing plays; the step comes on the ground.
+  const air = play(new GameStepTimer(), [[0.2, still], [1, { speed: 250, onGround: false }], [0.2, { speed: 250, onGround: true }]]);
+  // (0.2 s is 13 frames here, so the ground comes back on frame 78.)
+  assert.ok(air.length >= 1 && near(air[0], 78 / 64, 1e-6), `air ${air}`);
+  // A heard landing pushes the next one 400 ms out.
+  const t = new GameStepTimer();
+  play(t, [[0.2, still], [1, { speed: 250, onGround: false }]]);
+  t.landed();
+  const landed = play(t, [[1, { speed: 250, onGround: true }]]);
+  assert.ok(near(landed[0], 26 / 64, 1e-6), `after landing ${landed[0]}`);
+
+  // Crouched adds 100 ms; dead or frozen runs nothing.
+  const duck = gaps(play(new GameStepTimer(), [[0.2, still], [3, { speed: 250, onGround: true, ducking: true }]]));
+  assert.ok(duck.every((g) => near(g, 26 / 64)), `duck gaps ${duck.slice(0, 3)}`);
+  assert.equal(play(new GameStepTimer(), [[2, { speed: 250, onGround: true, off: true }]]).length, 0);
 }
 
 console.log('footsteps: ok');

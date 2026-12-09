@@ -1,7 +1,17 @@
 // node src/replays/viewer/demoAimAnalytics.test.js
 // The trainer's flick analysis, run on a made-up 64-tick round.
 import assert from 'node:assert/strict';
-import { createDemoAimAnalytics, TARGET_BELOW_EYE, SNAPSHOT_EVERY, SIGHT_STRIDE } from './demoAimAnalytics.js';
+import {
+  createDemoAimAnalytics,
+  TARGET_BELOW_EYE,
+  SNAPSHOT_EVERY,
+  SIGHT_STRIDE,
+  HEAD_UP,
+  HEAD_FWD,
+  bodyGrid,
+  edgePoint,
+  AIM_STRIDE
+} from './demoAimAnalytics.js';
 
 const RATE = 64;
 const FIRST = 1000;
@@ -149,6 +159,69 @@ const run = (r, opts = {}) => {
   }
   assert.ok(calls > 1, 'a zero budget still makes progress, a slice at a time');
   assert.deepEqual(s.flicks, { accurate: 1, over: 0, under: 0 });
+}
+
+// The optimal path ends at the head when the head is in sight; with only
+// part of the body in sight, at the edge of that part next to the cover;
+// with none of it, nowhere. The enemy stands 1000 units down +x facing back
+// (yaw 180), so across the line of sight is the scene's z.
+{
+  const r = round({ from: 0, to: 0 });
+  const eyeStand = 64.06;
+  const aimWith = (canSee) => {
+    const a = createDemoAimAnalytics({ ...r, slot: 0, canSee });
+    return a.aimPointAt(FIRST + 10);
+  };
+  const open = aimWith(() => true);
+  assert.equal(open.part, 'head', 'all in sight: the head');
+  assert.ok(Math.abs(open.y - (eyeStand + HEAD_UP)) < 0.6, `head height, got ${open.y}`);
+  assert.ok(Math.abs(open.x - (ENEMY.x - HEAD_FWD)) < 0.01 && Math.abs(open.z) < 0.01, 'the head centre, a little ahead of the spine');
+
+  // A wall edge 4 units to one side of the middle: the head is behind it, a
+  // shoulder and an arm are out. The line ends on the edge, as high as the
+  // visible part goes (the shoulder), not at the middle of the chest.
+  const EDGE = -4;
+  const wall = aimWith((from, to) => to[2] < EDGE);
+  assert.equal(wall.part, 'edge', 'the head hidden: the edge');
+  assert.ok(wall.z < EDGE && wall.z > EDGE - 1.2, `on the edge, within a unit of it (z ${wall.z})`);
+  assert.ok(wall.y > eyeStand - 11 && wall.y < eyeStand, `at shoulder height, the highest that shows (y ${wall.y})`);
+
+  // The other side: the same, mirrored.
+  const other = aimWith((from, to) => to[2] > -EDGE);
+  assert.ok(other.z > -EDGE && other.z < -EDGE + 1.2, `mirrored edge (z ${other.z})`);
+
+  // Under a ledge only the legs show: the top of them.
+  const LEDGE = 30;
+  const legs = aimWith((from, to) => to[1] < LEDGE);
+  assert.equal(legs.part, 'edge');
+  assert.ok(legs.y < LEDGE && legs.y > LEDGE - 1.5, `just under the ledge (y ${legs.y})`);
+  assert.ok(Math.abs(legs.z) < 3, 'the middle of the legs');
+
+  // Behind the head of a box, crouched or not, the head alone shows: the head.
+  assert.equal(aimWith((from, to) => to[1] > eyeStand).part, 'head');
+
+  // Nothing of them in sight.
+  assert.equal(aimWith(() => false), null);
+
+  // The grid's edge pick on its own: of points next to hidden ones, the highest.
+  const e = edgePoint(
+    [{ lat: -6, h: 30 }, { lat: -6, h: 50 }, { lat: -12, h: 60 }],
+    [{ lat: 0, h: 30 }, { lat: 0, h: 50 }, { lat: 0, h: 66 }]
+  );
+  assert.deepEqual(e.seen, { lat: -6, h: 50 }, 'the highest point next to the cover');
+}
+
+// Traced once a demo tick: asking again in the same tick costs nothing.
+{
+  let calls = 0;
+  const a = createDemoAimAnalytics({ ...round({ from: 0, to: 0 }), slot: 0, canSee: (from, to) => (calls++, to[2] < -4) });
+  a.aimPointAt(FIRST + 10);
+  const once = calls;
+  a.aimPointAt(FIRST + 10.5);
+  assert.equal(calls, once, 'the same demo tick reuses the trace');
+  a.aimPointAt(FIRST + 10 + AIM_STRIDE);
+  assert.ok(calls > once, 'a stride on it traces again');
+  assert.ok(once <= bodyGrid(64.06).length + 1 + 4, `${once} rays for one body`);
 }
 
 console.log('demoAimAnalytics: ok');

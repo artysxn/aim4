@@ -77,7 +77,10 @@ const fail = (msg) => failWith(TAG, msg);
 // 5: `impacts`: surface name -> the event a bullet hitting it plays, from the
 //    surface table; events carry `block` (block_duration, block_distance);
 //    `silenced` only on the guns with a detachable silencer.
-export const PACK_VERSION = 5;
+// 6: `hurt`: a bullet landing on a player, by who is listening (the shooter,
+//    the one hit, anyone else), head or body, armour or not, and whether it
+//    killed. The game's own split (Player.DamageHeadShotArmor.AttackerFeedback ...).
+export const PACK_VERSION = 6;
 const RAW_DIR = path.join(ROOT, 'server', 'data', 'cs3d', 'raw', 'sounds');
 const PACK_DIR = path.join(ROOT, 'server', 'data', 'cs3d', 'pack', 'sounds');
 const WEAPON_TABLE = path.join(ROOT, 'server', 'data', 'cs3d', 'raw', 'weapons', 'weapons.vdata.txt');
@@ -165,6 +168,22 @@ const ROLES = {
   },
   // Coming down from a jump or a drop, on concrete like the steps.
   land: ['Land_Concrete.StepLeft', 'Land_Default.StepLeft', 'Base.Land']
+};
+
+// A bullet landing on a player is `Player.<what>.<listener>` in the game's
+// table: one event for the shooter, one for the player hit, one for everyone
+// else, each split by where it landed, whether armour took it and whether it
+// was the last one.
+const HURT_LISTENERS = { attacker: 'AttackerFeedback', victim: 'Victim', onlooker: 'Onlooker' };
+const HURT_KINDS = {
+  body: 'DamageBody',
+  bodyArmor: 'DamageBodyArmor',
+  head: 'DamageHeadShot',
+  headArmor: 'DamageHeadShotArmor',
+  killBody: 'DeathBody',
+  killBodyArmor: 'DeathBodyArmor',
+  killHead: 'DeathHeadShot',
+  killHeadArmor: 'DeathHeadShotArmor'
 };
 
 /** vdata entries that are not something a player fires. */
@@ -507,6 +526,15 @@ async function main() {
     else impactMissing.push(`${surface} (${asked})`);
   }
   if (Object.keys(impacts).length && !impacts.default) impacts.default = want('Default.BulletImpact');
+  // Bullets on players, per listener.
+  const hurt = {};
+  for (const [who, suffix] of Object.entries(HURT_LISTENERS)) {
+    hurt[who] = {};
+    for (const [kind, stem] of Object.entries(HURT_KINDS)) {
+      const got = want(`Player.${stem}.${suffix}`);
+      if (got) hurt[who][kind] = got;
+    }
+  }
 
   // Pull-outs: every weapon the viewer can hold, by the draw clip it plays.
   const draws = {};
@@ -598,6 +626,7 @@ async function main() {
     land,
     draws,
     impacts,
+    hurt,
     events
   };
   await fsp.writeFile(path.join(PACK_DIR, 'manifest.json'), JSON.stringify(manifest));

@@ -192,6 +192,21 @@ export function claimRadiusFor(role) {
   return role === 'door' ? DOOR_LEAF_RADIUS : BREAKABLE_CLAIM_RADIUS;
 }
 
+/**
+ * Give `prim` an index list of its own holding `array`, leaving the one it
+ * shared (if any) untouched for every other primitive that draws with it.
+ */
+export function setOwnIndices(prim, idx, array) {
+  const others = idx.listParents().filter((p) => p !== prim && p.propertyType === 'Primitive');
+  if (!others.length) {
+    idx.setArray(array);
+    return idx;
+  }
+  const own = idx.clone().setArray(array);
+  prim.setIndices(own);
+  return own;
+}
+
 /** Every attribute the packer puts on a world tile. */
 const SEMANTICS = ['POSITION', 'NORMAL', 'TEXCOORD_0', 'TEXCOORD_1', 'COLOR_0', '_AMB', '_SUN'];
 /** Which of those are directions rather than points (rotate, do not translate). */
@@ -320,6 +335,7 @@ async function main() {
     await fsp.rm(GEO, { recursive: true, force: true });
     await fsp.cp(BACKUP, GEO, { recursive: true });
     console.log(`${TAG}: restored ${slug}/geo from geo.orig`);
+    await stampManifest();
     return;
   }
 
@@ -531,7 +547,14 @@ async function main() {
 
         // ...and the world group keeps everything else. Only the index shrinks:
         // the vertices stay, which is what keeps the manifest's totals honest.
-        idx.setArray(new Uint32Array(keep));
+        //
+        // On a COPY of the index when anything else draws with it. The packer
+        // writes one index list for every primitive with the same indices:
+        // Mirage's g27 has 47 two-triangle panels (painted doors, windows,
+        // lamp holders) on one [0 1 2 0 2 3]. Emptying it in place for the
+        // glass pane emptied all 47 across the map, and a partial cut gave the
+        // others somebody else's triangles.
+        setOwnIndices(prim, idx, new Uint32Array(keep));
       }
     }
 
@@ -711,6 +734,22 @@ async function main() {
   doc.geometry = { file: 'interactives.glb', bytes, triangles: total };
   await fsp.writeFile(path.join(PACK, 'interactives.json'), JSON.stringify(doc, null, 1));
   console.log(`\n  interactives.glb: ${(bytes / 1024).toFixed(0)} kB`);
+  await stampManifest();
+}
+
+/**
+ * Bump manifest.generated after rewriting geo/. It is the ?v= on every pack
+ * URL and the server sends those files as immutable for a year, so without a
+ * new stamp a browser that already holds the old geo/*.glb keeps drawing it.
+ * (cs3d-sky.mjs and cs3d-models.mjs do the same.)
+ */
+async function stampManifest() {
+  const file = path.join(PACK, 'manifest.json');
+  if (!fs.existsSync(file)) return;
+  const manifest = JSON.parse(await fsp.readFile(file, 'utf8'));
+  manifest.generated = new Date().toISOString();
+  await fsp.writeFile(file, JSON.stringify(manifest));
+  console.log(`  manifest stamped ${manifest.generated} (cache key for the pack)`);
 }
 
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;

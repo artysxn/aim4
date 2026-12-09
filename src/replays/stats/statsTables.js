@@ -13,6 +13,7 @@ import { MAP_CONTROL_BASE } from '../coach/mapControlBases.js';
 import { relativePossession } from '../coach/mapControlAdvantage.js';
 import { viewerHref } from '../shared/viewerLink.js';
 import { DEATH_REASONS, REASON_TEXT } from '../shared/killReasons.js';
+import { typeGroupKey, typeGroupLabel, typeGroupName, typeGroupShare } from './typeGroups.js';
 
 const f2 = (n) => (Number.isFinite(n) ? n.toFixed(2) : '—');
 const f1 = (n) => (Number.isFinite(n) ? n.toFixed(1) : '—');
@@ -99,6 +100,9 @@ const typeColumn = (side, reason) => {
     key,
     label: `${side === 'kill' ? 'K' : 'D'}% ${text.short}`,
     headerTitle: `${name}, % of ${noun}`,
+    // What the share counts, so the Database can open those kills or deaths.
+    typeSide: side,
+    typeReasons: [reason.id],
     get: (r) => (Number.isFinite(r[key]) ? r[key] : -1),
     cell: (r) => share(r[key]),
     avgOf: (r) => (Number.isFinite(r[key]) ? r[key] : null),
@@ -112,6 +116,39 @@ const typeColumn = (side, reason) => {
         : KD_MATRIX_MISSING
   };
 };
+
+/**
+ * Several kill or death types counted as one (typeGroups.js): of the player's
+ * typed deaths, the percent that were any of them. The sum of the members'
+ * own shares, since every typed death has one type.
+ *
+ * @param {{ side: 'death'|'kill', reasons: string[] }} group
+ */
+export function typeGroupColumn(group) {
+  const side = group.side === 'kill' ? 'kill' : 'death';
+  const g = { side, reasons: [...group.reasons] };
+  const nKey = side === 'kill' ? 'killTypedN' : 'deathTypedN';
+  const noun = side === 'kill' ? 'kills' : 'deaths';
+  const name = typeGroupName(g);
+  const share = (n) => (Number.isFinite(n) ? `${n.toFixed(1)}%` : '—');
+  const value = (r) => typeGroupShare(r, side, g.reasons);
+  return {
+    key: typeGroupKey(g),
+    label: typeGroupLabel(g),
+    headerTitle: `${name}, % of ${noun}`,
+    typeSide: side,
+    typeReasons: g.reasons,
+    typeGroup: true,
+    get: (r) => value(r) ?? -1,
+    cell: (r) => share(value(r)),
+    avgOf: (r) => value(r),
+    avgFormat: share,
+    tip: (r) => {
+      const v = value(r);
+      return v === null ? KD_MATRIX_MISSING : tip([`${name}: ${share(v)} of ${int(r[nKey])} typed ${noun}`]);
+    }
+  };
+}
 
 /** Every death type, then every kill type, as a share. */
 export const TYPE_COLUMNS = [

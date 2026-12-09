@@ -514,6 +514,9 @@ export function compileRoundQuery(raw) {
     feature,
     geometry,
     players: named.length ? new Set(named) : null,
+    // WHO by role: who held it differs per round, so the caller hands each
+    // round its holders (evalRoundQuery's `holders`).
+    byRole: Array.isArray(raw.roles) && raw.roles.length > 0,
     count: feature === 'player_in' ? clampInt(raw.count, 1, 5, 1) : 1,
     duel,
     // null: any type. A grenade of no known kind is never ruled out.
@@ -615,8 +618,13 @@ function entryAt(rec, slot, tick) {
  *
  * WHEN holds at the moment itself: its phase, its second on the clock, and
  * how many of the subject's team (own) and the other (opp) were alive.
+ *
+ * WHO: the named players, and with roles (`byRole`) also `holders`, the
+ * players who held one of them in this round. Neither set: anyone.
+ *
+ * @param {Set<string>|null} [holders]
  */
-export function evalRoundQuery(q, rec, memo = new Map()) {
+export function evalRoundQuery(q, rec, memo = new Map(), holders = null) {
   if (!q || !rec) return 0;
   const bits = [0, 0, 0];
   const bounds = boundsOf(rec);
@@ -626,7 +634,10 @@ export function evalRoundQuery(q, rec, memo = new Map()) {
     if (idx < 0 || idx >= rec.team.length) return 0;
     const t = rec.team[idx];
     if (!t) return 0;
-    if (q.players && !q.players.has(rec.ids[idx])) return 0;
+    if (q.players || q.byRole) {
+      const id = rec.ids[idx];
+      if (!q.players?.has(id) && !(q.byRole && holders?.has(id))) return 0;
+    }
     return t;
   };
   const aliveOk = (team, tick) => {
@@ -745,10 +756,71 @@ export function evalRoundQuery(q, rec, memo = new Map()) {
 /**
  * Answer every query of a search for one round, in order.
  * @param {Array<object|null>} compiled compileRoundQuery() of each
+ * @param {Array<Set<string>|null>|null} [holders] per query, this round's role holders
  */
-export function evalRoundQueries(compiled, rec) {
+export function evalRoundQueries(compiled, rec, holders = null) {
   const memo = new Map();
-  return compiled.map((q) => evalRoundQuery(q, rec, memo));
+  return compiled.map((q, k) => evalRoundQuery(q, rec, memo, holders?.[k] || null));
+}
+
+/** Ids one round's holder list may carry: ten seated, a few subs at most. */
+const HOLDERS_PER_ROUND = 16;
+
+/**
+ * A search's role holders for the wire: every id once, and per round file,
+ * per query, the indexes of the players who held its roles in that round
+ * (0 for a query without roles, or nobody).
+ *
+ * @param {string[]} files
+ * @param {Map<string, Array<string[]|null>>|undefined} holders file -> per query ids
+ * @returns {{ ids: string[], files: Record<string, Array<number[]|0>> }}
+ */
+export function packHolders(files, holders) {
+  const ids = [];
+  const at = new Map();
+  const indexOf = (id) => {
+    let i = at.get(id);
+    if (i === undefined) {
+      i = ids.length;
+      ids.push(id);
+      at.set(id, i);
+    }
+    return i;
+  };
+  const out = {};
+  for (const file of files) {
+    const per = holders?.get(file);
+    if (per) out[file] = per.map((list) => (list?.length ? list.map(indexOf) : 0));
+  }
+  return { ids, files: out };
+}
+
+/**
+ * packHolders() read back, from a request body (so nothing is trusted):
+ * file -> per query a Set of ids, or null.
+ *
+ * @param {unknown} raw
+ * @param {number} queryCount
+ * @returns {Map<string, Array<Set<string>|null>>|null}
+ */
+export function unpackHolders(raw, queryCount) {
+  if (!raw || typeof raw !== 'object') return null;
+  const ids = Array.isArray(raw.ids) ? raw.ids.map((s) => String(s || '')) : [];
+  const files = raw.files && typeof raw.files === 'object' ? raw.files : {};
+  const out = new Map();
+  for (const [file, per] of Object.entries(files)) {
+    if (!Array.isArray(per)) continue;
+    out.set(
+      file,
+      per.slice(0, queryCount).map((list) => {
+        if (!Array.isArray(list) || !list.length) return null;
+        const set = new Set();
+        for (const i of list.slice(0, HOLDERS_PER_ROUND)) if (Number.isInteger(i) && ids[i]) set.add(ids[i]);
+        return set.size ? set : null;
+      })
+    );
+  }
+  return out;
 }
 
 /** Index of a player id in the record, or UNKNOWN_ID. */

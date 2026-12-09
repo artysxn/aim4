@@ -19,7 +19,8 @@ import {
   SMOKE_SECONDS,
   SMOKE_REFILL,
   SMOKE_KNIT,
-  SMOKE_HOLD
+  SMOKE_HOLD,
+  SMOKE_FALL
 } from './smokeVolume.js';
 import {
   buildFireSpread,
@@ -52,9 +53,13 @@ const boxWorld = (boxes) => ({
   }
 });
 
+/** Flat ground under the pop, nothing else: a smoke always comes to rest on something. */
+const FLOOR = { min: [-4000, -4000, -4000], max: [4000, 4000, 0] };
+const ground = (...more) => boxWorld([FLOOR, ...more]);
+
 // ---- the volume is what is conserved --------------------------------------
 {
-  const open = buildSmokeVolume({ origin: { x: 0, y: 0, z: 0 }, world: OPEN });
+  const open = buildSmokeVolume({ origin: { x: 0, y: 0, z: 0 }, world: ground() });
   close(open.cells.length, smokeBudget(), 0, 'an unobstructed smoke spends its whole budget');
   assert(open.budget > 200, `a 144-unit cloud is a few hundred cells, got ${open.budget}`);
 
@@ -76,12 +81,12 @@ const boxWorld = (boxes) => ({
 {
   // Two walls 96 units apart down the x axis: a smoke in it cannot spread
   // sideways, so it has to go somewhere else with the same budget.
-  const corridor = boxWorld([
+  const corridor = ground(
     { min: [-2000, 64, -400], max: [2000, 2000, 800] },
     { min: [-2000, -2000, -400], max: [2000, -64, 800] }
-  ]);
+  );
   const vol = buildSmokeVolume({ origin: { x: 0, y: 0, z: 0 }, world: corridor });
-  const open = buildSmokeVolume({ origin: { x: 0, y: 0, z: 0 }, world: OPEN });
+  const open = buildSmokeVolume({ origin: { x: 0, y: 0, z: 0 }, world: ground() });
 
   const reach = (v, axis) => Math.max(...v.cells.map((c) => Math.abs(c[axis])));
   assert(reach(vol, 'y') < reach(open, 'y'), 'the walls hold it in');
@@ -109,6 +114,64 @@ const boxWorld = (boxes) => ({
     assert(Math.abs(c.x) < W + SMOKE_CELL && Math.abs(c.y) < W + SMOKE_CELL, `${c.x},${c.y} stayed in the room`);
     assert(c.z > -16 - SMOKE_CELL && c.z < 144 + SMOKE_CELL, `${c.z} stayed between floor and ceiling`);
   }
+}
+
+// ---- a smoke on a ledge falls off it --------------------------------------
+{
+  // Dust 2's mid doors, measured off the packed collision: a shelf 16 deep,
+  // 180 over the floor, with the building face going on up behind it. A
+  // canister resting on it used to spread sideways at shelf height and hang
+  // there, the doorway under it clear.
+  const SHELF = 160;
+  const world = ground({ min: [-24, -2000, 0], max: [0, 2000, SHELF] }, { min: [-2000, -2000, 0], max: [-24, 2000, 2000] });
+  const vol = buildSmokeVolume({ origin: { x: -12, y: 0, z: SHELF }, world });
+  close(vol.cells.length, smokeBudget(), 0, 'it still spends its whole budget');
+  const lowest = Math.min(...vol.cells.map((c) => c.z));
+  assert(lowest < SMOKE_CELL * 1.5, `it reaches the floor (lowest cell ${lowest.toFixed(0)} up, floor at 0)`);
+  const under = vol.cells.filter((c) => c.z < SHELF).length;
+  assert(under > vol.cells.length / 2, `most of it ends up below the shelf (${under} of ${vol.cells.length})`);
+  for (const c of vol.cells) assert(c.x > -24 - SMOKE_CELL * 0.5 && !(c.x < 0 && c.z < SHELF), `nothing inside the shelf or the wall (${c.x},${c.z})`);
+
+  // A wide roof is different: the smoke stays on it and only spills over.
+  const roofTop = ground({ min: [-2000, -2000, 0], max: [0, 2000, SHELF] });
+  const onRoof = buildSmokeVolume({ origin: { x: -20, y: 0, z: SHELF }, world: roofTop });
+  const spilled = onRoof.cells.filter((c) => c.z < SHELF).length;
+  assert(spilled > 0 && spilled < onRoof.cells.length / 2, `a wide roof keeps most of it (${spilled} of ${onRoof.cells.length} spilled)`);
+
+  // ...but not off a roof: past SMOKE_FALL a drop costs the full squat again.
+  const ROOF = 600;
+  const high = ground({ min: [-2000, -2000, 0], max: [0, 2000, ROOF] });
+  const roof = buildSmokeVolume({ origin: { x: -20, y: 0, z: ROOF }, world: high });
+  const bottom = Math.min(...roof.cells.map((c) => c.z));
+  assert(bottom > ROOF - SMOKE_FALL - 4 * SMOKE_CELL, `a smoke on a roof edge does not pour down the building (lowest ${bottom.toFixed(0)})`);
+  assert(bottom < ROOF - SMOKE_CELL * 2, `though it still spills over the edge (lowest ${bottom.toFixed(0)})`);
+}
+
+// ---- walls hold it up -----------------------------------------------------
+{
+  const top = (v) => Math.max(...v.cells.map((c) => c.z));
+  const open = buildSmokeVolume({ origin: { x: -20, y: 0, z: 0 }, world: ground() });
+  // A wall at x = 0: the cloud stands taller against it than out in the open.
+  const wall = buildSmokeVolume({ origin: { x: -20, y: 0, z: 0 }, world: ground({ min: [0, -2000, 0], max: [2000, 2000, 2000] }) });
+  // A gap 80 wide between two walls, the doorway case: taller again.
+  const gap = buildSmokeVolume({
+    origin: { x: 0, y: 0, z: 0 },
+    world: ground({ min: [-2000, 40, 0], max: [2000, 2000, 2000] }, { min: [-2000, -2000, 0], max: [2000, -40, 2000] })
+  });
+  assert(top(wall) > top(open), `it rises up a wall (${top(wall)} vs ${top(open)} in the open)`);
+  assert(top(gap) > top(wall), `and further up a gap (${top(gap)} vs ${top(wall)})`);
+  // Only where the wall is: away from it the dome is the open-air one.
+  const far = (v) => Math.max(...v.cells.filter((c) => c.x < -160).map((c) => c.z));
+  assert(far(wall) <= top(open), 'a few cells off the wall it is the open-air dome again');
+}
+
+// ---- without a world it cannot know where the floor is ---------------------
+{
+  // The collision can arrive after the first smoke. With nothing to ask, the
+  // fill must not pour downward as if the ground were missing.
+  const v = buildSmokeVolume({ origin: { x: 0, y: 0, z: 0 }, world: OPEN });
+  const zs = v.cells.map((c) => c.z - v.origin.z);
+  close(Math.min(...zs), -Math.max(...zs), SMOKE_CELL, 'it is as deep below the centre as it is tall above it');
 }
 
 // ---- the same throw makes the same cloud -----------------------------------

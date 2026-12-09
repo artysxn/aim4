@@ -31,7 +31,7 @@
 
 import { assetBase } from './mapLoader.js';
 import { packFetch } from './packFetch.js';
-import { airAbsorption, curveGain, eventFiles, impactEvent, occlusionBands, resolveVoices, shotEvent } from './soundEvents.js';
+import { airAbsorption, curveGain, eventFiles, hurtEvent, impactEvent, occlusionBands, resolveVoices, shotEvent } from './soundEvents.js';
 
 /**
  * Overall level before the user's volume. The game's own mix groups already
@@ -46,7 +46,16 @@ const MASTER = 0.9;
  * playing (see _makeRoom) rather than being dropped, which is what used to
  * happen to every shot and step after the first few in a firefight.
  */
-const MAX_VOICES = 64;
+export const MAX_VOICES = 128;
+/**
+ * How much more a placed gunshot (someone else's gun) claims its place than
+ * its level alone says. Your own spray is at the ear and loud, so a bot's shot
+ * across the map lost every contest for a voice to the tails of your own
+ * bullets and was not heard at all while you fired. A shot you did not fire is
+ * the one sound that must get through, so it is weighed as this many times
+ * louder both when it asks for a place and when it is asked to give one up.
+ */
+export const OTHER_SHOT_PRIORITY = 6;
 /**
  * How fast a ringing voice loses its claim to its place, per second of age:
  * a tail a second old counts as a third of its starting level. The samples
@@ -156,7 +165,9 @@ export class DemoAudio {
         ...Object.values(m.bounces || {}),
         ...Object.values(m.throws || {}),
         m.land,
-        m.impacts?.default
+        m.impacts?.default,
+        // Bullets on players: a hit has to sound on the frame it lands.
+        ...Object.values(m.hurt || {}).flatMap((t) => Object.values(t || {}))
       ]) {
         this._preloadEvent(name);
       }
@@ -310,7 +321,7 @@ export class DemoAudio {
    */
   shot(weapon, at = null, delay = 0) {
     if (!this.running) return;
-    this.play(shotEvent(this.manifest, weapon), at, delay);
+    this.play(shotEvent(this.manifest, weapon), at, delay, 1, at ? OTHER_SHOT_PRIORITY : 1);
   }
 
   /** The watched player's scope going up or coming down. Heard only by them. */
@@ -381,19 +392,44 @@ export class DemoAudio {
   impact(surface, at, delay = 0) {
     if (!this.running || !at) return;
     const event = impactEvent(this.manifest, surface);
-    if (!event) return;
-    const block = this.manifest.events?.[event]?.block;
-    if (block) {
-      const now = this.ctx.currentTime + (Number.isFinite(delay) && delay > 0 ? delay : 0);
-      this._blocks = this._blocks.filter((b) => b.until > now);
-      const [seconds, units] = block;
-      const near = this._blocks.some(
-        (b) => b.event === event && Math.hypot(b.x - at.x, b.y - at.y, b.z - at.z) <= units
-      );
-      if (near) return;
-      this._blocks.push({ event, x: at.x, y: at.y, z: at.z, until: now + seconds });
-    }
+    if (!event || this._blocked(event, at, delay)) return;
     this.play(event, at, delay);
+  }
+
+  /**
+   * A bullet landing on a player, as one listener hears it: the shooter's
+   * own feedback ('attacker'), the hit as the one taking it hears it
+   * ('victim'), or as a bystander does ('onlooker'). The game's own events,
+   * with their own block windows (see impact()).
+   *
+   * @param {'attacker'|'victim'|'onlooker'} who
+   * @param {{ head?: boolean, armor?: boolean, kill?: boolean }} what
+   * @param {{x:number,y:number,z:number}|null} [at]  the feet of the player
+   *   hit, scene space (the events sit 60 up by themselves); null = at the ear
+   * @param {number} [delay]  seconds from now
+   */
+  hurt(who, what, at = null, delay = 0) {
+    if (!this.running) return;
+    const event = hurtEvent(this.manifest, who, what);
+    if (!event || this._blocked(event, at || this._ear, delay)) return;
+    this.play(event, at, delay);
+  }
+
+  /**
+   * The event's block window: true when the same event started within its
+   * `block` seconds and units of this one. Otherwise this start is noted.
+   */
+  _blocked(event, at, delay = 0) {
+    const block = this.manifest?.events?.[event]?.block;
+    if (!block) return false;
+    const now = this.ctx.currentTime + (Number.isFinite(delay) && delay > 0 ? delay : 0);
+    this._blocks = this._blocks.filter((b) => b.until > now);
+    const [seconds, units] = block;
+    if (this._blocks.some((b) => b.event === event && Math.hypot(b.x - at.x, b.y - at.y, b.z - at.z) <= units)) {
+      return true;
+    }
+    this._blocks.push({ event, x: at.x, y: at.y, z: at.z, until: now + seconds });
+    return false;
   }
 
   /**
@@ -430,7 +466,7 @@ export class DemoAudio {
    * and its mix group make it at this distance, placed the way its stereo
    * curve says, thinned by distance and muffled by walls as it asks.
    */
-  play(event, at = null, delay = 0, volume = 1) {
+  play(event, at = null, delay = 0, volume = 1, priority = 1) {
     if (!event || !this.running) return;
     const late = Number.isFinite(delay) && delay > 0 ? Math.min(delay, 0.25) : 0;
     const distance = at ? Math.hypot(at.x - this._ear.x, at.y - this._ear.y, at.z - this._ear.z) : 0;
@@ -450,7 +486,7 @@ export class DemoAudio {
     }
     for (const v of voices) {
       const buffer = this._buffer(v.file);
-      if (buffer) this._voice(buffer, v, at, distance, blocked, late);
+      if (buffer) this._voice(buffer, v, at, distance, blocked, late, priority);
     }
   }
 
@@ -467,7 +503,7 @@ export class DemoAudio {
     let least = Infinity;
     for (const a of this._active) {
       if (a.released) continue;
-      const claim = a.level / (1 + Math.max(0, now - a.t0) * VOICE_AGE_FADE);
+      const claim = (a.level * (a.priority || 1)) / (1 + Math.max(0, now - a.t0) * VOICE_AGE_FADE);
       if (claim < least) {
         least = claim;
         victim = a;
@@ -505,7 +541,7 @@ export class DemoAudio {
    * which is what CS2 places sounds with. The panner does no distance
    * attenuation of its own: loudness has already come off the event's curve.
    */
-  _voice(buffer, v, at, distance, blocked, late = 0) {
+  _voice(buffer, v, at, distance, blocked, late = 0, priority = 1) {
     const ctx = this.ctx;
     const t0 = ctx.currentTime + v.delay + late;
     // Band gains: air absorption times walls. The mid band is a plain gain,
@@ -516,7 +552,7 @@ export class DemoAudio {
     const mid = air.mid * wall.mid;
     const high = air.high * wall.high;
     const level = v.gain * mid;
-    if (!this._makeRoom(level)) return;
+    if (!this._makeRoom(level * priority)) return;
 
     // Normal voices go through the bus a drag turns down; ones that start
     // during a drag stay at the drag's level for good.
@@ -589,7 +625,7 @@ export class DemoAudio {
       }
     }
 
-    const entry = { src, gain, level, t0, released: false };
+    const entry = { src, gain, level, priority, t0, released: false };
     this._active.push(entry);
     this.voices++;
     src.onended = () => {

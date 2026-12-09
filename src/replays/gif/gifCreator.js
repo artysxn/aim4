@@ -27,7 +27,7 @@ import { captureClip, downloadBlob, downloadSavedGif, gifFileName, gifPageUrl, g
 import { appendSetposLines, utilitySetposLines } from './gifSetpos.js';
 import { VIEW_3D } from './roundGif.js';
 import { createPerspectivePicker } from './perspectivePicker.js';
-import { renderOptions } from './perspectives.js';
+import { renderOptions, throwsInPart } from './perspectives.js';
 import { failuresText, noteHref, openNoteTab, renderPerspectives } from './visualNote.js';
 import { enqueueEyeJob } from '../eye/eyeJobs.js';
 import { updateGif } from '../api.js';
@@ -204,16 +204,6 @@ export function createGifCreator({ panel, mapEl, canvas, photoIcon = '', escapeH
     }
     paintEstimate();
   });
-
-  /** Grenades thrown between two ticks: what "Automatically append setpos" would write a line for. */
-  function throwsBetween(fromTick, toTick) {
-    const r = viewer.round();
-    const only = new Set(picker.pickedIds());
-    return (r?.meta?.events?.grenades || []).filter((g) => {
-      const t = Number(g.throwTick);
-      return Number.isFinite(t) && t >= fromTick && t <= toTick && (!only.size || only.has(String(g.player)));
-    }).length;
-  }
 
   /** Rebuilt for each round: a slider's ends are fixed when it is made, and rounds differ in length. */
   let rangeTotal = 1;
@@ -424,10 +414,12 @@ export function createGifCreator({ panel, mapEl, canvas, photoIcon = '', escapeH
     const has3d = specs.some((s) => renderOptions(s).kind === '3d');
     const capped = has3d && p.toTick - p.fromTick > MAX_SECONDS['3d'] * t.tickRate;
     const seen = `${specs.length} ${specs.length === 1 ? 'perspective' : 'perspectives'}`;
-    const lines = setposInput.checked ? throwsBetween(ticks[0], ticks[ticks.length - 1]) : -1;
+    // What "Automatically append setpos" would write a line for.
+    const lines = setposInput.checked ? throwsInPart(viewer.round()?.meta, ticks[0], ticks[ticks.length - 1], picker.pickedIds()).length : -1;
+    const size = outputSize('3d', quality, VIEW_3D.width, VIEW_3D.height);
     estEl.textContent = [
       `${seen}, ${ticks.length} frames at ${fps} FPS`,
-      has3d ? `${outputSize('3d', quality, VIEW_3D.width, VIEW_3D.height).width} x ${outputSize('3d', quality, VIEW_3D.width, VIEW_3D.height).height} (${Math.round(qualityScale('3d', quality) * 100)}%)` : '',
+      has3d ? `${size.width} x ${size.height} (${Math.round(qualityScale('3d', quality) * 100)}%)` : '',
       capped ? `3D stops at ${MAX_SECONDS['3d']} s` : '',
       over ? `${over} more did not fit in one note` : '',
       lines >= 0 ? `Setpos for ${lines} ${lines === 1 ? 'grenade' : 'grenades'}` : ''
@@ -438,18 +430,14 @@ export function createGifCreator({ panel, mapEl, canvas, photoIcon = '', escapeH
 
   // ---- quality -----------------------------------------------------------------
 
-  function setSeg(btns, attr, value) {
-    for (const b of btns) {
-      const on = b.dataset[attr] === String(value);
-      b.classList.toggle('active', on);
-      b.setAttribute('aria-pressed', on ? 'true' : 'false');
-    }
-  }
-
   qualityBtns.forEach((b) =>
     b.addEventListener('click', () => {
       quality = Number(b.dataset.gifQuality) || 1;
-      setSeg(qualityBtns, 'gifQuality', quality);
+      for (const q of qualityBtns) {
+        const on = q === b;
+        q.classList.toggle('active', on);
+        q.setAttribute('aria-pressed', String(on));
+      }
       paintEstimate();
     })
   );
@@ -529,8 +517,17 @@ export function createGifCreator({ panel, mapEl, canvas, photoIcon = '', escapeH
     }, 2000);
   }
 
-  /** The description with its setpos lines, as a separate edit. Says how it went on the result. */
-  async function addSetposLines(gif, description, lines) {
+  /**
+   * "Automatically append setpos" on a saved note: a line per grenade thrown in
+   * the part by `setposOf` (everyone's when empty), added to its description as
+   * a separate edit. Says how it went on the result; resolves the note as kept.
+   */
+  async function withSetpos(gif, { meta, track, span, setposOf, description }) {
+    const lines = track ? utilitySetposLines(meta, track, { ...span, timing: timingFor(meta), player: setposOf }) : [];
+    if (!lines.length) {
+      setNote('No grenades were thrown in this part, so no setpos was added');
+      return gif;
+    }
     const { text, added, left } = appendSetposLines(description, lines, GIF_DESCRIPTION_MAX);
     try {
       const kept = await updateGif(gif.id, { description: text });
@@ -561,8 +558,6 @@ export function createGifCreator({ panel, mapEl, canvas, photoIcon = '', escapeH
   async function queueNote({ round, part: span, specs, noteId = '', setposOf = null, title = '', description = '', fps, quality: level, clock = true, label, openWhenDone = false }) {
     const track = await viewer.fullTrack?.();
     if (!track) throw new Error("The round's positions are still loading. Try again in a moment.");
-    const t = timingFor(round.meta);
-    const lines = setposOf ? utilitySetposLines(round.meta, track, { ...span, timing: t, player: setposOf }) : [];
     const controller = new AbortController();
     backgroundJob = controller;
     bgCancelBtn.hidden = false;
@@ -612,8 +607,7 @@ export function createGifCreator({ panel, mapEl, canvas, photoIcon = '', escapeH
           savedId = res.note.id;
           setSaved(true);
           setMsg(problem, Boolean(problem));
-          const kept = lines.length && !noteId ? await addSetposLines(res.note, description, lines) : res.note;
-          if (setposOf && !lines.length && !noteId) setNote('No grenades were thrown in this part, so no setpos was added');
+          const kept = setposOf && !noteId ? await withSetpos(res.note, { meta: round.meta, track, span, setposOf, description }) : res.note;
           onSaved?.(kept);
           const opened = openWhenDone && openNoteTab(res.note.id);
           return {
@@ -742,10 +736,8 @@ export function createGifCreator({ panel, mapEl, canvas, photoIcon = '', escapeH
     const fps = clampFps('3d', fpsInput.value);
     if (!rest.length) {
       if (note && setposOf) {
-        const track = await viewer.fullTrack?.();
-        const lines = track ? utilitySetposLines(r.meta, track, { ...p, timing: t, player: setposOf }) : [];
-        if (lines.length) onSaved?.(await addSetposLines(note, description, lines));
-        else setNote('No grenades were thrown in this part, so no setpos was added');
+        const kept = await withSetpos(note, { meta: r.meta, track: await viewer.fullTrack?.(), span: p, setposOf, description });
+        if (kept !== note) onSaved?.(kept);
       }
       return;
     }
@@ -759,7 +751,7 @@ export function createGifCreator({ panel, mapEl, canvas, photoIcon = '', escapeH
         title: titleInput.value,
         description,
         fps,
-        quality: level(),
+        quality,
         clock: clockInput.checked,
         label: `${rest.length} ${rest.length === 1 ? 'perspective' : 'perspectives'} from ${clockLabel(p.fromTick)}`
       });
@@ -772,8 +764,6 @@ export function createGifCreator({ panel, mapEl, canvas, photoIcon = '', escapeH
       setMsg(err?.message || 'It could not be queued.', true);
     }
   }
-
-  const level = () => quality;
 
   goBtn.addEventListener('click', () => {
     if (busy) busy.abort();

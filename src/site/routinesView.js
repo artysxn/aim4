@@ -230,7 +230,7 @@ export function initRoutinesView({ auth, escapeHtml }) {
             </div>
           </div>
           <span class="rt-cell rt-cell-time">${esc(estimateLabel(seconds))}</span>
-          <a class="rt-cell rt-cell-icon" href="/train" title="Open in the trainer" aria-label="Open ${esc(pl.name)} in the trainer">${I_PLAY}</a>
+          <a class="rt-cell rt-cell-icon" href="/train?routine=${encodeURIComponent(pl.id)}" title="Play" aria-label="Play ${esc(pl.name)}">${I_PLAY}</a>
           <button type="button" class="rt-cell rt-cell-icon" data-rt-share="${esc(pl.id)}" title="Copy code" aria-label="Copy ${esc(pl.name)} code">${I_COPY}</button>
           <button type="button" class="rt-cell rt-cell-icon" data-rt-delete="${esc(pl.id)}" title="Delete" aria-label="Delete ${esc(pl.name)}">${I_TRASH}</button>
         </div>`;

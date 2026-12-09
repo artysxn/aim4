@@ -433,47 +433,6 @@ h2 {
   font-size: calc(var(--font-display-base) * var(--font-display-size-scale));
   margin-bottom: 6px;
 }
-.pause-panel {
-  position: relative;
-}
-h2.pause-title {
-  line-height: 1;
-  text-transform: uppercase;
-  margin-bottom: 16px;
-  font-size: calc(var(--font-display-title-size) * 1.5);
-}
-.pause-gear {
-  position: absolute;
-  top: 14px;
-  right: 14px;
-  padding: 6px;
-  background: none;
-  border: none;
-  color: var(--muted);
-  cursor: pointer;
-  line-height: 0;
-  pointer-events: auto;
-  transition: color 0.12s, transform 0.2s ease;
-}
-.pause-gear:hover {
-  color: var(--text);
-  transform: rotate(45deg);
-}
-.pause-actions {
-  flex-direction: column;
-  align-items: stretch;
-}
-.pause-actions .btn {
-  width: 100%;
-}
-.pause-row {
-  display: flex;
-  gap: 8px;
-}
-.pause-row .btn {
-  flex: 1;
-  width: auto;
-}
 
 /* Custom games heading — uppercase + 20% larger than other screen titles. */
 h2.custom-games-title {
@@ -3477,4 +3436,522 @@ input[type='checkbox'] {
   --rank: #ffd76b;
   background: rgba(255, 215, 107, 0.12);
   box-shadow: inset 0 0 0 1px rgba(255, 215, 107, 0.35);
+}
+
+/* ---- Pause menu, site design library ------------------------------------ */
+/* The same menu as Map Practice's (src/cs3d/cs3d.css .c3-pause) and the site
+   (src/ui/ds.css): Inter, a plain-case white title, a red Resume pill, then
+   bare icon rows that fill on hover. No outlines. */
+@font-face {
+  font-family: 'aim4 Inter';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url('/fonts/inter/inter-latin-opsz-normal.woff2') format('woff2-variations');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308,
+    U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: 'aim4 Inter';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url('/fonts/inter/inter-latin-ext-opsz-normal.woff2') format('woff2-variations');
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329,
+    U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F,
+    U+A720-A7FF;
+}
+@font-face {
+  font-family: 'aim4 Inter';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url('/fonts/inter/inter-cyrillic-opsz-normal.woff2') format('woff2-variations');
+  unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116;
+}
+.screen.pause {
+  --pm-font: 'aim4 Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+  background: rgba(0, 0, 0, 0.5);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  font-family: var(--pm-font);
+}
+.pm-panel {
+  display: flex;
+  flex-direction: column;
+  width: min(340px, 92vw);
+  padding: 20px;
+  border-radius: 20px;
+  background: #111111;
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.45);
+  text-align: left;
+  /* #ui-root takes no pointer events and only the listed surfaces (.panel,
+     .btn, ...) opt back in; without this every click fell through to the
+     canvas and the menu sat there dead. */
+  pointer-events: auto;
+}
+.pm-title {
+  margin-bottom: 16px;
+  font: 600 20px/1.2 var(--pm-font);
+  color: #ffffff;
+}
+.pm-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.pm-btn {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 40px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: #a0a0a0;
+  font: 600 14px/40px var(--pm-font);
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.pm-btn[hidden] {
+  display: none;
+}
+.pm-btn:hover {
+  background: #1c1c1c;
+  color: #e8e8e8;
+}
+.pm-btn.is-primary {
+  justify-content: center;
+  margin-bottom: 8px;
+  background: #ff2b36;
+  color: #ffffff;
+}
+.pm-btn.is-primary:hover {
+  background: #ff2b36;
+  filter: brightness(1.08);
+}
+.pm-btn .ds-ic {
+  display: block;
+  flex: 0 0 auto;
+  fill: currentColor;
+}
+
+/* ---- Settings screens, site design library ------------------------------ */
+/* The trainer's Settings (the pause menu's Settings opens it mid-run) and the
+   per-mode screen, dressed like the site's Play page settings (src/ui/ds.css
+   .tset-*): Inter, a card, a pill tab row, the label on the left and its
+   control on the right, switches instead of tick boxes, no outlines. CSS only:
+   the markup and every binding stay the trainer's. */
+.screen.settings,
+.screen.scenario-settings {
+  --st-font: 'aim4 Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+  --st-surface: #111111;
+  --st-fill: #1c1c1c;
+  --st-fill-2: #262626;
+  --st-on: #333333;
+  --st-text: #e8e8e8;
+  --st-text-2: #a0a0a0;
+  --st-text-3: #6f6f6f;
+  --st-accent: #ff2b36;
+  background: rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  font-family: var(--st-font);
+}
+.screen.settings.active {
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+.screen.settings .settings-layout {
+  width: min(780px, 100%);
+  height: min(780px, 100%);
+  border-radius: 20px;
+  background: var(--st-surface);
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.45);
+}
+.screen.settings .settings-bar {
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: 'title actions' 'nav nav';
+  gap: 14px 16px;
+  min-height: 0;
+  padding: 20px 24px 10px;
+  background: transparent;
+}
+.screen.settings .settings-gear {
+  grid-area: title;
+  color: #ffffff;
+  font: 600 20px/1.2 var(--st-font);
+  line-height: 1.2;
+}
+.screen.settings .settings-nav {
+  grid-area: nav;
+  justify-self: start;
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  gap: 2px;
+  max-width: 100%;
+  padding: 2px;
+  border-radius: 18px;
+  background: var(--st-fill);
+  overflow: visible;
+}
+.screen.settings .settings-tab {
+  height: 30px;
+  padding: 0 13px;
+  border-radius: 999px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--st-text-2);
+  font: 600 13px/30px var(--st-font);
+}
+.screen.settings .settings-tab:hover {
+  background: transparent;
+  color: var(--st-text);
+}
+.screen.settings .settings-tab.active {
+  background: var(--st-on);
+  color: var(--st-text);
+}
+.screen.settings .settings-tab[hidden] {
+  display: none;
+}
+.screen.settings .settings-bar-actions {
+  grid-area: actions;
+}
+.screen.settings .settings-unsaved-hint,
+.screen.settings .settings-explore-banner {
+  color: var(--st-text-3);
+  font: 500 12px var(--st-font);
+}
+.screen.settings .settings-drawer {
+  align-items: stretch;
+  padding: 8px 24px 24px;
+  background: transparent;
+}
+.screen.settings .settings-panel,
+.screen.settings #settings-mode-config-host {
+  max-width: none;
+}
+
+/* The per-mode screen (a Training card's gear in the trainer menu). */
+.screen.scenario-settings .scenario-settings-layout {
+  width: min(780px, 100%);
+  padding: 20px 24px;
+  border: 0;
+  border-radius: 20px;
+  background: var(--st-surface);
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.45);
+}
+.screen.scenario-settings .scenario-settings-bar {
+  justify-content: flex-start;
+  min-height: 0;
+  margin-bottom: 10px;
+}
+.screen.scenario-settings .scenario-settings-title {
+  color: #ffffff;
+  font: 600 20px/1.2 var(--st-font);
+  letter-spacing: 0;
+  text-align: left;
+  text-transform: none;
+}
+:is(.screen.settings, .screen.scenario-settings) .scenario-settings-panel,
+:is(.screen.settings, .screen.scenario-settings) .scenario-settings-footer {
+  max-width: none;
+}
+.screen.scenario-settings .scenario-settings-actions {
+  margin-top: 14px;
+  gap: 6px;
+}
+
+/* Buttons: pills. Done / the primary one is the red pill. */
+:is(.screen.settings, .screen.scenario-settings) .btn {
+  height: 32px;
+  padding: 0 16px;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--st-text-2);
+  font: 600 13px/32px var(--st-font);
+}
+:is(.screen.settings, .screen.scenario-settings) .settings-drawer .btn,
+:is(.screen.settings, .screen.scenario-settings) .scenario-settings-drawer .btn {
+  background: var(--st-fill);
+}
+:is(.screen.settings, .screen.scenario-settings) .btn:hover {
+  background: var(--st-fill-2);
+  color: var(--st-text);
+}
+:is(.screen.settings, .screen.scenario-settings) .btn:active {
+  transform: none;
+}
+:is(.screen.settings, .screen.scenario-settings) .btn.primary {
+  background: var(--st-accent);
+  color: #ffffff;
+}
+:is(.screen.settings, .screen.scenario-settings) .btn.primary:hover {
+  background: var(--st-accent);
+  filter: brightness(1.08);
+}
+:is(.screen.settings, .screen.scenario-settings) .btn:disabled,
+:is(.screen.settings, .screen.scenario-settings) .btn[disabled],
+:is(.screen.settings, .screen.scenario-settings) .btn:disabled:hover,
+:is(.screen.settings, .screen.scenario-settings) .btn[disabled]:hover {
+  background: transparent;
+  color: var(--st-text-3);
+  opacity: 0.6;
+  filter: none;
+}
+:is(.screen.settings, .screen.scenario-settings) .btn-danger {
+  color: #ff6b6b;
+}
+:is(.screen.settings, .screen.scenario-settings) .btn-block {
+  width: auto;
+  margin: 8px 0;
+}
+
+/* Rows: label left, control right, one height. */
+:is(.screen.settings, .screen.scenario-settings) .field,
+:is(.screen.settings, .screen.scenario-settings) .field-check,
+:is(.screen.settings, .screen.scenario-settings) .color-row {
+  min-height: 36px;
+  margin: 0;
+}
+:is(.screen.settings, .screen.scenario-settings) .field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 150px 64px;
+  align-items: center;
+  column-gap: 10px;
+}
+:is(.screen.settings, .screen.scenario-settings) .field-top {
+  display: contents;
+}
+:is(.screen.settings, .screen.scenario-settings) .field-label,
+:is(.screen.settings, .screen.scenario-settings) .color-row > span,
+:is(.screen.settings, .screen.scenario-settings) .field-check {
+  color: var(--st-text-2);
+  font: 500 13px var(--st-font);
+}
+:is(.screen.settings, .screen.scenario-settings) .field-label {
+  grid-column: 1;
+  grid-row: 1;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+:is(.screen.settings, .screen.scenario-settings) .field > input[type='range'] {
+  grid-column: 2;
+  grid-row: 1;
+  margin: 0;
+}
+:is(.screen.settings, .screen.scenario-settings) .field .field-num {
+  grid-column: 3;
+  grid-row: 1;
+}
+:is(.screen.settings, .screen.scenario-settings) .field.field-plain {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+:is(.screen.settings, .screen.scenario-settings) .field.field-plain > select,
+:is(.screen.settings, .screen.scenario-settings) .field.field-plain > input,
+:is(.screen.settings, .screen.scenario-settings) .field.field-plain .field-num {
+  grid-column: 2;
+  grid-row: 1;
+}
+:is(.screen.settings, .screen.scenario-settings) .res-custom-row {
+  gap: 0 24px;
+  max-width: none;
+  margin: 0;
+}
+/* Rows here set their own display, which would beat the hidden attribute. */
+:is(.screen.settings, .screen.scenario-settings) [hidden] {
+  display: none !important;
+}
+
+/* Number, text and code boxes: filled pills. */
+:is(.screen.settings, .screen.scenario-settings) input[type='number'],
+:is(.screen.settings, .screen.scenario-settings) .field-num,
+:is(.screen.settings, .screen.scenario-settings) .config-code-input {
+  height: 30px;
+  margin: 0;
+  border: 0;
+  border-radius: 999px;
+  background: var(--st-fill);
+  color: var(--st-text);
+  font: 500 13px var(--st-font);
+  outline: none;
+}
+:is(.screen.settings, .screen.scenario-settings) input[type='number'],
+:is(.screen.settings, .screen.scenario-settings) .field-num {
+  width: 64px;
+  padding: 0 10px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+:is(.screen.settings, .screen.scenario-settings) .field-plain > input[type='number'] {
+  width: 96px;
+}
+:is(.screen.settings, .screen.scenario-settings) input[type='number']::-webkit-inner-spin-button,
+:is(.screen.settings, .screen.scenario-settings) input[type='number']::-webkit-outer-spin-button {
+  margin: 0;
+  appearance: none;
+  -webkit-appearance: none;
+}
+:is(.screen.settings, .screen.scenario-settings) .config-code-input {
+  height: 36px;
+  padding: 0 14px;
+  text-transform: none;
+}
+:is(.screen.settings, .screen.scenario-settings) input[type='number']:hover,
+:is(.screen.settings, .screen.scenario-settings) input[type='number']:focus,
+:is(.screen.settings, .screen.scenario-settings) .config-code-input:hover,
+:is(.screen.settings, .screen.scenario-settings) .config-code-input:focus {
+  background: var(--st-fill-2);
+}
+:is(.screen.settings, .screen.scenario-settings) .config-export-code {
+  border-radius: 12px;
+  background: var(--st-fill);
+  color: var(--st-text);
+  font: 500 12px var(--st-font);
+}
+:is(.screen.settings, .screen.scenario-settings) .config-code-block {
+  margin-top: 18px;
+}
+
+/* Lists: a filled pill with the chevron. */
+:is(.screen.settings, .screen.scenario-settings) select,
+:is(.screen.settings, .screen.scenario-settings) select:hover {
+  width: auto;
+  min-width: 140px;
+  max-width: 240px;
+  height: 30px;
+  margin: 0;
+  padding: 0 30px 0 14px;
+  border: 0;
+  border-radius: 999px;
+  background-color: var(--st-fill);
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'><path d='M1 1l4 4 4-4' fill='none' stroke='%239c9ca2' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/></svg>");
+  background-repeat: no-repeat;
+  background-position: right 12px center;
+  color: var(--st-text);
+  font: 500 13px var(--st-font);
+}
+:is(.screen.settings, .screen.scenario-settings) select:hover {
+  background-color: var(--st-fill-2);
+}
+:is(.screen.settings, .screen.scenario-settings) select option {
+  background: #161616;
+  color: var(--st-text);
+}
+
+/* Sliders: the Play page's grey track and white thumb. */
+:is(.screen.settings, .screen.scenario-settings) input[type='range']::-webkit-slider-runnable-track {
+  background: #2c2c2c;
+}
+:is(.screen.settings, .screen.scenario-settings) input[type='range']::-webkit-slider-thumb {
+  width: 14px;
+  height: 14px;
+  margin-top: -5px;
+  background: #f2f2f2;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+}
+:is(.screen.settings, .screen.scenario-settings) input[type='range']::-moz-range-track {
+  background: #2c2c2c;
+}
+:is(.screen.settings, .screen.scenario-settings) input[type='range']::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  background: #f2f2f2;
+}
+
+/* Tick boxes become switches: the text on the left, the switch on the right. */
+:is(.screen.settings, .screen.scenario-settings) .field-check {
+  flex-direction: row-reverse;
+  justify-content: space-between;
+  gap: 12px;
+}
+:is(.screen.settings, .screen.scenario-settings) .field-check:hover {
+  color: var(--st-text);
+}
+:is(.screen.settings, .screen.scenario-settings) .field-check input[type='checkbox'] {
+  width: 34px;
+  height: 20px;
+  margin: 0;
+  border: 0;
+  border-radius: 999px;
+  background-color: var(--st-on);
+  background-image: radial-gradient(circle, #bdbdbd 0 6px, transparent 6.5px);
+  background-repeat: no-repeat;
+  background-size: 14px 14px;
+  background-position: 3px 50%;
+  appearance: none;
+  -webkit-appearance: none;
+  transition: background-color 0.15s ease, background-position 0.15s ease;
+}
+:is(.screen.settings, .screen.scenario-settings) .field-check input[type='checkbox']:checked {
+  background-color: var(--st-accent);
+  background-image: radial-gradient(circle, #ffffff 0 6px, transparent 6.5px);
+  background-position: calc(100% - 3px) 50%;
+}
+
+/* Colours: a round swatch in a filled ring, so it never reads as a switch. */
+:is(.screen.settings, .screen.scenario-settings) .color-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+:is(.screen.settings, .screen.scenario-settings) input[type='color'] {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--st-fill);
+  cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+}
+:is(.screen.settings, .screen.scenario-settings) input[type='color']::-webkit-color-swatch-wrapper {
+  padding: 4px;
+}
+:is(.screen.settings, .screen.scenario-settings) input[type='color']::-webkit-color-swatch {
+  border: 0;
+  border-radius: 999px;
+}
+:is(.screen.settings, .screen.scenario-settings) input[type='color']::-moz-color-swatch {
+  border: 0;
+  border-radius: 999px;
+}
+
+/* Headings, Advanced, notes. */
+:is(.screen.settings, .screen.scenario-settings) .settings-subhead {
+  margin: 22px 0 4px;
+  padding: 0;
+  border: 0;
+  color: var(--st-text);
+  font: 600 14px var(--st-font);
+  letter-spacing: 0;
+  text-transform: none;
+}
+:is(.screen.settings, .screen.scenario-settings) .settings-advanced summary {
+  color: var(--st-text-2);
+  font: 600 13px var(--st-font);
+}
+:is(.screen.settings, .screen.scenario-settings) .settings-advanced summary:hover {
+  color: var(--st-text);
+}
+:is(.screen.settings, .screen.scenario-settings) .settings-advanced-body {
+  padding-left: 12px;
+  border-left: 0;
+}
+:is(.screen.settings, .screen.scenario-settings) p.muted,
+:is(.screen.settings, .screen.scenario-settings) .readout {
+  color: var(--st-text-3);
+  font: 500 12px/1.5 var(--st-font);
+}
+:is(.screen.settings, .screen.scenario-settings) .xh-preview canvas {
+  border-radius: 16px;
+  background: #050505;
 }

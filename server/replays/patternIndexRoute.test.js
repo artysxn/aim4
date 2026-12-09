@@ -27,6 +27,7 @@ import {
   TEAM_SHIFT,
   compileRoundQuery,
   evalRoundQueries,
+  packHolders,
   recordFromRound
 } from '../../src/replays/analytics/patternRecord.js';
 
@@ -158,7 +159,7 @@ const ask = async (queries, files = stems) => {
   const res = await post('/api/replays/patterns/rounds', { files, queries });
   assert(res.ok, `rounds answers 200 (${res.status})`);
   const got = await res.json();
-  assert(got.v === 2, 'answer version');
+  assert(got.v === 3, 'answer version');
   return got.hits;
 };
 
@@ -218,6 +219,22 @@ resetPatternIndex();
   assert(got[stems[0]][5] === t2(E), 'and it was 5v5 then');
   assert(got[stems[0]][9] !== 0, 'p8\u2019s molotov landed in its box');
   assert(got[stems[0]][12] === 0, 'a query ticked off answers nothing');
+}
+
+// ---- WHO by role: the page names each round's holders, the server counts only them ----
+{
+  // p2 smokes (50, 50) early for team 1. Holders: p2 in the first round, p0
+  // (who threw nothing) in the second, none sent for the third.
+  const q = [{ feature: 'grenade_in', geometry: box(0, 0, 100, 100), roles: ['*:AWPer'] }];
+  const holders = packHolders(stems, new Map([[stems[0], [['p2']]], [stems[1], [['p0']]]]));
+  const res = await post('/api/replays/patterns/rounds', { files: stems, queries: q, holders });
+  const got = await res.json();
+  assert(got.v === 3, 'a server that reads holders says so');
+  assert(got.hits[stems[0]][0] === E, 'the holder’s smoke');
+  assert(got.hits[stems[1]][0] === 0, 'a holder who threw nothing');
+  assert(got.hits[stems[2]][0] === 0, 'no holders: nobody');
+  const plain = await ask([{ feature: 'grenade_in', geometry: box(0, 0, 100, 100) }]);
+  assert(plain[stems[1]][0] === E && plain[stems[2]][0] === E, 'without roles, anyone');
 }
 
 // ---- sidecars -------------------------------------------------------------------
